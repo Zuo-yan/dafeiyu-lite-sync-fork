@@ -1,0 +1,40 @@
+# dafeiyu-lite 公网控制台 Caddy 反代示例
+# 注意：下方 reverse_proxy 中的 unix//path/to/webui.sock 必须是 Caddy 进程或容器内可见的 Unix Socket 路径
+# （例如当 Caddy 运行在 Docker 中且将宿主机 /opt/caddy/config 挂载到容器 /config 时，对应 unix//config/dafeiyu-webui/webui.sock）
+
+dafeiyu.example.com {
+    @crossOriginWrite {
+        method POST PUT PATCH DELETE
+        not header Origin https://dafeiyu.example.com
+    }
+    @dynamicNoStore {
+        not path /_login/assets/* /assets/*
+    }
+    @versionedLoginAssets {
+        path /_login/assets/*
+        query v=*
+    }
+    route {
+        encode zstd gzip
+        header {
+            Strict-Transport-Security "max-age=31536000"
+            X-Content-Type-Options "nosniff"
+            X-Frame-Options "DENY"
+            Referrer-Policy "no-referrer"
+            Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        }
+        header @dynamicNoStore Cache-Control "no-store"
+        header @versionedLoginAssets Cache-Control "public, max-age=604800, immutable"
+        header /_login Referrer-Policy "same-origin"
+        respond /api/sandbox/* "Sandbox is available over the private SSH connection." 403
+        respond @crossOriginWrite "Cross-origin write blocked." 403
+        request_body {
+            max_size 12MB
+        }
+        reverse_proxy unix//path/to/webui.sock {
+            header_up X-Dafeiyu-Public 1
+            header_up X-Dafeiyu-Client-IP {remote_host}
+            header_up -Authorization
+        }
+    }
+}

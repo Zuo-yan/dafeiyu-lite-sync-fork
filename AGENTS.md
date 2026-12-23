@@ -1,0 +1,48 @@
+---
+description: 大肥鱼轻量单服务 QQ 机器人 (dafeiyu-lite) 核心架构红线、CSP 约束、小机内存护栏与发布规范
+---
+
+# dafeiyu-lite 项目工程红线
+
+## 1. 公网 Caddy CSP 与鉴权保护
+- 公网控制台（`https://dafeiyu.zuoyan.shop/`）启用严格 CSP（`default-src 'self'; img-src 'self' data:`）且反代至本地 WebUI。
+- **严禁引入任何外部 CDN 资源**（字体、图标、JS/CSS 库均须内联或本地静态托管）。
+- **严禁使用 `blob:` / `URL.createObjectURL`** 做本地图片预览（手机端与公网会被 CSP 拦截），统一使用 `FileReader.readAsDataURL()`，后端图片格式校验优先以文件魔数 `image_extension()` 为准。
+- **严禁在 HTML/JS 中引入内联事件处理属性**（如 `onclick=`），统一通过 `addEventListener` 绑定。
+- 部署前必须核对远端 `dafeiyu_lite/web_auth.py` 与本地 SHA256 一致，严禁覆盖或削弱公网登录鉴权中间件。
+
+## 2. 极简人设与动态上下文隔离
+- `data/persona_v2.md` 必须保持极简且 `< 1500` 字节，禁止把运行态信息、路由说明或工具列表硬编码进人设文件。
+- 模型路由自知、时空自知（美国俄勒冈太平洋时间 ↔ 中国北京时间）等动态状态必须每轮通过 `persona.py` / `runtime_hub.py` 动态注入。
+- 生产服务器系统时区为 `Etc/UTC`，凡涉及时间展示或计算一律显式使用 `zoneinfo.ZoneInfo`，禁止依赖系统本地时钟。
+
+## 3. 小机内存护栏与 `agy_acp` 协议卫生
+- 生产机仅 952 MiB 物理内存（`dafeiyu-lite.service` 配置 `MemoryHigh=680M / MemoryMax=820M`）。
+- **禁止在 `chat_turn()` 推理期间并发启动 `agy usage` 子进程**：必须传 `defer_refresh=True`，并在释放 `limiter.lock` 后的空闲窗口错峰刷新，叠加失败冷却期；`agy usage --json` 超时时直接抛出止损，严禁紧接着再跑第二次 `agy usage`。
+- `AgyAcpBackend` 必须区分控制面超时（`initialize` / `session/new` / `session/set_model`，触发 `_terminate_proc()` 重建自愈）与推理超时（发送 `session/cancel` 后立即交棒容灾路由），且 `_rpc_call` 必须按 `expected_session_id` 过滤 `session/update` 防止旧会话流式串台。
+- **配额容灾策略（`v0.11.0+`）**：已移除模型 10% / 15% 配额强制熔断，仅在某池 `0%` 耗尽时优先跨池容灾；严禁在后端或前端兜底逻辑中重新硬编码 10% / 15% 熔断红线。
+- **零依赖向量引擎与 API 熔断降级**：生产环境 venv 不含 `numpy`/`Pillow`，向量存储与余弦检索必须保持纯 Python `array('f')` + `math.sumprod`；`gemini-embedding-2` 与 `Decision 2` 须支持 AI Studio ⇄ Vertex AI 双渠道热备与独立熔断器，遇限流/故障 0ms 无阻塞降级到 FTS5 或跳过，绝不拖慢主对话。
+- **长效 ACP 窗口与记忆整合护栏**：切换聊天窗口严禁读取本地 `agy` 原始历史文件（防越权与群/私聊上下文串台），统一使用滚动摘要 + 近期轮次 + L3 情景向量召回；记忆整合必须严格保护 `pinned=1`，仅执行可一键回滚的软归档。
+
+## 4. 安全与线上零打扰
+- 严禁打印、记录或提交任何密钥、密码、OpenID 或 OAuth 凭据。
+- 严禁向真实 QQ 群或私聊发送测试消息；联调仅可使用离线单测或 WebUI 试聊沙箱。
+- 打包部署严禁覆盖远端 `runtime/`（含 SQLite 与 `settings.json`）、`data/stickers/` 线上表情包或 `/etc/dafeiyu-lite.env`。
+
+## 5. 版本递增、更新记录与控制台同步
+- **单一公开数据源（严禁删除历史）**：`dafeiyu_lite/web_assets/changelog.json` 是控制台「更新记录」（`GET /api/changelog` → `#tab-changelog`）与公网登录页「更新记录」弹窗（`GET /_login/assets/changelog.json` → `#changelog-modal`）共用的唯一更新记录文件。**任何部署、迁移、二开或协助用户部署的 Agent 都必须完整保留自 `v0.5.4` 起的全部历史条目，严禁删除、清空、截断或覆盖重写已有版本记录**，也不得在打包部署时排除该文件。
+- **四处版本号同步递增**：每次改动并验证通过后，必须同步更新以下 4 处版本号，并在回复与 Git 提交信息中标明当前版本号（如 `(vX.Y.Z)`）：
+  1. `VERSION`
+  2. `dafeiyu_lite/__init__.py`（`__version__`）
+  3. `README.md`
+  4. `dafeiyu_lite/web_assets/changelog.json`（更新顶层 `current_version`，并在 `releases` 数组**最前面**新增一条记录，保留全部历史条目）
+- **条目格式与自动校验**：新条目须严格遵循 `{"version": "X.Y.Z", "date": "YYYY-MM-DD", "tag": "最新|架构|功能|优化|修复|规范", "title": "简短标题", "highlights": ["变更要点..."]}`（`version` 不带 `v` 前缀；最新一条置顶为 `releases[0]` 并可使用 `"最新"` 标签，原顶条改为对应分类标签）。`tests/test_core.py` 会校验 `len(releases) >= 5` 且 `releases[0]["version"] == __version__`；部署后需确认 `/api/changelog` 与 `/_login/assets/changelog.json` 均返回 `200` 且版本一致。
+- **公开脱敏红线**：`/_login/assets/changelog.json` 无需登录即可公开访问，严禁在 `title` 或 `highlights` 中写入密钥、API Key、密码、OpenID、Token、真实服务器 IP、私密账号或敏感本地路径。
+- **面向他人部署与二次开发**：其他使用者让 Agent 帮忙部署或二次迭代时，应直接保留既有时间线并在顶部继续追加自身改动的新版本记录，无需也不得另起空文件替换。
+- 凡新增用户可感知的运行状态或配置项（如模型路由、护栏、时空自知），应同步评估并在 WebUI 控制台提供对应展示或配置入口。
+- 下线或删除配置项/UI 特性时，必须全仓检索 `index.html`、`app.js`、`pet.js`、`styles.css`，同步清理残留文案、未使用样式与旧版 `??` 默认兜底值。
+
+## 6. 公开仓库红线
+- 本仓库为**公开仓库**，严禁提交 `.env`、`runtime/`（含 SQLite 数据库与 `settings.json`）、`/etc/dafeiyu-web-auth.json`、任何密钥/AppSecret/OpenID/私密域名账号或服务器真实 IP。
+- 如生产环境的表情包库新增图片或修改了情绪标签/场景元数据，发布代码前应通过 `scripts/export_sticker_manifest.py` 只读导出刷新 `data/stickers_manifest.json`（禁止直接提交 `runtime/dafeiyu_lite.sqlite3`）。
+- 新增或升级动图表情包时，必须保持真实多帧动图（禁止压成静态图），单文件控制在 `≤ 3.8 MB`（同时兼容 QQ 10 MB 与 `gemini-embedding-2` 4 MB `inlineData` 上限），静态图原位升级动图后需删除旧文件、清除旧 `sticker_vectors` 行并重建向量索引。

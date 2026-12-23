@@ -1,0 +1,1390 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<title>大肥鱼 Lite 控制台 · 肥鱼海屿手账</title>
+<link rel="stylesheet" href="/assets/styles.css?v=__ASSET_VERSION__" />
+</head>
+<body>
+<div class="app-shell">
+  <!-- 左侧手账索引侧边栏 -->
+  <aside id="sidebar" class="sidebar" aria-label="主导航">
+    <div class="brand-box">
+      <div class="brand-avatar-wrap">
+        <img class="brand-avatar" src="/assets/mascot_avatar.png?v=__ASSET_VERSION__" alt="大肥鱼头像" />
+      </div>
+      <div class="brand-meta">
+        <div class="brand-title">
+          <span>大肥鱼 Lite</span>
+          <span id="hdr-version" class="badge gemini tabular version-link" role="button" tabindex="0" title="点击查看版本更新记录">v-</span>
+        </div>
+        <div class="brand-sub">肥鱼海屿手账</div>
+      </div>
+    </div>
+
+    <nav class="nav-list" aria-label="控制台模块">
+      <div class="nav-group-label" aria-hidden="true">监控与调度</div>
+      <button class="nav-item active" data-tab="overview" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="3" width="7" height="7" rx="1.8"/><rect x="14" y="3" width="7" height="7" rx="1.8"/>
+          <rect x="14" y="14" width="7" height="7" rx="1.8"/><rect x="3" y="14" width="7" height="7" rx="1.8"/>
+        </svg>
+        <span>运行总览</span>
+      </button>
+      <button class="nav-item" data-tab="models" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="7" y="7" width="10" height="10" rx="2"/><path d="M9 1v3m6-3v3M9 20v3m6-3v3M20 9h3m-3 6h3M1 9h3m-3 6h3"/>
+        </svg>
+        <span>模型与接口</span>
+        <span id="nav-models-badge" class="nav-count tabular">待检</span>
+      </button>
+
+      <div class="nav-group-label" aria-hidden="true">内容与陪伴</div>
+      <button class="nav-item" data-tab="persona" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>
+        </svg>
+        <span>极简人设工坊</span>
+      </button>
+      <button class="nav-item" data-tab="stickers" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m21 15-4.5-4.5L7 20"/>
+        </svg>
+        <span>表情包库</span>
+        <span id="nav-stk-cnt" class="nav-count tabular">0/0</span>
+      </button>
+      <button class="nav-item" data-tab="memories" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/>
+        </svg>
+        <span>记忆与上下文</span>
+      </button>
+      <button class="nav-item" data-tab="sandbox" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z"/>
+        </svg>
+        <span>网页试聊沙箱</span>
+      </button>
+
+      <div class="nav-group-label" aria-hidden="true">系统与安全</div>
+      <button class="nav-item" data-tab="guardrails" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/>
+        </svg>
+        <span>合规与护栏</span>
+      </button>
+      <button class="nav-item" data-tab="changelog" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>
+        </svg>
+        <span>更新记录</span>
+        <span id="nav-changelog-ver" class="nav-count tabular">v-</span>
+      </button>
+    </nav>
+
+    <div class="sidebar-footer">
+      <div class="runtime-pill">
+        <div class="runtime-pill-top">
+          <span class="runtime-live-label"><i class="pulse-dot" aria-hidden="true"></i>当前运行引擎</span>
+          <span id="side-backend-tag" class="tabular">-</span>
+        </div>
+        <div id="side-model-name" class="runtime-pill-model">等待同步</div>
+      </div>
+      <button id="btn-refresh-all" class="btn btn-secondary" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/>
+        </svg>
+        <span>同步状态</span>
+      </button>
+    </div>
+  </aside>
+
+  <!-- 右侧主内容区 -->
+  <div class="main-area">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="btn-mobile-menu" class="btn btn-secondary btn-sm mobile-menu-btn" type="button" aria-label="打开导航" aria-controls="sidebar" aria-expanded="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+        <span class="crumb">工作台 <b>/</b></span>
+        <span class="whale-mini-icon" aria-hidden="true">
+          <svg viewBox="0 0 32 24" fill="none">
+            <path d="M3 13c3-6 10-9 16-6 2 1 4 2 6 1.5.5-2.5 2-4.5 4.5-5 0 3-.5 5.5-3 7.5 1 2 1 4 .5 6-2.5-.5-4-2-4.5-3.5-3 4.5-9.5 7.5-15 5.5-2.5-.8-4.3-2.8-5-6Z" fill="#3a89d6"/>
+            <path d="M6 15c4 2 9 1 12-2" stroke="#d8f0ff" stroke-width="1.4" stroke-linecap="round"/>
+            <circle cx="8.5" cy="12" r="1.1" fill="#ffffff"/>
+          </svg>
+        </span>
+        <h1 id="page-title" class="page-heading">运行总览</h1>
+      </div>
+      <div class="topbar-right">
+        <button id="btn-pet-toggle" class="badge ok pet-toggle-btn" type="button" title="切换大肥鱼自主漫步与操作陪伴开关" aria-pressed="true">
+          <span id="pet-toggle-dot" class="dot ok"></span>
+          <span id="pet-toggle-label">肥鱼漫步</span>
+        </button>
+        <span id="hdr-qq" class="badge"><span class="dot"></span>QQ 状态加载中</span>
+        <span id="hdr-tos" class="badge"><span class="dot"></span>护栏同步中</span>
+      </div>
+    </header>
+
+    <main class="content-wrap">
+      <!-- ==================== 1. 运行总览 ==================== -->
+      <section id="tab-overview" class="tab-panel active">
+        <!-- 首行非对称 Bento 双卡：大肥鱼迎宾手账主卡 + 双地时空航空明信片 -->
+        <div class="overview-bento-top">
+          <article class="journal-hero-card">
+            <div class="washi-tape" aria-hidden="true"></div>
+            <div class="hero-main">
+              <div class="hero-copy">
+                <div class="hero-title-row">
+                  <h2>大肥鱼控制台</h2>
+                  <span class="hero-tag">COASTAL JOURNAL</span>
+                </div>
+                <p>深海小女仆的日常运行观测手账 · 实时状态、双池配额与推理脉搏</p>
+                <div class="sync-line">
+                  <label title="每 30 秒同步总览"><input id="auto-sync" type="checkbox" checked /> 自动同步</label>
+                  <time id="sync-time">等待同步</time>
+                </div>
+              </div>
+
+              <div class="kpi-grid">
+                <div class="kpi-card tone-0">
+                  <div class="kpi-label"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7l8-4 8 4-8 4Zm0 5 8 4 8-4M4 17l8 4 8-4"/></svg>当前模型</div>
+                  <div id="kpi-model" class="kpi-value tabular">—</div>
+                  <div id="kpi-backend" class="kpi-sub">等待引擎状态</div>
+                </div>
+                <div class="kpi-card tone-1">
+                  <div class="kpi-label"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19V9m5 10V5m5 14v-7m5 7H3"/></svg>本小时请求</div>
+                  <div id="kpi-hour" class="kpi-value tabular">—</div>
+                  <div id="kpi-hour-sub" class="kpi-sub">每小时请求上限</div>
+                </div>
+                <div class="kpi-card tone-2">
+                  <div class="kpi-label"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 13h5l3-8 4 15 3-9h5"/></svg>P50 延迟</div>
+                  <div id="kpi-p50" class="kpi-value tabular">—</div>
+                  <div id="kpi-latency-sub" class="kpi-sub">最近推理的中位耗时</div>
+                </div>
+                <div class="kpi-card tone-3">
+                  <div class="kpi-label"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v8l-8 8H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm8 17v-4a3 3 0 0 1 3-3h4M7 9h1m4 0h1"/></svg>专属表情</div>
+                  <div id="kpi-stickers" class="kpi-value tabular">—</div>
+                  <div id="kpi-sticker-sub" class="kpi-sub">当前启用 / 库存总数</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="hero-mascot-stage">
+              <svg class="mascot-sparkles" viewBox="0 0 220 260" fill="none" aria-hidden="true">
+                <circle cx="38" cy="48" r="7" fill="#bce6ff" opacity=".7"/>
+                <circle cx="186" cy="64" r="5" fill="#9de2d5" opacity=".75"/>
+                <circle cx="196" cy="176" r="8" fill="#bce6ff" opacity=".55"/>
+                <circle cx="32" cy="186" r="4.5" fill="#fbd8a7" opacity=".8"/>
+                <path d="m176 28 2.2 5.8L184 36l-5.8 2.2-2.2 5.8-2.2-5.8L168 36l5.8-2.2Z" fill="#f3b85d"/>
+                <path d="m36 96 1.6 4.4L42 102l-4.4 1.6L36 108l-1.6-4.4L30 102l4.4-1.6Z" fill="#70b4ea"/>
+              </svg>
+              <div id="hero-stool-anchor" class="stool-stage hero-stool-stage" data-stool="hero" role="button" tabindex="0" aria-label="点击鱼缸与大肥鱼互动，或叫回爬出鱼缸的大肥鱼" title="点击鱼缸互动 · 拖拽可从鱼缸里捞起她">
+                <div class="tank-shell hero-tank-shell">
+                  <svg class="whale-tank-svg tank-back-svg" viewBox="0 0 210 142" fill="none" aria-hidden="true">
+                    <defs>
+                      <linearGradient id="htb-glass" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stop-color="#f7fcff" stop-opacity="0.72"/>
+                        <stop offset="100%" stop-color="#dceeff" stop-opacity="0.56"/>
+                      </linearGradient>
+                      <linearGradient id="htb-water" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stop-color="#9ad7fa" stop-opacity="0.46"/>
+                        <stop offset="100%" stop-color="#5caee9" stop-opacity="0.62"/>
+                      </linearGradient>
+                      <linearGradient id="htb-sand" x1="0" y1="0" x2="1" y2="0">
+                        <stop offset="0%" stop-color="#f3dfc0"/>
+                        <stop offset="52%" stop-color="#f8e8ce"/>
+                        <stop offset="100%" stop-color="#edd3ae"/>
+                      </linearGradient>
+                      <linearGradient id="htb-wood" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stop-color="#dfa774"/>
+                        <stop offset="100%" stop-color="#b97d4d"/>
+                      </linearGradient>
+                      <clipPath id="htb-clip"><rect x="22" y="22" width="166" height="102" rx="16"/></clipPath>
+                    </defs>
+                    <ellipse cx="105" cy="134" rx="76" ry="6" fill="rgba(46,111,179,0.14)"/>
+                    <rect x="28" y="122" width="154" height="11" rx="5.5" fill="url(#htb-wood)" stroke="#955f35" stroke-width="1.6"/>
+                    <rect x="36" y="124.5" width="138" height="3" rx="1.5" fill="#f5cca2" opacity="0.65"/>
+                    <rect x="20" y="20" width="170" height="104" rx="18" fill="url(#htb-glass)" stroke="#8ec2ea" stroke-width="2"/>
+                    <g clip-path="url(#htb-clip)">
+                      <path d="M20 68 Q62 63 105 68 T190 67 L190 126 L20 126 Z" fill="url(#htb-water)"/>
+                      <path d="M52 24 L76 24 L62 118 L34 118 Z" fill="rgba(255,255,255,0.22)"/>
+                      <path d="M138 24 L154 24 L142 118 L124 118 Z" fill="rgba(255,255,255,0.14)"/>
+                      <!-- 海草与小珊瑚 -->
+                      <path d="M40 116 C35 102 45 92 40 78 C46 86 48 100 45 116 Z" fill="#52b89a" opacity="0.86"/>
+                      <path d="M48 117 C51 104 44 96 50 86 C54 94 55 105 52 117 Z" fill="#6fd0b3" opacity="0.85"/>
+                      <path d="M164 116 C160 104 166 95 162 84 C169 89 170 102 169 116 Z" fill="#f08ea4" opacity="0.86"/>
+                      <path d="M167 104 C174 99 178 94 176 87 C173 92 170 97 167 104 Z" fill="#f6a7b9" opacity="0.85"/>
+                      <!-- 底部细沙坡与鹅卵石 -->
+                      <path d="M20 111 Q68 105 112 112 T190 110 L190 126 L20 126 Z" fill="url(#htb-sand)"/>
+                      <path d="M22 115 Q70 110 116 116 T188 114" stroke="#e4c599" stroke-width="1.2" opacity="0.6"/>
+                      <ellipse cx="56" cy="116" rx="7" ry="4" fill="#9fb8cd"/>
+                      <ellipse cx="66" cy="118" rx="4.5" ry="2.8" fill="#c7d8e6"/>
+                      <ellipse cx="151" cy="116" rx="6" ry="3.6" fill="#d8b998"/>
+                      <circle cx="141" cy="118" r="2.8" fill="#9eb9ce"/>
+                    </g>
+                  </svg>
+
+                  <div id="hero-stool-sitter" class="stool-sitter">
+                    <img class="hero-mascot" src="/assets/mascot_front.png?v=__ASSET_VERSION__" alt="鱼缸里的大肥鱼" draggable="false" />
+                  </div>
+
+                  <svg class="whale-tank-svg tank-front-inline-svg" viewBox="0 0 210 142" fill="none" aria-hidden="true">
+                    <defs>
+                      <linearGradient id="htf-front-water" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stop-color="#9ad8ff" stop-opacity="0.22"/>
+                        <stop offset="100%" stop-color="#4e9fe2" stop-opacity="0.34"/>
+                      </linearGradient>
+                      <clipPath id="htf-clip"><rect x="22" y="22" width="166" height="102" rx="16"/></clipPath>
+                    </defs>
+                    <g clip-path="url(#htf-clip)">
+                      <g class="tank-water-wave">
+                        <path d="M10 68 Q34 62 58 68 T106 68 T154 68 T202 68 L202 128 L10 128 Z" fill="url(#htf-front-water)"/>
+                        <path d="M10 68 Q34 62 58 68 T106 68 T154 68 T202 68" stroke="rgba(255,255,255,0.88)" stroke-width="2" fill="none"/>
+                      </g>
+                      <circle class="tank-bubble tb-1" cx="44" cy="102" r="2.6" fill="rgba(255,255,255,0.8)" stroke="#bfe4ff" stroke-width="0.9"/>
+                      <circle class="tank-bubble tb-2" cx="158" cy="96" r="2.1" fill="rgba(255,255,255,0.78)" stroke="#bfe4ff" stroke-width="0.8"/>
+                      <circle class="tank-bubble tb-3" cx="62" cy="108" r="1.7" fill="rgba(255,255,255,0.72)"/>
+                      <path d="M29 30 L29 112" stroke="rgba(255,255,255,0.58)" stroke-width="3.2" stroke-linecap="round"/>
+                      <path d="M174 28 L161 52" stroke="rgba(255,255,255,0.34)" stroke-width="3" stroke-linecap="round"/>
+                    </g>
+                    <rect x="20" y="20" width="170" height="104" rx="18" stroke="#7cb6e6" stroke-width="2.4"/>
+                    <rect x="17" y="17.5" width="176" height="6" rx="3" fill="#e6f4ff" stroke="#7eb7e7" stroke-width="1.5"/>
+                  </svg>
+                </div>
+                <span id="hero-stool-empty-tag" class="stool-empty-tag">肥鱼爬出鱼缸啦 · 点缸叫回</span>
+              </div>
+            </div>
+          </article>
+
+          <section class="postcard-spacetime" aria-label="双地时空同步">
+            <div class="postcard-inner">
+              <div class="postcard-head">
+                <div class="postcard-title-wrap">
+                  <span class="postcard-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+                  </span>
+                  <h2>双地时空同步</h2>
+                </div>
+                <div class="postcard-head-right">
+                  <svg class="postmark-svg" viewBox="0 0 76 36" fill="none" aria-hidden="true">
+                    <circle cx="56" cy="18" r="14" stroke="#7eb4e6" stroke-width="1.3" stroke-dasharray="3 2"/>
+                    <circle cx="56" cy="18" r="9.5" stroke="#7eb4e6" stroke-width="1"/>
+                    <path d="M4 11q8-4 16 0t16 0M4 18q8-4 16 0t16 0M4 25q8-4 16 0t16 0" stroke="#9ec7ec" stroke-width="1.1" stroke-linecap="round"/>
+                  </svg>
+                  <button id="btn-edit-spacetime" class="btn btn-secondary btn-sm st-edit-btn" type="button">修改时区</button>
+                </div>
+              </div>
+
+              <div class="spacetime-sky-banner">
+                <svg class="sky-arc-svg" viewBox="0 0 360 92" fill="none" aria-hidden="true">
+                  <circle cx="44" cy="24" r="1.4" fill="#e6f2ff"/><circle cx="76" cy="16" r="1.1" fill="#fde5b4"/>
+                  <circle cx="96" cy="36" r="1.2" fill="#e6f2ff"/><circle cx="122" cy="18" r="1" fill="#e6f2ff"/>
+                  <path d="M46 27a13 13 0 1 0 15 15 10.5 10.5 0 1 1-15-15Z" fill="#fde08d"/>
+                  <path d="M68 58Q180 12 292 54" stroke="rgba(255,255,255,0.68)" stroke-width="1.6" stroke-dasharray="4 4"/>
+                  <path d="m286 50 7 4.5-6.5 4.2" stroke="rgba(255,255,255,0.85)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                  <circle cx="316" cy="36" r="11" fill="#ffb84d"/>
+                  <circle cx="316" cy="36" r="16" fill="#ffd98e" opacity=".32"/>
+                </svg>
+                <span id="st-diff-badge" class="badge diff-pill tabular">相差 -- 小时</span>
+              </div>
+
+              <div class="spacetime-cards-grid">
+                <div class="spacetime-card bot-side">
+                  <div class="spacetime-head">
+                    <span class="spacetime-role"><i class="st-dot bot"></i>大肥鱼机房</span>
+                    <span id="st-bot-offset" class="badge gemini tabular">UTC-8</span>
+                  </div>
+                  <div id="st-bot-clock" class="spacetime-clock tabular">--:--:--</div>
+                  <div id="st-bot-date" class="spacetime-date tabular">等待同步</div>
+                  <div id="st-bot-loc" class="spacetime-loc">正在读取服务器位置…</div>
+                </div>
+                <div class="spacetime-card user-side">
+                  <div class="spacetime-head">
+                    <span class="spacetime-role"><i class="st-dot user"></i><span id="st-user-label">北京时间</span></span>
+                    <span id="st-user-offset" class="badge claude tabular">UTC+8</span>
+                  </div>
+                  <div id="st-user-clock" class="spacetime-clock tabular">--:--:--</div>
+                  <div id="st-user-date" class="spacetime-date tabular">等待同步</div>
+                  <div id="st-user-loc" class="spacetime-loc">正在读取群友位置…</div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <!-- 第二行：双池订阅配额 -->
+        <section class="card quota-section" aria-labelledby="quota-title">
+          <div class="card-header">
+            <div class="section-heading">
+              <span class="section-icon" aria-hidden="true">◉</span>
+              <div>
+                <h2 id="quota-title" class="card-title">双池订阅配额</h2>
+                <div class="card-desc">实时监测 Gemini 与 Claude &amp; GPT 独立额度池</div>
+              </div>
+            </div>
+            <button id="btn-refresh-quota" class="btn btn-secondary btn-sm" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M20 10a8 8 0 1 0 .1 5M21 3v7h-7"/></svg>
+              <span>刷新额度</span>
+            </button>
+          </div>
+          <div id="quota-pools" class="quota-pools"><div class="empty-state">正在读取配额…</div></div>
+          <div class="quota-footer"><span id="ov-threshold-tip"></span><span class="ring-key">外环 · 5 小时　内环 · 本周</span></div>
+        </section>
+
+        <!-- 第三行：全宽横向执勤手账仪表带（防线摘要 + 桌宠互动 + 快捷直达） -->
+        <section class="card duty-card duty-strip-card" aria-label="执勤手账与快捷入口">
+          <div class="duty-strip-head">
+            <div class="section-heading">
+              <span class="section-icon duty-icon" aria-hidden="true">✦</span>
+              <div>
+                <div class="row" style="gap:8px;">
+                  <h2 class="card-title">执勤手账 · 防线与大肥鱼互动</h2>
+                  <span id="duty-pet-state" class="badge gemini">乖乖泡在鱼缸里</span>
+                </div>
+                <div class="card-desc">实时防线摘要、长期记忆脉搏与桌宠互动快捷直达</div>
+              </div>
+            </div>
+            <div class="duty-strip-controls">
+              <div class="duty-pet-actions">
+                <button id="btn-duty-pet-act" class="btn btn-secondary btn-sm" type="button" title="让大肥鱼即兴表演一段透明动画">随机表演</button>
+                <button id="btn-duty-pet-sleep" class="btn btn-secondary btn-sm" type="button" title="哄大肥鱼打盹或叫醒她">哄她打盹</button>
+                <button id="btn-duty-pet-walk" class="btn btn-secondary btn-sm" type="button">叫她逛逛</button>
+              </div>
+              <span class="duty-sep" aria-hidden="true"></span>
+              <div class="duty-shortcuts">
+                <button id="btn-quick-models" class="btn btn-secondary btn-sm" type="button">模型与接口</button>
+                <button id="btn-quick-persona" class="btn btn-secondary btn-sm" type="button">调整极简人设</button>
+                <button id="btn-quick-stickers" class="btn btn-secondary btn-sm" type="button">管理表情包库</button>
+                <button id="btn-quick-sandbox" class="btn btn-primary btn-sm" type="button">去沙箱试聊</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="duty-grid">
+            <div class="duty-item">
+              <span class="duty-k">订阅与群聊合规</span>
+              <strong id="duty-tos" class="duty-v">—</strong>
+            </div>
+            <div class="duty-item">
+              <span class="duty-k">路由短熔断状态</span>
+              <strong id="duty-cooldown" class="duty-v tabular">—</strong>
+            </div>
+            <div class="duty-item">
+              <span class="duty-k">长期记忆沉淀</span>
+              <strong id="duty-memories" class="duty-v tabular">—</strong>
+            </div>
+            <div class="duty-item">
+              <span class="duty-k">表情包节奏护栏</span>
+              <strong id="duty-stickers" class="duty-v tabular">—</strong>
+            </div>
+          </div>
+        </section>
+
+        <!-- 第四行：最近推理记录 -->
+        <div class="card">
+          <div class="card-header">
+            <div class="row" style="gap:10px;">
+              <h2 class="card-title">最近推理记录</h2>
+              <span class="badge gemini">实时更新</span>
+            </div>
+            <span class="card-desc">仅保留最近 30 条非敏感运行观测指标</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>渠道</th>
+                  <th>作用域</th>
+                  <th>模型</th>
+                  <th>耗时</th>
+                  <th>表情包</th>
+                  <th>状态</th>
+                </tr>
+              </thead>
+              <tbody id="metrics-body">
+                <tr><td colspan="7" class="empty-state">暂无调用记录</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 2. 模型与接口 ==================== -->
+      <section id="tab-models" class="tab-panel">
+        <div class="card models-hub-bar">
+          <div class="models-hub-top">
+            <div>
+              <h2 class="card-title">模型分配与外部接口</h2>
+              <div class="card-desc">统一管理主对话引擎、跨池容灾路由、Decision 2 质检、主力原生联网及外部 Gemini API 凭据</div>
+            </div>
+            <div class="models-summary-pills">
+              <span class="models-summary-chip">
+                <span class="msc-label">主模型</span>
+                <strong id="models-summary-primary" class="msc-val">—</strong>
+              </span>
+              <span class="models-summary-chip">
+                <span class="msc-label">决策与联网</span>
+                <strong id="models-summary-review" class="msc-val">—</strong>
+              </span>
+              <span class="models-summary-chip">
+                <span class="msc-label">API 凭据</span>
+                <strong id="models-summary-api" class="msc-val">检测中…</strong>
+              </span>
+            </div>
+          </div>
+
+          <div id="models-subtabs" class="segmented-tabs" role="tablist" aria-label="模型与接口子模块">
+            <button class="seg-tab active" role="tab" aria-selected="true" aria-controls="models-sub-dispatch" data-models-sub="dispatch" type="button">主模型与容灾路由</button>
+            <button class="seg-tab" role="tab" aria-selected="false" aria-controls="models-sub-review" data-models-sub="review" type="button">决策与联网</button>
+            <button class="seg-tab" role="tab" aria-selected="false" aria-controls="models-sub-credentials" data-models-sub="credentials" type="button">API 接入凭据</button>
+          </div>
+        </div>
+
+        <!-- 子面板 1：主模型与容灾路由 -->
+        <div id="models-sub-dispatch" class="models-subpanel active" role="tabpanel">
+          <div class="overview-grid">
+            <div class="card model-dispatch-card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">模型调度矩阵</h2>
+                  <div class="card-desc">选择官方协议、模型家族与推理档位</div>
+                </div>
+                <button id="btn-reset-sessions" class="btn btn-secondary btn-sm" type="button">重置会话</button>
+              </div>
+
+              <div id="backend-pills" class="backend-pills"></div>
+              <div id="model-matrix"></div>
+
+              <div class="switch-bar">
+                <div id="switch-summary" class="switch-summary">正在加载可用模型...</div>
+                <button id="btn-switch-backend" class="btn btn-primary" type="button" disabled>立即热切换并持久化</button>
+              </div>
+            </div>
+
+            <div class="card failover-panel">
+              <div class="routing-box">
+                <div class="row-between" style="margin-bottom:12px;">
+                  <div>
+                    <div class="row" style="gap:8px;">
+                      <h2 class="card-title">容灾路由拓扑</h2>
+                      <span id="rt-status-badge" class="badge ok">已开启</span>
+                    </div>
+                    <div class="muted" style="margin-top:3px;">主模型超时、报错或额度池触线时，自动按链路回退并短熔断冷却</div>
+                  </div>
+                  <label class="toggle-switch" title="开启或关闭自动容灾路由">
+                    <input type="checkbox" aria-label="启用自动容灾路由" id="rt-enabled" checked />
+                    <span class="toggle-slider"></span>
+                  </label>
+                </div>
+
+                <div id="rt-chain-visual" class="routing-chain"></div>
+                <div id="rt-cooldown-bar" class="routing-cooldowns" style="display:none;"></div>
+
+                <div class="routing-controls">
+                  <div>
+                    <label class="field-label" for="rt-fallback-1">一级备选（跨池首选）</label>
+                    <select id="rt-fallback-1" class="select"></select>
+                  </div>
+                  <div>
+                    <label class="field-label" for="rt-fallback-2">二级保底模型</label>
+                    <select id="rt-fallback-2" class="select"></select>
+                  </div>
+                  <div class="row" style="align-self:end;">
+                    <button id="btn-save-routing" class="btn btn-secondary" type="button">保存路由链</button>
+                  </div>
+                </div>
+
+                <div class="routing-health-panel" aria-label="链路执勤脉搏">
+                  <div class="routing-health-head">
+                    <span class="routing-health-title">链路执勤脉搏（最近 30 轮）</span>
+                    <div class="health-legend" aria-hidden="true">
+                      <span class="hl-item"><i class="hl-dot ok"></i>直出</span>
+                      <span class="hl-item"><i class="hl-dot routed"></i>接管</span>
+                      <span class="hl-item"><i class="hl-dot err"></i>异常</span>
+                    </div>
+                  </div>
+                  <div class="routing-health-stats">
+                    <div class="rh-stat">
+                      <span class="rh-k">近 30 轮成功率</span>
+                      <strong id="rt-health-rate" class="rh-v tabular">待采样</strong>
+                    </div>
+                    <div class="rh-stat">
+                      <span class="rh-k">跨池容灾接管</span>
+                      <strong id="rt-health-fallback" class="rh-v tabular">0 次回退</strong>
+                    </div>
+                    <div class="rh-stat">
+                      <span class="rh-k">耗时分布（均值/峰值）</span>
+                      <strong id="rt-health-latency" class="rh-v tabular">—</strong>
+                    </div>
+                  </div>
+                  <div class="heartbeat-wrap">
+                    <div id="rt-heartbeat-strip" class="heartbeat-strip" role="list" aria-label="最近 24 轮调用状态条"></div>
+                    <div class="heartbeat-axis"><span>较早</span><span>最近 24 轮调用心跳 · 最新</span></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 子面板 2：决策与联网 -->
+        <div id="models-sub-review" class="models-subpanel" role="tabpanel" hidden>
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Decision 2 质检与主力原生联网</h2>
+                <div class="card-desc">主力模型原生调用 search_web 只读查证（无需外接联网模型），D2 毫秒级把关并按需打回原主力自修 1 次</div>
+              </div>
+              <button id="btn-save-review" class="btn btn-primary" type="button">保存决策与联网配置</button>
+            </div>
+
+            <div class="guardrail-group">
+              <div style="max-width:440px;">
+                <label class="field-label" for="gr-review-mode">后置质检策略</label>
+                <select id="gr-review-mode" class="select">
+                  <option value="smart">智能质检（推荐：跳过极简应声，其余经 D2 门控）</option>
+                  <option value="always">全量质检（每条非空草稿都经 D2 毫秒级把关）</option>
+                  <option value="off">关闭后置质检（仅保留置顶核心记忆与时空防线）</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="guardrail-group" style="margin-top:16px;">
+              <div class="row-between" style="gap:10px; flex-wrap:wrap;">
+                <div class="row" style="gap:8px; flex-wrap:wrap;">
+                  <h3 style="border-bottom:none; padding-bottom:0;">功能开关</h3>
+                  <span id="gr-decision-key-badge" class="badge">检测密钥中…</span>
+                </div>
+                <button id="btn-jump-credentials" class="btn btn-secondary btn-sm" type="button">配置 API 凭据</button>
+              </div>
+
+              <div class="feature-toggle-grid">
+                <label class="feature-toggle-card">
+                  <div class="ftc-head">
+                    <input id="gr-decision-enabled" type="checkbox" checked />
+                    <strong>Gemini Decision 2 前/后置决策</strong>
+                  </div>
+                  <span class="ftc-desc">毫秒级并行分类，发现问题直接退回原主力模型自修 1 次</span>
+                </label>
+                <label class="feature-toggle-card">
+                  <div class="ftc-head">
+                    <input id="gr-decision-rerank" type="checkbox" checked />
+                    <strong>前置语义记忆重排</strong>
+                  </div>
+                  <span class="ftc-desc">兼容语音输入同音错别字，精准召回相关长期记忆</span>
+                </label>
+                <label class="feature-toggle-card">
+                  <div class="ftc-head">
+                    <input id="gr-web-search-enabled" type="checkbox" checked />
+                    <strong>允许主力模型原生联网查证（search_web）</strong>
+                  </div>
+                  <span class="ftc-desc">仅放行 Google 服务端只读搜索，文件、终端与任意 URL 访问全面锁死</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="guardrail-group" style="margin-top:16px;">
+              <div class="row-between" style="gap:10px; flex-wrap:wrap;">
+                <div class="row" style="gap:8px; flex-wrap:wrap;">
+                  <h3 style="border-bottom:none; padding-bottom:0;">多模态向量与熔断热备（gemini-embedding-2）</h3>
+                  <span id="vec-breaker-badge" class="badge">向量：检测中</span>
+                  <span id="d2-breaker-badge" class="badge">决策：检测中</span>
+                </div>
+                <button id="btn-vec-rebuild" class="btn btn-secondary btn-sm" type="button">补全向量索引</button>
+              </div>
+              <div id="vec-index-summary" class="muted" style="font-size:12.5px;">索引覆盖率：读取中…</div>
+              <div class="feature-toggle-grid">
+                <label class="feature-toggle-card">
+                  <div class="ftc-head">
+                    <input id="gr-embedding-enabled" type="checkbox" checked />
+                    <strong>多模态向量混合检索</strong>
+                  </div>
+                  <span class="ftc-desc">突破 40 条记忆盲区，向量 + FTS5 融合粗排并支持写入语义去重</span>
+                </label>
+                <label class="feature-toggle-card">
+                  <div class="ftc-head">
+                    <input id="gr-episode-recall-enabled" type="checkbox" checked />
+                    <strong>历史情景回忆（L3 切片）</strong>
+                  </div>
+                  <span class="ftc-desc">按 15 分钟断档切片旧聊天，高相似时才精准唤起过往片段</span>
+                </label>
+                <label class="feature-toggle-card">
+                  <div class="ftc-head">
+                    <input id="gr-sticker-vector-enabled" type="checkbox" checked />
+                    <strong>表情包图/文多模态候选</strong>
+                  </div>
+                  <span class="ftc-desc">复用同一查询向量联合匹配表情画面与标签，保持防复读冷却</span>
+                </label>
+                <label class="feature-toggle-card">
+                  <div class="ftc-head">
+                    <input id="gr-api-failover-enabled" type="checkbox" checked />
+                    <strong>双渠道热备（AI Studio ⇄ Vertex AI）</strong>
+                  </div>
+                  <span class="ftc-desc">主渠道 429/故障时自动切换另一已配置渠道；全限流则 0ms 回退 FTS5</span>
+                </label>
+              </div>
+            </div>
+
+            <details class="advanced-fold">
+              <summary class="advanced-fold-summary">
+                <span>高级阈值调优（默认已设为推荐最优值）</span>
+                <span id="review-threshold-summary" class="badge tabular">联网 0.68 · 自修 0.72 · 情景 0.65 · 去重 0.88</span>
+              </summary>
+              <div class="advanced-fold-body">
+                <div class="spacetime-form-grid">
+                  <div>
+                    <label class="field-label" for="gr-search-threshold">联网建议触发阈值（0.10 ~ 0.99）</label>
+                    <input id="gr-search-threshold" class="input tabular" type="number" min="0.1" max="0.99" step="0.01" />
+                    <div class="field-hint">推荐 0.68 · 调低更勤快提示主力模型用 search_web 核实，调高只在明确问实时新闻/价格/版本时提示</div>
+                  </div>
+                  <div>
+                    <label class="field-label" for="gr-rewrite-threshold">自修触发阈值（0.10 ~ 0.99）</label>
+                    <input id="gr-rewrite-threshold" class="input tabular" type="number" min="0.1" max="0.99" step="0.01" />
+                    <div class="field-hint">推荐 0.72 · 调低质检更严，调高仅在明显记忆冲突、瞎编或 AI 腔时打回原主力自修</div>
+                  </div>
+                  <div>
+                    <label class="field-label" for="gr-episode-min-score">历史情景召回门槛（0.10 ~ 0.99）</label>
+                    <input id="gr-episode-min-score" class="input tabular" type="number" min="0.1" max="0.99" step="0.01" />
+                    <div class="field-hint">推荐 0.65 · 宁缺毋滥，调高更严谨只在明显聊到旧事时唤起历史片段</div>
+                  </div>
+                  <div>
+                    <label class="field-label" for="gr-memory-dedup-threshold">写入语义去重阈值（0.10 ~ 0.99）</label>
+                    <input id="gr-memory-dedup-threshold" class="input tabular" type="number" min="0.1" max="0.99" step="0.01" />
+                    <div class="field-hint">推荐 0.88 · 与已有记忆向量余弦超过此值时跳过重复写入</div>
+                  </div>
+                </div>
+                <div class="advanced-fold-actions">
+                  <button id="btn-reset-review-defaults" class="btn btn-secondary btn-sm" type="button">恢复推荐默认值</button>
+                  <span class="muted" style="font-size:12px;">点击后填入推荐值，再点右上角保存即可生效</span>
+                </div>
+              </div>
+            </details>
+          </div>
+        </div>
+
+        <!-- 子面板 3：API 接入凭据 -->
+        <div id="models-sub-credentials" class="models-subpanel" role="tabpanel" hidden>
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">外部 API 接入凭据</h2>
+                <div class="card-desc">独立保存至 <code>runtime/api_secrets.json</code>（chmod 600），严格脱敏</div>
+              </div>
+              <span id="cred-active-channel-badge" class="badge">检测中…</span>
+            </div>
+
+            <!-- 分类 1：Google Gemini -->
+            <div class="provider-section">
+              <div class="provider-section-head">
+                <div class="row" style="gap:8px;">
+                  <img class="brand-icon gemini sm" src="/assets/icon_gemini.png?v=__ASSET_VERSION__" alt="" aria-hidden="true" />
+                  <h3>Google Gemini</h3>
+                </div>
+              </div>
+
+              <div class="provider-cards-grid">
+                <!-- 独立卡片：Google AI Studio -->
+                <article id="provider-card-ai-studio" class="provider-card">
+                  <div class="provider-card-head">
+                    <strong>Google AI Studio</strong>
+                    <span id="cred-ai-studio-badge" class="badge">检测中</span>
+                  </div>
+                  <div class="cred-status-line" id="cred-ai-studio-status">正在读取状态…</div>
+                  <div class="provider-card-body">
+                    <div>
+                      <label class="field-label" for="cred-ai-studio-key">API Key（留空保存不覆盖已有密钥）</label>
+                      <input id="cred-ai-studio-key" class="input tabular" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴 AIza... API Key" />
+                    </div>
+                  </div>
+                  <div class="cred-actions-row">
+                    <button id="btn-cred-save-ai-studio" class="btn btn-primary btn-sm" type="button">保存并启用</button>
+                    <button id="btn-cred-test-ai-studio" class="btn btn-secondary btn-sm" type="button">测试连通</button>
+                    <button id="btn-cred-clear-ai-studio" class="btn btn-danger btn-sm" type="button">清除</button>
+                  </div>
+                  <div id="cred-test-result-ai-studio" class="cred-test-result" hidden></div>
+                </article>
+
+                <!-- 独立卡片：Google Cloud Vertex AI -->
+                <article id="provider-card-vertex-ai" class="provider-card">
+                  <div class="provider-card-head">
+                    <strong>Google Cloud Vertex AI</strong>
+                    <span id="cred-vertex-badge" class="badge">检测中</span>
+                  </div>
+                  <div class="cred-status-line" id="cred-vertex-status">正在读取状态…</div>
+                  <div class="provider-card-body">
+                    <div>
+                      <label class="field-label" for="cred-vertex-key">Vertex AI API Key（Express Mode 仅填此项；留空不覆盖）</label>
+                      <input id="cred-vertex-key" class="input tabular" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴 Vertex AI / GCP API Key" />
+                    </div>
+                    <div class="provider-inline-grid">
+                      <div>
+                        <label class="field-label" for="cred-vertex-project">GCP Project ID（可选）</label>
+                        <input id="cred-vertex-project" class="input tabular" type="text" autocomplete="off" spellcheck="false" placeholder="留空走 Express Mode" />
+                      </div>
+                      <div>
+                        <label class="field-label" for="cred-vertex-location">Location</label>
+                        <input id="cred-vertex-location" class="input tabular" type="text" autocomplete="off" spellcheck="false" placeholder="global" />
+                      </div>
+                    </div>
+                  </div>
+                  <div class="cred-actions-row">
+                    <button id="btn-cred-save-vertex" class="btn btn-primary btn-sm" type="button">保存并启用</button>
+                    <button id="btn-cred-test-vertex" class="btn btn-secondary btn-sm" type="button">测试连通</button>
+                    <button id="btn-cred-clear-vertex" class="btn btn-danger btn-sm" type="button">清除</button>
+                  </div>
+                  <div id="cred-test-result-vertex" class="cred-test-result" hidden></div>
+                </article>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 2. 极简人设工坊 ==================== -->
+      <section id="tab-persona" class="tab-panel">
+        <div class="persona-grid">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">
+                  <span>极简人设卡</span>
+                  <span id="persona-dirty" class="badge warn" style="display:none;">未保存</span>
+                </h2>
+                <div class="card-desc">文件：<code>data/persona_v2.md</code> · 建议保持在 1500 字节内释放模型自然表现力</div>
+              </div>
+              <span id="persona-stats" class="badge tabular">0 字符 / 0 B</span>
+            </div>
+
+            <textarea aria-label="大肥鱼人设正文" id="persona-editor" class="textarea" spellcheck="false" placeholder="输入大肥鱼的极简身份与设定..."></textarea>
+
+            <div class="row-between" style="margin-top:14px;">
+              <span class="muted">快捷键：<code>Ctrl / ⌘ + S</code> 立即保存并自动归档旧版本</span>
+              <div class="row">
+                <button id="btn-persona-discard" class="btn btn-secondary" type="button" disabled>放弃修改</button>
+                <button id="btn-persona-save" class="btn btn-primary" type="button">保存并热生效</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card persona-side-card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">历史备份时间线</h2>
+                <div class="card-desc">每次保存都会自动生成快照，随时一键回滚</div>
+              </div>
+            </div>
+            <div id="persona-backups" class="backup-list">
+              <div class="empty-state">暂无历史备份</div>
+            </div>
+            <div class="persona-mascot-note">
+              <img class="mascot-side-deco" src="/assets/mascot_side.png?v=__ASSET_VERSION__" alt="大肥鱼侧面立绘" />
+              <div class="persona-note-copy">
+                <strong>大肥鱼手账小贴士</strong>
+                <span>精简人设只保留性格与核心底线，时间、记忆和表情包都会自动在每轮会话动态注入哦~</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 3. 表情包库 ==================== -->
+      <section id="tab-stickers" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">大肥鱼专属表情包库</h2>
+              <div class="card-desc">每轮按语境 FTS5 精选候选并自动冷却防复读，支持 jpg / png / gif / webp</div>
+            </div>
+            <button id="btn-open-upload" class="btn btn-primary" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+              <span>上传新表情包</span>
+            </button>
+          </div>
+
+          <div class="row-between" style="margin-bottom:16px;">
+            <input id="stk-search" class="input" type="search" aria-label="搜索表情包" placeholder="按别名、情绪标签或适用场景即时筛选..." style="max-width:340px;" />
+            <div class="row">
+              <div class="filter-pills" id="stk-filter-pills">
+                <button class="filter-pill active" data-filter="all" type="button">全部</button>
+                <button class="filter-pill" data-filter="enabled" type="button">已启用</button>
+                <button class="filter-pill" data-filter="disabled" type="button">已禁用</button>
+              </div>
+              <button id="btn-stk-refresh" class="btn btn-secondary btn-sm" type="button">刷新</button>
+            </div>
+          </div>
+
+          <div id="sticker-grid" class="sticker-grid"></div>
+        </div>
+      </section>
+
+      <!-- ==================== 4. 记忆与上下文 ==================== -->
+      <section id="tab-memories" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">作用域隔离与记忆检索</h2>
+              <div class="card-desc">群聊与私聊物理隔离，修改记忆时自动保留历史纠错链</div>
+            </div>
+            <button id="btn-clear-turns" class="btn btn-danger btn-sm" type="button">清空当前作用域短期对话</button>
+          </div>
+
+          <div id="scope-pills" class="scope-pills"></div>
+
+          <div class="grid-2">
+            <div class="row">
+              <input id="mem-search" class="input" type="text" placeholder="输入关键词或语义描述检索记忆（支持混合向量检索，留空看全部）..." style="flex:1;" />
+              <button id="btn-mem-search" class="btn btn-secondary" type="button">检索</button>
+            </div>
+            <div class="row">
+              <input id="mem-new-content" class="input" type="text" placeholder="快速新增一条持久化记忆（回车保存）..." style="flex:1;" />
+              <label class="mem-pin-check" title="置顶后将作为核心画像每轮注入主提示词">
+                <input id="mem-new-pinned" type="checkbox" />
+                <span>常驻置顶</span>
+              </label>
+              <button id="btn-mem-add" class="btn btn-primary" type="button">新增记忆</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="row" style="gap:8px; flex-wrap:wrap;">
+                <h2 class="card-title">长窗口上下文与定期记忆整理</h2>
+                <span id="mem-window-badge" class="badge tabular">窗口：待同步</span>
+                <span id="mem-volume-badge" class="badge tabular">容量：—</span>
+              </div>
+              <div class="card-desc">同窗口增量瘦身发送 · 闲时/容量/48h 自动压缩提炼 · 超限向量聚类整理（严密保护置顶记忆）</div>
+            </div>
+            <div class="row" style="gap:8px; flex-wrap:wrap;">
+              <button id="btn-mem-compact" class="btn btn-secondary btn-sm" type="button">立即压缩窗口</button>
+              <button id="btn-mem-consolidate" class="btn btn-secondary btn-sm" type="button">立即整理归纳</button>
+            </div>
+          </div>
+          <div class="spacetime-preview-box" style="margin-bottom:10px;">
+            <strong style="font-size:12px; color:var(--accent-hover);">上一段前情提要</strong>
+            <div id="mem-rolling-summary" class="spacetime-preview-text" style="margin-top:4px;">暂无滚动压缩摘要</div>
+          </div>
+          <details class="advanced-fold">
+            <summary class="advanced-fold-summary">
+              <span>记忆整理留痕与一键撤销</span>
+              <span id="mem-logs-count" class="badge tabular">0</span>
+            </summary>
+            <div class="advanced-fold-body">
+              <div id="consolidation-logs-list" class="backup-list">
+                <div class="empty-state">暂无整理记录</div>
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">持久化记忆 <span id="mem-count-badge" class="badge tabular">0</span></h2>
+                <span class="card-desc">按最近更新倒序排列 · 点击「编辑」可原地修改</span>
+              </div>
+              <button id="btn-mem-refresh" class="btn btn-secondary btn-sm" type="button">刷新</button>
+            </div>
+            <div id="mem-source-pills" class="filter-pills mem-source-pills">
+              <button class="filter-pill active" data-mem-source="all" type="button">全部 <span id="mem-src-cnt-all" class="tabular">0</span></button>
+              <button class="filter-pill" data-mem-source="pinned" type="button">常驻置顶 <span id="mem-src-cnt-pinned" class="tabular">0</span></button>
+              <button class="filter-pill" data-mem-source="learned" type="button">自主学习 <span id="mem-src-cnt-learned" class="tabular">0</span></button>
+              <button class="filter-pill" data-mem-source="manual" type="button">手动添加 <span id="mem-src-cnt-manual" class="tabular">0</span></button>
+              <button class="filter-pill" data-mem-source="legacy" type="button">历史导入 <span id="mem-src-cnt-legacy" class="tabular">0</span></button>
+            </div>
+            <div id="memory-list" class="mem-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">最近短期对话轮次 <span id="turn-count-badge" class="badge tabular">0</span></h2>
+                <span id="turn-preview-desc" class="card-desc">展示最近 35 条 · 历史归档不进入模型上下文</span>
+              </div>
+              <button id="btn-open-history" class="btn btn-secondary btn-sm" type="button">历史聊天记录</button>
+            </div>
+            <div id="turn-list" class="turn-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 5. 合规与护栏 ==================== -->
+      <section id="tab-guardrails" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">条款合规与稳定性护栏</h2>
+              <div class="card-desc">修改后持久化写入 runtime/settings.json 并实时生效</div>
+            </div>
+            <button id="btn-save-guardrails" class="btn btn-primary" type="button">保存护栏配置</button>
+          </div>
+
+          <div id="compliance-banner" class="compliance-banner">
+            <div class="row-between">
+              <div class="row" style="gap:10px;">
+                <strong id="gr-tos-title" style="font-size:14px;">单人订阅保护（仅允许已绑定主人触发群聊 @）</strong>
+                <span id="gr-tos-badge" class="badge ok"><span class="dot ok"></span>strict_tos_mode = true</span>
+              </div>
+              <label class="toggle-switch" title="切换是否允许白名单群内其他群友 @大肥鱼">
+                <input type="checkbox" aria-label="启用单人订阅保护" id="gr-strict-tos" checked />
+                <span class="toggle-slider"></span>
+              </label>
+            </div>
+            <p id="gr-tos-desc" class="muted" style="margin:8px 0 0;">
+              开启后，私聊与群聊均仅响应已绑定主人账号；关闭后将放开已授权白名单群内其他群友的 @ 触发（私聊仍仅限主人，且工具文件/命令权限保持强制禁用）。请注意：将个人消费级订阅开放给多用户使用可能涉及服务条款风险，请自行评估。
+            </p>
+          </div>
+
+          <div class="grid-2">
+            <div class="guardrail-group">
+              <h3>流量与并发控制</h3>
+              <div>
+                <label class="field-label" for="gr-max-hour">每小时最大推理次数（1 ~ 300）</label>
+                <input id="gr-max-hour" class="input tabular" type="number" min="1" max="300" />
+              </div>
+              <div>
+                <label class="field-label" for="gr-media-win">同群同人图文聚合窗口（秒，5 ~ 120）</label>
+                <input id="gr-media-win" class="input tabular" type="number" min="5" max="120" />
+              </div>
+              <div>
+                <label class="field-label" for="gr-model-cooldown">单模型故障短熔断冷却（秒，0 ~ 600）</label>
+                <input id="gr-model-cooldown" class="input tabular" type="number" min="0" max="600" />
+              </div>
+            </div>
+
+            <div class="guardrail-group">
+              <h3>上下文与表情包调优</h3>
+              <div>
+                <label class="field-label" for="gr-max-turns">短期上下文保留轮数（1 ~ 30）</label>
+                <input id="gr-max-turns" class="input tabular" type="number" min="1" max="30" />
+              </div>
+              <div>
+                <label class="field-label" for="gr-top-k">每轮记忆召回 Top-K（1 ~ 25）</label>
+                <input id="gr-top-k" class="input tabular" type="number" min="1" max="25" />
+              </div>
+              <div>
+                <label class="field-label" for="gr-max-stk">每轮候选表情包上限（3 ~ 30）</label>
+                <input id="gr-max-stk" class="input tabular" type="number" min="3" max="30" />
+              </div>
+              <div>
+                <label class="field-label" for="gr-stk-gap">表情包软冷却间隔轮数（0 ~ 10，绝佳时机可破例）</label>
+                <input id="gr-stk-gap" class="input tabular" type="number" min="0" max="10" />
+              </div>
+            </div>
+          </div>
+
+          <div class="guardrail-group spacetime-group">
+            <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+              <h3>长窗口增量、自动压缩与定期记忆整理</h3>
+              <span class="muted" style="font-size:12px;">已移除模型 10% 配额强制熔断，仅在 0% 耗尽时优先跨池容灾</span>
+            </div>
+            <div class="feature-toggle-grid">
+              <label class="feature-toggle-card">
+                <div class="ftc-head">
+                  <input id="gr-incremental-window" type="checkbox" checked />
+                  <strong>启用长寿命窗口增量瘦身</strong>
+                </div>
+                <span class="ftc-desc">同窗口第 2 轮起只发动态变化量，重启/容灾自动回退完整首轮</span>
+              </label>
+              <label class="feature-toggle-card">
+                <div class="ftc-head">
+                  <input id="gr-consolidation-enabled" type="checkbox" checked />
+                  <strong>启用容量触发定期记忆整理归纳</strong>
+                </div>
+                <span class="ftc-desc">超限后用向量聚类合并碎片、软归档过期项并保留撤销日志</span>
+              </label>
+            </div>
+            <div class="spacetime-form-grid">
+              <div>
+                <label class="field-label" for="gr-window-max-tokens">窗口容量安全阀（Tokens，5000 ~ 60000）</label>
+                <input id="gr-window-max-tokens" class="input tabular" type="number" min="5000" max="60000" step="1000" />
+              </div>
+              <div>
+                <label class="field-label" for="gr-window-max-turns">单窗口最大轮次（4 ~ 100，刚发图宽限+2）</label>
+                <input id="gr-window-max-turns" class="input tabular" type="number" min="4" max="100" />
+              </div>
+              <div>
+                <label class="field-label" for="gr-window-max-age">大换窗周期（小时，1 ~ 168，默认 48）</label>
+                <input id="gr-window-max-age" class="input tabular" type="number" min="1" max="168" />
+              </div>
+              <div>
+                <label class="field-label" for="gr-compact-idle-min">闲时热压缩静默时长（分钟，5 ~ 360）</label>
+                <input id="gr-compact-idle-min" class="input tabular" type="number" min="5" max="360" />
+              </div>
+              <div>
+                <label class="field-label" for="gr-compact-min-turns">热压缩最少新增轮次（2 ~ 40）</label>
+                <input id="gr-compact-min-turns" class="input tabular" type="number" min="2" max="40" />
+              </div>
+              <div>
+                <label class="field-label" for="gr-consolidate-min-mem">整理触发记忆条数（20 ~ 2000）</label>
+                <input id="gr-consolidate-min-mem" class="input tabular" type="number" min="20" max="2000" />
+              </div>
+              <div>
+                <label class="field-label" for="gr-consolidate-min-chars">整理触发总字数（1000 ~ 100000）</label>
+                <input id="gr-consolidate-min-chars" class="input tabular" type="number" min="1000" max="100000" step="500" />
+              </div>
+              <div>
+                <label class="field-label" for="gr-consolidation-model">指定整理模型（留空则随当前主模型）</label>
+                <input id="gr-consolidation-model" class="input tabular" type="text" placeholder="留空默认跟随主模型" />
+              </div>
+            </div>
+          </div>
+
+          <div id="spacetime-settings-card" class="guardrail-group spacetime-group">
+            <div class="row-between">
+              <h3>时空自知与双地时区</h3>
+              <span class="muted" style="font-size:12px;">每轮自动注入提示词并自动处理夏令时</span>
+            </div>
+            <div class="spacetime-form-grid">
+              <div>
+                <label class="field-label" for="gr-bot-loc">机器人所在地点</label>
+                <input id="gr-bot-loc" class="input" type="text" maxlength="80" placeholder="例如：美国俄勒冈州 The Dalles（Google Cloud us-west1 机房）" />
+              </div>
+              <div>
+                <label class="field-label" for="gr-bot-tz">机器人 IANA 时区</label>
+                <input id="gr-bot-tz" class="input tabular" type="text" list="tz-presets" placeholder="例如：America/Los_Angeles" />
+              </div>
+              <div>
+                <label class="field-label" for="gr-user-loc">群友 / 主人所在地点</label>
+                <input id="gr-user-loc" class="input" type="text" maxlength="80" placeholder="例如：中国" />
+              </div>
+              <div>
+                <label class="field-label" for="gr-user-tz">群友 / 主人 IANA 时区</label>
+                <input id="gr-user-tz" class="input tabular" type="text" list="tz-presets" placeholder="例如：Asia/Shanghai" />
+              </div>
+            </div>
+            <datalist id="tz-presets">
+              <option value="America/Los_Angeles">美国太平洋时间（俄勒冈 / 洛杉矶）</option>
+              <option value="America/New_York">美国东部时间（纽约）</option>
+              <option value="America/Chicago">美国中部时间（芝加哥）</option>
+              <option value="Asia/Shanghai">中国北京时间（上海）</option>
+              <option value="Asia/Tokyo">日本东京时间</option>
+              <option value="Asia/Singapore">新加坡时间</option>
+              <option value="Europe/London">英国伦敦时间</option>
+              <option value="UTC">协调世界时（UTC）</option>
+            </datalist>
+            <div class="spacetime-preview-box">
+              <div class="field-label" style="margin-bottom:4px;">当前注入给大肥鱼的时空上下文预览</div>
+              <div id="gr-spacetime-preview" class="spacetime-preview-text">等待同步…</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 6. 网页试聊沙箱 ==================== -->
+      <section id="tab-sandbox" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">网页试聊沙箱</h2>
+              <div class="card-desc">直连真实模型、记忆与表情包管线，绝不会向真实 QQ 群发消息</div>
+            </div>
+            <button id="btn-sb-clear" class="btn btn-secondary btn-sm" type="button">清空当前画布</button>
+          </div>
+
+          <div class="row" style="margin-bottom:12px;">
+            <select aria-label="试聊作用域" id="sb-scope" class="select" style="max-width:250px;">
+              <option value="sandbox:group">独立试聊群（不污染主群记忆）</option>
+              <option value="group:guowang_fuxian">过往浮现群（使用真实群上下文）</option>
+              <option value="private:sandbox">独立私聊试聊</option>
+            </select>
+            <select aria-label="发送身份" id="sb-owner" class="select" style="max-width:155px;">
+              <option value="true">身份：主人佐言</option>
+              <option value="false">身份：普通群友</option>
+            </select>
+            <label class="row" style="gap:6px; cursor:pointer; font-size:13px; color:var(--text-soft);">
+              <input type="checkbox" id="sb-persist" checked />
+              <span>保留沙箱多轮上下文</span>
+            </label>
+          </div>
+
+          <div class="chat-shell">
+            <div role="log" aria-live="polite" id="sb-chat-box" class="chat-feed">
+              <div class="empty-state sandbox-welcome">
+                <img class="mascot-side-deco" src="/assets/mascot_side.png?v=__ASSET_VERSION__" alt="大肥鱼侧面立绘" />
+                <div>发一句话或直接粘贴/附带一张图片，测试当前模型、人设与表情包命中效果</div>
+              </div>
+            </div>
+
+            <div class="chat-composer">
+              <div id="sb-img-preview" class="upload-preview-chip" style="display:none;">
+                <img id="sb-img-thumb" alt="待发图片预览" />
+                <span id="sb-img-name"></span>
+                <button id="btn-sb-rm-img" class="btn btn-ghost btn-sm" type="button" style="padding:2px 6px;">移除</button>
+              </div>
+              <div class="row">
+                <input id="sb-image" type="file" accept=".jpg,.jpeg,.png,.gif,.webp" style="display:none;" />
+                <button id="btn-sb-pick-img" class="btn btn-secondary" type="button" title="附带图片或直接在输入框 Ctrl+V 粘贴">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m21 15-4.5-4.5L7 20"/>
+                  </svg>
+                  <span>图片</span>
+                </button>
+                <input aria-label="试聊消息" id="sb-text" class="input" type="text" placeholder="输入测试消息（Enter 发送，支持 Ctrl+V 贴图）..." style="flex:1; min-width:0;" />
+                <button id="sb-send-btn" class="btn btn-primary" type="button">发送</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 7. 版本更新记录 ==================== -->
+      <section id="tab-changelog" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">大肥鱼手账 · 版本更新记录</h2>
+              <div class="card-desc">与登录页共用同一份公开版本时间线，记录每次核心功能与体验演进</div>
+            </div>
+            <button id="btn-changelog-refresh" class="btn btn-secondary btn-sm" type="button">刷新记录</button>
+          </div>
+          <div id="changelog-list" class="changelog-timeline">
+            <div class="empty-state">正在翻阅海屿更新手账…</div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<!-- 抽屉遮罩 -->
+<div id="backdrop" class="backdrop"></div>
+
+<!-- 表情包上传 / 编辑抽屉 -->
+<aside id="sticker-drawer" class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" inert aria-hidden="true">
+  <div class="drawer-head">
+    <h3 id="drawer-title">编辑表情包</h3>
+    <button id="btn-close-drawer" class="btn btn-ghost btn-sm" type="button" aria-label="关闭">关闭</button>
+  </div>
+  <div class="drawer-body">
+    <div id="drawer-upload-area" style="display:none;">
+      <input id="stk-upload-file" type="file" accept="image/*,.jpg,.jpeg,.png,.gif,.webp" class="sr-only" />
+      <label id="stk-dropzone" class="dropzone" for="stk-upload-file" style="display:block;">
+        <div id="stk-dropzone-text" class="muted">点击或拖拽图片到这里（jpg / png / gif / webp，上限 10MB）</div>
+        <img id="stk-upload-preview" alt="上传预览" style="display:none; max-height:150px; margin:10px auto 0; border-radius:10px;" />
+      </label>
+    </div>
+
+    <div id="drawer-edit-preview" class="sticker-stage" style="display:none; border-radius:12px;">
+      <img id="drawer-edit-img" class="sticker-thumb" alt="表情包预览" />
+    </div>
+
+    <div>
+      <label class="field-label" for="drawer-alias">短别名</label>
+      <input id="drawer-alias" class="input" type="text" placeholder="如：肥鱼偷笑（上传时留空使用文件名）" />
+    </div>
+    <div>
+      <label class="field-label" for="drawer-tags">情绪标签（用斜杠分隔）</label>
+      <input id="drawer-tags" class="input" type="text" placeholder="如：开心/得意/调皮" />
+    </div>
+    <div>
+      <label class="field-label" for="drawer-scene">适用场景</label>
+      <input id="drawer-scene" class="input" type="text" placeholder="如：夸奖、整活或得意时使用" />
+    </div>
+    <label id="drawer-enabled-wrap" class="row" style="gap:8px; cursor:pointer; display:none;">
+      <input type="checkbox" id="drawer-enabled" />
+      <span>启用该表情包参与语境精选</span>
+    </label>
+  </div>
+  <div class="drawer-foot">
+    <button id="btn-drawer-delete" class="btn btn-danger" type="button" style="display:none;">删除</button>
+    <div class="row" style="margin-left:auto;">
+      <button id="btn-drawer-cancel" class="btn btn-secondary" type="button">取消</button>
+      <button id="btn-drawer-submit" class="btn btn-primary" type="button">保存</button>
+    </div>
+  </div>
+</aside>
+
+<!-- 优雅确认弹窗（替代原生 confirm） -->
+<div id="confirm-modal" inert aria-labelledby="confirm-title" aria-describedby="confirm-desc" class="modal-wrap" role="dialog" aria-modal="true" aria-hidden="true">
+  <div class="modal-box">
+    <h3 id="confirm-title" class="modal-title">请确认操作</h3>
+    <p id="confirm-desc" class="modal-desc"></p>
+    <div class="row" style="justify-content:flex-end;">
+      <button id="btn-confirm-cancel" class="btn btn-secondary" type="button">取消</button>
+      <button id="btn-confirm-ok" class="btn btn-danger" type="button">确认</button>
+    </div>
+  </div>
+</div>
+
+<!-- 历史聊天记录浏览器（全量只读归档，不输入模型上下文） -->
+<div id="history-modal" inert aria-labelledby="history-modal-title" class="modal-wrap history-modal-wrap" role="dialog" aria-modal="true" aria-hidden="true">
+  <div class="modal-box history-modal-box">
+    <div class="history-head">
+      <div class="row" style="gap:8px; flex-wrap:wrap; min-width:0;">
+        <h3 id="history-modal-title" class="modal-title" style="margin:0;">历史聊天记录</h3>
+        <span id="hist-scope-badge" class="badge gemini">当前作用域</span>
+        <span id="hist-stats-badge" class="badge tabular">0 条</span>
+      </div>
+      <button id="btn-close-history" class="btn btn-secondary btn-sm" type="button">关闭</button>
+    </div>
+    <div class="history-banner">全量只读归档 · 仅用于查阅历史消息、用户发图与表情包，不输入模型上下文，不影响推理速度</div>
+    <div class="history-toolbar">
+      <div class="row" style="flex:1; min-width:200px; gap:8px;">
+        <input id="hist-search" class="input" type="text" placeholder="搜索历史消息内容、发送人或表情包别名..." style="flex:1;" />
+        <button id="btn-hist-search" class="btn btn-secondary btn-sm" type="button">搜索</button>
+      </div>
+    </div>
+    <div id="history-list" class="history-list">
+      <div class="empty-state">点击打开后自动加载历史聊天记录</div>
+    </div>
+    <div class="history-foot">
+      <span id="hist-foot-info" class="muted tabular">—</span>
+      <button id="btn-hist-more" class="btn btn-secondary btn-sm" type="button" hidden>加载更早记录</button>
+    </div>
+  </div>
+</div>
+
+<!-- 历史图片 / 表情包大图灯箱 -->
+<div id="media-lightbox" inert aria-label="图片大图预览" class="modal-wrap lightbox-wrap" role="dialog" aria-modal="true" aria-hidden="true">
+  <div class="lightbox-box">
+    <button id="btn-close-lightbox" class="btn btn-secondary btn-sm lightbox-close" type="button" aria-label="关闭大图预览">关闭</button>
+    <img id="lightbox-img" class="lightbox-img" alt="图片预览" />
+    <div id="lightbox-caption" class="lightbox-caption"></div>
+  </div>
+</div>
+
+<!-- 跨页与滚动随行左下角迷你玻璃鱼缸（避开右下角 Toast 栈与操作按钮） -->
+<div id="dock-stool" class="dock-stool" aria-hidden="true">
+  <div id="dock-stool-anchor" class="stool-stage dock-stool-stage" data-stool="dock" role="button" tabindex="0" aria-label="点击随行玻璃鱼缸与大肥鱼互动，或叫回爬出去的大肥鱼" title="点击随行鱼缸互动 · 拖拽捞起">
+    <div class="tank-shell dock-tank-shell">
+      <svg class="whale-tank-svg tank-back-svg dock-tank-svg" viewBox="0 0 210 142" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="dtb-glass" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#f7fcff" stop-opacity="0.74"/>
+            <stop offset="100%" stop-color="#dceeff" stop-opacity="0.58"/>
+          </linearGradient>
+          <linearGradient id="dtb-water" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#9ad7fa" stop-opacity="0.48"/>
+            <stop offset="100%" stop-color="#5caee9" stop-opacity="0.64"/>
+          </linearGradient>
+          <linearGradient id="dtb-sand" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stop-color="#f3dfc0"/>
+            <stop offset="52%" stop-color="#f8e8ce"/>
+            <stop offset="100%" stop-color="#edd3ae"/>
+          </linearGradient>
+          <linearGradient id="dtb-wood" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#dfa774"/>
+            <stop offset="100%" stop-color="#b97d4d"/>
+          </linearGradient>
+          <clipPath id="dtb-clip"><rect x="22" y="22" width="166" height="102" rx="16"/></clipPath>
+        </defs>
+        <ellipse cx="105" cy="134" rx="76" ry="6" fill="rgba(46,111,179,0.16)"/>
+        <rect x="28" y="122" width="154" height="11" rx="5.5" fill="url(#dtb-wood)" stroke="#955f35" stroke-width="1.6"/>
+        <rect x="20" y="20" width="170" height="104" rx="18" fill="url(#dtb-glass)" stroke="#8ec2ea" stroke-width="2"/>
+        <g clip-path="url(#dtb-clip)">
+          <path d="M20 68 Q62 63 105 68 T190 67 L190 126 L20 126 Z" fill="url(#dtb-water)"/>
+          <path d="M40 116 C35 102 45 92 40 78 C46 86 48 100 45 116 Z" fill="#52b89a" opacity="0.86"/>
+          <path d="M164 116 C160 104 166 95 162 84 C169 89 170 102 169 116 Z" fill="#f08ea4" opacity="0.86"/>
+          <path d="M20 111 Q68 105 112 112 T190 110 L190 126 L20 126 Z" fill="url(#dtb-sand)"/>
+          <ellipse cx="56" cy="116" rx="7" ry="4" fill="#9fb8cd"/>
+          <ellipse cx="151" cy="116" rx="6" ry="3.6" fill="#d8b998"/>
+        </g>
+      </svg>
+
+      <div id="dock-stool-sitter" class="stool-sitter">
+        <img class="dock-mascot" src="/assets/mascot_front.png?v=__ASSET_VERSION__" alt="迷你鱼缸里的大肥鱼" draggable="false" />
+      </div>
+
+      <svg class="whale-tank-svg tank-front-inline-svg dock-tank-svg" viewBox="0 0 210 142" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="dtf-front-water" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#9ad8ff" stop-opacity="0.22"/>
+            <stop offset="100%" stop-color="#4e9fe2" stop-opacity="0.34"/>
+          </linearGradient>
+          <clipPath id="dtf-clip"><rect x="22" y="22" width="166" height="102" rx="16"/></clipPath>
+        </defs>
+        <g clip-path="url(#dtf-clip)">
+          <g class="tank-water-wave">
+            <path d="M10 68 Q34 62 58 68 T106 68 T154 68 T202 68 L202 128 L10 128 Z" fill="url(#dtf-front-water)"/>
+            <path d="M10 68 Q34 62 58 68 T106 68 T154 68 T202 68" stroke="rgba(255,255,255,0.88)" stroke-width="2" fill="none"/>
+          </g>
+          <circle class="tank-bubble tb-1" cx="44" cy="102" r="2.6" fill="rgba(255,255,255,0.8)" stroke="#bfe4ff" stroke-width="0.9"/>
+          <circle class="tank-bubble tb-2" cx="158" cy="96" r="2.1" fill="rgba(255,255,255,0.78)" stroke="#bfe4ff" stroke-width="0.8"/>
+          <path d="M29 30 L29 112" stroke="rgba(255,255,255,0.58)" stroke-width="3.2" stroke-linecap="round"/>
+        </g>
+        <rect x="20" y="20" width="170" height="104" rx="18" stroke="#7cb6e6" stroke-width="2.4"/>
+        <rect x="17" y="17.5" width="176" height="6" rx="3" fill="#e6f4ff" stroke="#7eb7e7" stroke-width="1.5"/>
+      </svg>
+    </div>
+    <span id="dock-stool-empty-tag" class="stool-empty-tag">肥鱼爬出去溜达啦 · 点缸叫回</span>
+  </div>
+</div>
+
+<!-- 全局活体桌宠层（A/B 双缓冲透明 WebM 动画：缸内冒泡整活 + 爬出鱼缸 + 跳回入水 + 拖拽捞起） -->
+<div id="pet-actor" class="pet-actor" aria-hidden="true">
+  <div id="pet-bubble" class="pet-bubble"><span id="pet-bubble-text"></span></div>
+  <div id="pet-fx-layer" class="pet-fx-layer"></div>
+  <div id="pet-body" class="pet-body">
+    <div id="pet-stage" class="pet-stage">
+      <video id="pet-video-a" class="pet-video" muted playsinline preload="auto" disablepictureinpicture disableremoteplayback controlslist="nodownload noplaybackrate noremoteplayback" aria-hidden="true"></video>
+      <video id="pet-video-b" class="pet-video" muted playsinline preload="auto" disablepictureinpicture disableremoteplayback controlslist="nodownload noplaybackrate noremoteplayback" aria-hidden="true"></video>
+      <img id="pet-sprite" class="pet-fallback-sprite" src="/assets/mascot_front.png?v=__ASSET_VERSION__" alt="大肥鱼桌宠" draggable="false" />
+      <div id="pet-hit" class="pet-hit" role="button" tabindex="0" aria-label="大肥鱼互动桌宠：轻点互动，拖拽从鱼缸捞起，右键打开动作菜单" title="轻点互动 · 拖拽从鱼缸捞起 · 右键动作菜单"></div>
+    </div>
+  </div>
+  <div id="pet-shadow" class="pet-shadow"></div>
+</div>
+
+<!-- 全局鱼缸前玻璃固定覆盖层：活体泡缸与爬缸前半段时包裹下半身，越壁瞬间由 #pet-actor.outside-tank 跃出缸外 -->
+<div id="tank-front-overlay" class="tank-front-overlay" aria-hidden="true">
+  <svg class="tank-front-overlay-svg" viewBox="0 0 210 142" fill="none" aria-hidden="true">
+    <defs>
+      <linearGradient id="ovf-front-water" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#9ad8ff" stop-opacity="0.22"/>
+        <stop offset="100%" stop-color="#4e9fe2" stop-opacity="0.34"/>
+      </linearGradient>
+      <clipPath id="ovf-clip"><rect x="22" y="22" width="166" height="102" rx="16"/></clipPath>
+    </defs>
+    <g clip-path="url(#ovf-clip)">
+      <g class="tank-water-wave">
+        <path d="M10 68 Q34 62 58 68 T106 68 T154 68 T202 68 L202 128 L10 128 Z" fill="url(#ovf-front-water)"/>
+        <path d="M10 68 Q34 62 58 68 T106 68 T154 68 T202 68" stroke="rgba(255,255,255,0.9)" stroke-width="2" fill="none"/>
+      </g>
+      <circle class="tank-bubble tb-1" cx="44" cy="102" r="2.6" fill="rgba(255,255,255,0.82)" stroke="#bfe4ff" stroke-width="0.9"/>
+      <circle class="tank-bubble tb-2" cx="158" cy="96" r="2.1" fill="rgba(255,255,255,0.8)" stroke="#bfe4ff" stroke-width="0.8"/>
+      <circle class="tank-bubble tb-3" cx="62" cy="108" r="1.7" fill="rgba(255,255,255,0.74)"/>
+      <path d="M29 30 L29 112" stroke="rgba(255,255,255,0.58)" stroke-width="3.2" stroke-linecap="round"/>
+      <path d="M174 28 L161 52" stroke="rgba(255,255,255,0.34)" stroke-width="3" stroke-linecap="round"/>
+    </g>
+    <rect x="20" y="20" width="170" height="104" rx="18" stroke="#7cb6e6" stroke-width="2.4"/>
+    <rect x="17" y="17.5" width="176" height="6" rx="3" fill="#e6f4ff" stroke="#7eb7e7" stroke-width="1.5"/>
+  </svg>
+</div>
+
+<!-- 大肥鱼右键 / 快捷动作菜单 -->
+<div id="pet-menu" class="pet-menu" role="menu" aria-label="大肥鱼桌宠动作菜单" aria-hidden="true">
+  <div class="pet-menu-head">
+    <span class="pet-menu-title">大肥鱼互动手账</span>
+    <span id="pet-menu-mood" class="badge gemini">元气值 100%</span>
+  </div>
+  <div class="pet-menu-section-label">即兴表演动作</div>
+  <div class="pet-menu-grid">
+    <button type="button" class="pet-menu-chip" data-pet-clip="act_token">吃 Token</button>
+    <button type="button" class="pet-menu-chip" data-pet-clip="act_rubik">玩魔方</button>
+    <button type="button" class="pet-menu-chip" data-pet-clip="act_bubble">吐泡泡</button>
+    <button type="button" class="pet-menu-chip" data-pet-clip="act_dance">女仆舞</button>
+    <button type="button" class="pet-menu-chip" data-pet-clip="act_code">写代码</button>
+    <button type="button" class="pet-menu-chip" data-pet-clip="act_tail">拍鲸尾</button>
+    <button type="button" class="pet-menu-chip" data-pet-clip="act_curtsy">屈膝礼</button>
+    <button type="button" class="pet-menu-chip" data-pet-clip="act_stretch">伸懒腰</button>
+  </div>
+  <div class="pet-menu-divider"></div>
+  <button id="pet-menu-roam" type="button" class="pet-menu-item" role="menuitem">爬出鱼缸溜达一圈</button>
+  <button id="pet-menu-quota" type="button" class="pet-menu-item" role="menuitem">播报双池订阅配额</button>
+  <button id="pet-menu-sleep" type="button" class="pet-menu-item" role="menuitem">哄大肥鱼打个盹</button>
+  <button id="pet-menu-sound" type="button" class="pet-menu-item" role="menuitem">点击萌音效：开</button>
+</div>
+
+<!-- Sonner 风格堆叠 Toast 栈 -->
+<div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+<script src="/assets/pet.js?v=__ASSET_VERSION__"></script>
+<script src="/assets/app.js?v=__ASSET_VERSION__"></script>
+</body>
+</html>

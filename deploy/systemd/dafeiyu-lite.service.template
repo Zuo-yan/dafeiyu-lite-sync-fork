@@ -1,0 +1,21 @@
+[Unit]
+Description=Dafeiyu Lite QQ Bot & WebUI (Strict Personal Subscription Mode)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+Group=__USER__
+WorkingDirectory=__INSTALL_DIR__
+Environment=PATH=__HOME__/.local/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=/etc/dafeiyu-lite.env
+ExecStart=__INSTALL_DIR__/.venv/bin/python -u -m dafeiyu_lite.bot
+Restart=on-failure
+RestartSec=5
+MemoryHigh=512M
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

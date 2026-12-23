@@ -1,0 +1,10 @@
+[Unit]
+Description=Proxy Dafeiyu WebUI from Unix socket to loopback
+After=dafeiyu-lite.service
+
+[Service]
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd 127.0.0.1:18080
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict

@@ -1,0 +1,13 @@
+[Unit]
+Description=Private Unix socket for Caddy to access Dafeiyu WebUI
+
+[Socket]
+ListenStream=__SOCKET_PATH__
+SocketMode=0660
+SocketUser=root
+SocketGroup=root
+DirectoryMode=0750
+RemoveOnStop=true
+
+[Install]
+WantedBy=sockets.target

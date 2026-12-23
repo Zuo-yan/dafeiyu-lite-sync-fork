@@ -1,0 +1,22 @@
+{
+  "type": "object",
+  "properties": {
+    "reply": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "sticker": { "type": "string" },
+    "memory_op": {
+      "type": "object",
+      "properties": {
+        "action": { "type": "string", "enum": ["none", "add", "update"] },
+        "target_id": { "type": ["integer", "null"] },
+        "content": { "type": "string" }
+      },
+      "required": ["action", "target_id", "content"],
+      "additionalProperties": false
+    }
+  },
+  "required": ["reply", "sticker", "memory_op"],
+  "additionalProperties": false
+}

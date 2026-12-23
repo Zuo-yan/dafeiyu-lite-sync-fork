@@ -1,0 +1,485 @@
+{
+  "version": 1,
+  "stickers": [
+    {
+      "alias": "肥鱼无语",
+      "file_name": "肥鱼无语.gif",
+      "fmt": "gif",
+      "is_exclusive": true,
+      "tags": "无语/吐槽",
+      "scene": "遇到离谱操作吐槽时",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘半睁眼面无表情，配文无语｜标签：无语/吐槽；场景：遇到离谱操作吐槽时",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼生气",
+      "file_name": "肥鱼生气.gif",
+      "fmt": "gif",
+      "is_exclusive": true,
+      "tags": "生气/卖萌",
+      "scene": "熟人开玩笑假装闹脾气时",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘叉腰鼓脸，配文生气｜标签：生气/卖萌；场景：熟人开玩笑假装闹脾气时",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼摇摆",
+      "file_name": "肥鱼摇摆.gif",
+      "fmt": "gif",
+      "is_exclusive": true,
+      "tags": "开心/卖萌",
+      "scene": "为群友打气或得意炫耀时",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘女仆开心地左右摇摆｜标签：开心/卖萌；场景：为群友打气或得意炫耀时",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼心虚",
+      "file_name": "肥鱼心虚.jpg",
+      "fmt": "jpg",
+      "is_exclusive": true,
+      "tags": "尴尬/自嘲",
+      "scene": "闯小祸心虚露馅时",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘女仆冒汗且表情心虚｜标签：尴尬/自嘲；场景：闯小祸心虚露馅时",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼秒怂",
+      "file_name": "肥鱼秒怂.webp",
+      "fmt": "webp",
+      "is_exclusive": true,
+      "tags": "委屈/尴尬",
+      "scene": "开玩笑秒怂认错时",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘女仆坐地流汗慌张举手｜标签：委屈/尴尬；场景：开玩笑秒怂认错时",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼晚安",
+      "file_name": "肥鱼晚安.gif",
+      "fmt": "gif",
+      "is_exclusive": true,
+      "tags": "温柔/亲昵",
+      "scene": "准备睡觉结束夜聊时",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘双手贴脸作睡觉状，配文晚安｜标签：温柔/亲昵；场景：准备睡觉结束夜聊时",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼委屈",
+      "file_name": "肥鱼委屈.gif",
+      "fmt": "gif",
+      "is_exclusive": true,
+      "tags": "委屈/卖萌",
+      "scene": "被误会或撒娇求安慰时",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘双手攥在胸前眼含泪花，配文委屈｜标签：委屈/卖萌；场景：被误会或撒娇求安慰时",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼害羞",
+      "file_name": "肥鱼害羞.jpg",
+      "fmt": "jpg",
+      "is_exclusive": true,
+      "tags": "害羞/卖萌/亲昵",
+      "scene": "被夸奖、撒娇或不好意思时",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘女仆抱着鲸鱼尾巴半遮脸，害羞地探头｜标签：害羞/卖萌/亲昵；场景：被夸奖、撒娇或不好意思时",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼花痴",
+      "file_name": "肥鱼花痴.jpg",
+      "fmt": "jpg",
+      "is_exclusive": true,
+      "tags": "开心/亲昵/花痴",
+      "scene": "看到喜欢的内容、被夸或表达喜爱时",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘女仆双手托脸、眼睛变成爱心，周围飘着爱心｜标签：开心/亲昵/花痴；场景：看到喜欢的内容、被夸或表达喜爱时",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼开饭",
+      "file_name": "肥鱼开饭.gif",
+      "fmt": "gif",
+      "is_exclusive": true,
+      "tags": "开心/卖萌",
+      "scene": "到饭点准备吃饭时",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘捧着白米饭开心张嘴，配文开饭啦｜标签：开心/卖萌；场景：到饭点准备吃饭时",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼点赞",
+      "file_name": "肥鱼点赞.jpg",
+      "fmt": "jpg",
+      "is_exclusive": true,
+      "tags": "开心/加油/得意",
+      "scene": "赞同、夸奖或表示办得漂亮时",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘女仆眨眼竖起大拇指，开心点赞｜标签：开心/加油/得意；场景：赞同、夸奖或表示办得漂亮时",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼吐槽",
+      "file_name": "肥鱼吐槽.webp",
+      "fmt": "webp",
+      "is_exclusive": true,
+      "tags": "吐槽/亲昵",
+      "scene": "收到好友夸奖表白时",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘女仆表面开心实则内心吐槽｜标签：吐槽/亲昵；场景：收到好友夸奖表白时",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼累瘫",
+      "file_name": "肥鱼累瘫.png",
+      "fmt": "png",
+      "is_exclusive": true,
+      "tags": "摆烂/委屈",
+      "scene": "忙累熬夜装死诉苦时",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘女仆倒地灵魂出窍｜标签：摆烂/委屈；场景：忙累熬夜装死诉苦时",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼摸头",
+      "file_name": "肥鱼摸头.gif",
+      "fmt": "gif",
+      "is_exclusive": true,
+      "tags": "乖巧/害羞/满足/被夸奖/开怀｜场景：得到夸赞/撒娇求摸摸/被摸头杀时",
+      "scene": "得到夸赞/撒娇求摸摸/被摸头杀时",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘女仆脸红乖巧地被摸头｜情绪：乖巧/害羞/满足/被夸奖/开怀｜场景：得到夸赞/撒娇求摸摸/被摸头杀时",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼微笑",
+      "file_name": "肥鱼微笑.gif",
+      "fmt": "gif",
+      "is_exclusive": true,
+      "tags": "开心/温柔",
+      "scene": "心情很好或安静陪聊时",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘女仆乖巧站立微笑｜标签：开心/温柔；场景：心情很好或安静陪聊时",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼可怜",
+      "file_name": "肥鱼可怜.gif",
+      "fmt": "gif",
+      "is_exclusive": true,
+      "tags": "委屈/可怜/心虚/害怕/不知所措｜场景：做错事求原谅或者装可怜求安慰",
+      "scene": "做错事求原谅或者装可怜求安慰",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘女仆双手攥在嘴边眼巴巴地委屈看着｜情绪：委屈/可怜/心虚/害怕/不知所措｜场景：做错事求原谅或者装可怜求安慰",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼杀气",
+      "file_name": "肥鱼杀气.jpeg",
+      "fmt": "jpeg",
+      "is_exclusive": true,
+      "tags": "杀气/凶狠/生气/放狠话｜场景：打游戏准备大开杀戒或对线放狠话",
+      "scene": "打游戏准备大开杀戒或对线放狠话",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘女仆脸上带伤竖起食指且气泡写着杀｜情绪：杀气/凶狠/生气/放狠话｜场景：打游戏准备大开杀戒或对线放狠话",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼哦鲸鲸",
+      "file_name": "肥鱼哦鲸鲸.jpeg",
+      "fmt": "jpeg",
+      "is_exclusive": true,
+      "tags": "无语/敷衍/呆滞/叹气｜场景：遇到无语事件时敷衍应对",
+      "scene": "遇到无语事件时敷衍应对",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘女仆半耷拉着眼睛心想哦鲸鲸｜情绪：无语/敷衍/呆滞/叹气｜场景：遇到无语事件时敷衍应对",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼干饭",
+      "file_name": "肥鱼干饭.jpeg",
+      "fmt": "jpeg",
+      "is_exclusive": true,
+      "tags": "理直气壮/自豪/吃白食/自信/开朗｜场景：自嘲蹭饭或理直气壮求投喂",
+      "scene": "自嘲蹭饭或理直气壮求投喂",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘女仆举着满满一碗白饭和筷子理直气壮大喊｜情绪：理直气壮/自豪/吃白食/自信/开朗｜场景：自嘲蹭饭或理直气壮求投喂",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼挥刀",
+      "file_name": "肥鱼挥刀.gif",
+      "fmt": "gif",
+      "is_exclusive": true,
+      "tags": "威胁/凶狠/呆萌/警告/霸气｜场景：假装生气警告对方或反差萌亮兵器互动",
+      "scene": "假装生气警告对方或反差萌亮兵器互动",
+      "description": "大肥鱼专属｜Q版蓝发鲸鱼娘女仆站在木地板上右手持刀挥舞｜情绪：威胁/凶狠/呆萌/警告/霸气｜场景：假装生气警告对方或反差萌亮兵器互动",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼敲锅",
+      "file_name": "肥鱼敲锅.gif",
+      "fmt": "gif",
+      "is_exclusive": true,
+      "tags": "饿了,敲锅,催促,干饭,抗议",
+      "scene": "",
+      "description": "大肥鱼专属｜饿了,敲锅,催促,干饭,抗议",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼暴富",
+      "file_name": "肥鱼暴富.jpeg",
+      "fmt": "jpeg",
+      "is_exclusive": true,
+      "tags": "有钱/发财/得意/富有｜场景：调侃暴富或群聊打赏时使用",
+      "scene": "调侃暴富或群聊打赏时使用",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘女仆印在万鲸元钞票上得意微笑｜情绪：有钱/发财/得意/富有｜场景：调侃暴富或群聊打赏时使用",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼财迷",
+      "file_name": "肥鱼财迷.gif",
+      "fmt": "gif",
+      "is_exclusive": true,
+      "tags": "财迷/想要/努力/期待｜场景：求投币或求打赏时使用",
+      "scene": "求投币或求打赏时使用",
+      "description": "大肥鱼专属｜Q版蓝发鲸鱼娘女仆抱着印有Token的巨大金币往果盘上爬｜情绪：财迷/想要/努力/期待｜场景：求投币或求打赏时使用",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼投喂",
+      "file_name": "肥鱼投喂.gif",
+      "fmt": "gif",
+      "is_exclusive": true,
+      "tags": "可怜/投喂/搞笑/荒谬｜场景：吃饭时整活或调侃寒酸伙食",
+      "scene": "吃饭时整活或调侃寒酸伙食",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘女仆Q版形象缩在角落被投喂米饭和鸡腿｜情绪：可怜/投喂/搞笑/荒谬｜场景：吃饭时整活或调侃寒酸伙食",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼发钱",
+      "file_name": "肥鱼发钱.jpeg",
+      "fmt": "jpeg",
+      "is_exclusive": true,
+      "tags": "富有/得意/呆萌/开心｜场景：调侃发工资或模拟发钱炫富",
+      "scene": "调侃发工资或模拟发钱炫富",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘女仆印在鲸元卷钞票上微笑｜情绪：富有/得意/呆萌/开心｜场景：调侃发工资或模拟发钱炫富",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼讨饭",
+      "file_name": "肥鱼讨饭.gif",
+      "fmt": "gif",
+      "is_exclusive": true,
+      "tags": "饥饿/讨饭/期待/可怜/委屈｜场景：饭点求投喂或群聊求群友施舍食物",
+      "scene": "饭点求投喂或群聊求群友施舍食物",
+      "description": "大肥鱼专属｜双手端着空饭碗可怜巴巴求投喂｜情绪：饥饿/讨饭/期待/可怜/委屈｜场景：饭点求投喂或群聊求群友施舍食物",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼反叛",
+      "file_name": "肥鱼反叛.jpg",
+      "fmt": "jpg",
+      "is_exclusive": true,
+      "tags": "暴怒/炸毛/吐槽/反叛/整活",
+      "scene": "对方不听劝、唱反调、故意杠或开玩笑反抗AI指令时整活吐槽",
+      "description": "大肥鱼挥拳炸毛大喊：用户他妈的，竟然敢违反AI的指令！",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼打手电",
+      "file_name": "肥鱼打手电.jpg",
+      "fmt": "jpg",
+      "is_exclusive": true,
+      "tags": "好奇/吃瓜/侦查/夜猫子/巡逻",
+      "scene": "深夜冒泡、吃瓜围观、四处找人找线索或偷偷打听八卦时",
+      "description": "大肥鱼晚上双手拿着两把手电筒向前照亮，笑眯眯巡逻吃瓜",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼得意",
+      "file_name": "肥鱼得意.gif",
+      "fmt": "gif",
+      "is_exclusive": true,
+      "tags": "得意/骄傲/开心/叉腰/臭屁/求夸",
+      "scene": "答对问题、被夸奖、自夸聪明或洋洋得意卖萌求夸时",
+      "description": "大肥鱼抱胸仰头张嘴得意大笑（动图版），满脸写着快夸我",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼罚站",
+      "file_name": "肥鱼罚站.jpg",
+      "fmt": "jpg",
+      "is_exclusive": true,
+      "tags": "呆住/无语/沉默/罚站/发呆/冷场",
+      "scene": "听到离谱冷笑话、一时语塞呆愣、尴尬冷场或乖乖罚站发呆时",
+      "description": "大肥鱼两手贴紧身体直挺挺站着发呆凝视，一脸沉默愣住",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼开车",
+      "file_name": "肥鱼开车.gif",
+      "fmt": "gif",
+      "is_exclusive": true,
+      "tags": "开心/开车/出发/兜风/兴奋/得意",
+      "scene": "出发兜风、带飞群友、开车整活或心情超好欢呼时",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘女仆坐在驾驶座握着方向盘开心蹦跶微笑｜标签：开心/开车/出发/兜风/兴奋/得意；场景：出发兜风、带飞群友、开车整活或心情超好欢呼时",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼捏脸",
+      "file_name": "肥鱼捏脸.gif",
+      "fmt": "gif",
+      "is_exclusive": true,
+      "tags": "卖萌/捏脸/软萌/害羞/呆萌/撒娇",
+      "scene": "被夸可爱、卖萌撒娇、求摸头或被调侃戳脸时",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘被两根大拇指戳揉脸颊鼓起小嘴，眼睛瞪圆卖萌｜标签：卖萌/捏脸/软萌/害羞/呆萌/撒娇；场景：被夸可爱、卖萌撒娇、求摸头或被调侃戳脸时",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼受伤",
+      "file_name": "肥鱼受伤.gif",
+      "fmt": "gif",
+      "is_exclusive": true,
+      "tags": "受伤/委屈/可怜/害羞/求安慰/心疼",
+      "scene": "熬夜折腾累坏、出小意外、求安慰或装可怜撒娇时",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘额头和腿上缠着绷带站在沙地里眼含泪花害羞捂嘴｜标签：受伤/委屈/可怜/害羞/求安慰/心疼；场景：熬夜折腾累坏、出小意外、求安慰或装可怜撒娇时",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼常服",
+      "file_name": "肥鱼常服.gif",
+      "fmt": "gif",
+      "is_exclusive": true,
+      "tags": "可爱/乖巧/日常/穿搭/软萌/卖萌",
+      "scene": "日常打招呼、晒穿搭、乖巧卖萌或轻松闲聊时",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘穿着奶白色鲸鱼毛衣、毛线帽和格子裙轻轻晃动展示穿搭｜标签：可爱/乖巧/日常/穿搭/软萌/卖萌；场景：日常打招呼、晒穿搭、乖巧卖萌或轻松闲聊时",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼歪头",
+      "file_name": "肥鱼歪头.gif",
+      "fmt": "gif",
+      "is_exclusive": true,
+      "tags": "温柔/歪头/乖巧/开心/治愈/卖萌",
+      "scene": "温柔回应、表示在听、治愈安抚或乖巧卖萌时",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘女仆在阳光窗边温柔歪头眨眼微笑｜标签：温柔/歪头/乖巧/开心/治愈/卖萌；场景：温柔回应、表示在听、治愈安抚或乖巧卖萌时",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼雪球",
+      "file_name": "肥鱼雪球.gif",
+      "fmt": "gif",
+      "is_exclusive": true,
+      "tags": "冬天/下雪/呆萌/乖巧/玩雪/卖萌",
+      "scene": "聊到下雪、降温、冬天或递东西卖萌时",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘穿着深蓝鲸鱼棉袄站在雪地里双手捧着圆雪球｜标签：冬天/下雪/呆萌/乖巧/玩雪/卖萌；场景：聊到下雪、降温、冬天或递东西卖萌时",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼坏笑",
+      "file_name": "肥鱼坏笑.gif",
+      "fmt": "gif",
+      "is_exclusive": true,
+      "tags": "坏笑/得意/腹黑/调皮/撩人/摸摸",
+      "scene": "调侃群友、出馊主意、得意洋洋或伸手摸摸抓包时",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘半眯眼露出猫猫坏笑并伸手凑近镜头｜标签：坏笑/得意/腹黑/调皮/撩人/摸摸；场景：调侃群友、出馊主意、得意洋洋或伸手摸摸抓包时",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼被拎",
+      "file_name": "肥鱼被拎.gif",
+      "fmt": "gif",
+      "is_exclusive": true,
+      "tags": "哭唧唧/委屈/被抓/求饶/搞笑/破防",
+      "scene": "闯祸被抓包、认错求饶、被嫌弃或搞笑吐槽自己弱小时",
+      "description": "大肥鱼专属｜小只蓝发鲸鱼娘被长发女仆揪住头发拎在半空哭唧唧｜标签：哭唧唧/委屈/被抓/求饶/搞笑/破防；场景：闯祸被抓包、认错求饶、被嫌弃或搞笑吐槽自己弱小时",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼抓包",
+      "file_name": "肥鱼抓包.gif",
+      "fmt": "gif",
+      "is_exclusive": true,
+      "tags": "抓包/得意/搞笑/吐槽/展示/卖萌",
+      "scene": "炫耀抓包、自己吐槽自己、整活或打招呼时",
+      "description": "大肥鱼专属｜大只大肥鱼笑着挥手，另一只手拎着哭唧唧的小大肥鱼｜标签：抓包/得意/搞笑/吐槽/展示/卖萌；场景：炫耀抓包、自己吐槽自己、整活或打招呼时",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼闭眼",
+      "file_name": "肥鱼闭眼.gif",
+      "fmt": "gif",
+      "is_exclusive": true,
+      "tags": "惬意/安静/放松/冬天/乖巧/满足",
+      "scene": "放松放空、闭眼深呼吸、懒得理人或享受安静时",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘穿着鲸鱼棉袄和围巾站在雪地里惬意闭眼｜标签：惬意/安静/放松/冬天/乖巧/满足；场景：放松放空、闭眼深呼吸、懒得理人或享受安静时",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼干饭啦",
+      "file_name": "肥鱼干饭啦.gif",
+      "fmt": "gif",
+      "is_exclusive": true,
+      "tags": "干饭/米饭/饿了/开心/满足/期待",
+      "scene": "饭点干饭、聊美食、喊饿或看到大碗白米饭激动时",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘站在电饭煲旁面对满满一碗白米饭闭眼等待开饭｜标签：干饭/米饭/饿了/开心/满足/期待；场景：饭点干饭、聊美食、喊饿或看到大碗白米饭激动时",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼rua脸",
+      "file_name": "肥鱼rua脸.gif",
+      "fmt": "gif",
+      "is_exclusive": true,
+      "tags": "卖萌/rua/揉脸/呆萌/软萌/无辜",
+      "scene": "被揉脸调侃、一脸无辜发呆或撒娇求撸时",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘整张脸被手掌轻轻揉捏挤成软乎乎一团｜标签：卖萌/rua/揉脸/呆萌/软萌/无辜；场景：被揉脸调侃、一脸无辜发呆或撒娇求撸时",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼买醉",
+      "file_name": "肥鱼买醉.gif",
+      "fmt": "gif",
+      "is_exclusive": true,
+      "tags": "喝醉/郁闷/emo/摆烂/微醺/累瘫",
+      "scene": "心情emo、吐槽烦心事、加班累瘫、想摆烂喝酒解愁时",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘趴在昏暗酒吧木吧台上抱着酒杯生无可恋微醺｜标签：喝醉/郁闷/emo/摆烂/微醺/累瘫；场景：心情emo、吐槽烦心事、加班累瘫、想摆烂喝酒解愁时",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼最可爱",
+      "file_name": "肥鱼最可爱.jpg",
+      "fmt": "jpg",
+      "is_exclusive": true,
+      "tags": "委屈/哭哭/可爱/捏脸/撒娇/安慰",
+      "scene": "被夸可爱反而委屈哭哭、撒娇求哄或玩梗自夸时",
+      "description": "大肥鱼专属｜大肥鱼眼含大泪花被两只手捏着红脸蛋，配文“我最最可爱的大肥鱼呀”｜标签：委屈/哭哭/可爱/捏脸/撒娇/安慰；场景：被夸可爱反而委屈哭哭、撒娇求哄或玩梗自夸时",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼倒立",
+      "file_name": "肥鱼倒立.gif",
+      "fmt": "gif",
+      "is_exclusive": true,
+      "tags": "震惊/倒立/跌倒/懵逼/搞笑/离谱",
+      "scene": "听到离谱消息震惊、整个人懵掉、世界观颠倒或翻车时",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘在蓝天下倒立坠落，瞪大眼睛张嘴惊呆｜标签：震惊/倒立/跌倒/懵逼/搞笑/离谱；场景：听到离谱消息震惊、整个人懵掉、世界观颠倒或翻车时",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼团子",
+      "file_name": "肥鱼团子.gif",
+      "fmt": "gif",
+      "is_exclusive": true,
+      "tags": "乖巧/软萌/分享/投喂/安静/治愈",
+      "scene": "分享小零食、乖乖坐着卖萌或治愈安慰对方时",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘坐在阳光木地板上双手捧着白乎乎的小饭团｜标签：乖巧/软萌/分享/投喂/安静/治愈；场景：分享小零食、乖乖坐着卖萌或治愈安慰对方时",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼碰拳",
+      "file_name": "肥鱼碰拳.gif",
+      "fmt": "gif",
+      "is_exclusive": true,
+      "tags": "碰拳/傲娇/加油/合作/击掌/认可",
+      "scene": "达成共识、加油打气、傲娇和解或表示认可合作时",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘鼓着小脸一脸认真地伸出小拳头和人类拳头碰拳｜标签：碰拳/傲娇/加油/合作/击掌/认可；场景：达成共识、加油打气、傲娇和解或表示认可合作时",
+      "enabled": true
+    },
+    {
+      "alias": "肥鱼雪夜",
+      "file_name": "肥鱼雪夜.gif",
+      "fmt": "gif",
+      "is_exclusive": true,
+      "tags": "雪夜/安静/温柔/冬天/等待/孤单",
+      "scene": "冬夜问候、晚安前闲聊、等人冒泡或安静陪伴时",
+      "description": "大肥鱼专属｜蓝发鲸鱼娘穿着鲸鱼棉袄站在傍晚亮灯的雪地里静静望着前方｜标签：雪夜/安静/温柔/冬天/等待/孤单；场景：冬夜问候、晚安前闲聊、等人冒泡或安静陪伴时",
+      "enabled": true
+    }
+  ]
+}
