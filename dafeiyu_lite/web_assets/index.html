@@ -307,6 +307,7 @@
                   </div>
                   <div id="st-user-clock" class="spacetime-clock tabular">--:--:--</div>
                   <div id="st-user-date" class="spacetime-date tabular">等待同步</div>
+                  <div id="st-today-special" class="spacetime-special-row"></div>
                   <div id="st-user-loc" class="spacetime-loc">正在读取群友位置…</div>
                 </div>
               </div>
@@ -1072,6 +1073,45 @@
               <div class="field-label" style="margin-bottom:4px;">当前注入给大肥鱼的时空上下文预览</div>
               <div id="gr-spacetime-preview" class="spacetime-preview-text">等待同步…</div>
             </div>
+
+            <div class="special-days-panel">
+              <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+                <div class="row" style="gap:8px; flex-wrap:wrap;">
+                  <strong style="font-size:13px; color:var(--accent-hover);">特殊日子、生日与节日祝福</strong>
+                  <span id="sd-today-badge" class="badge gemini">今日：读取中…</span>
+                  <span id="sd-proactive-badge" class="badge">主动状态：待同步</span>
+                </div>
+                <button id="btn-sd-sync" class="btn btn-secondary btn-sm" type="button">从长期记忆学习生日</button>
+              </div>
+              <div class="feature-toggle-grid" style="margin-top:8px;">
+                <label class="feature-toggle-card">
+                  <div class="ftc-head">
+                    <input id="gr-proactive-festival-enabled" type="checkbox" checked />
+                    <strong>特殊节日/生日优先尝试 QQ 主动发祝福</strong>
+                  </div>
+                  <span class="ftc-desc">具备主动消息权限时当天自动发一次祝福；无权限或被用户关闭时静默降级，在当天开头几轮被动聊天自然补送</span>
+                </label>
+                <div class="feature-toggle-card" style="cursor:default;">
+                  <label class="field-label" for="gr-proactive-festival-hour" style="margin-bottom:4px;">最早主动发祝福时间（北京时间 0 ~ 23 点）</label>
+                  <input id="gr-proactive-festival-hour" class="input tabular" type="number" min="0" max="23" value="9" />
+                </div>
+              </div>
+              <div class="sd-add-row">
+                <input id="sd-name" class="input" type="text" maxlength="40" placeholder="名称（如：主人生日 / 大肥鱼纪念日）" />
+                <select id="sd-calendar" class="select" aria-label="历法">
+                  <option value="solar">阳历</option>
+                  <option value="lunar">农历</option>
+                </select>
+                <input id="sd-month" class="input tabular" type="number" min="1" max="12" placeholder="月" aria-label="月份" />
+                <input id="sd-day" class="input tabular" type="number" min="1" max="31" placeholder="日" aria-label="日期" />
+                <input id="sd-hint" class="input" type="text" maxlength="80" placeholder="祝福提示（选填，如：生日快乐）" />
+                <button id="btn-sd-add" class="btn btn-primary btn-sm" type="button">添加</button>
+              </div>
+              <div id="special-days-list" class="sd-list">
+                <div class="empty-state">暂无自定义或自主学习的特殊日子（已内置常见阳历与农历节日）</div>
+              </div>
+              <div id="sd-upcoming-text" class="muted" style="font-size:12px;"></div>
+            </div>
           </div>
         </div>
       </section>
@@ -1216,26 +1256,47 @@
 <div id="history-modal" inert aria-labelledby="history-modal-title" class="modal-wrap history-modal-wrap" role="dialog" aria-modal="true" aria-hidden="true">
   <div class="modal-box history-modal-box">
     <div class="history-head">
-      <div class="row" style="gap:8px; flex-wrap:wrap; min-width:0;">
+      <div class="row" style="gap:10px; flex-wrap:wrap; min-width:0;">
         <h3 id="history-modal-title" class="modal-title" style="margin:0;">历史聊天记录</h3>
         <span id="hist-scope-badge" class="badge gemini">当前作用域</span>
         <span id="hist-stats-badge" class="badge tabular">0 条</span>
       </div>
       <button id="btn-close-history" class="btn btn-secondary btn-sm" type="button">关闭</button>
     </div>
-    <div class="history-banner">全量只读归档 · 仅用于查阅历史消息、用户发图与表情包，不输入模型上下文，不影响推理速度</div>
-    <div class="history-toolbar">
-      <div class="row" style="flex:1; min-width:200px; gap:8px;">
-        <input id="hist-search" class="input" type="text" placeholder="搜索历史消息内容、发送人或表情包别名..." style="flex:1;" />
-        <button id="btn-hist-search" class="btn btn-secondary btn-sm" type="button">搜索</button>
+    <div class="history-workbench">
+      <aside class="history-aside">
+        <div class="history-aside-section">
+          <label class="field-label" for="hist-search">检索历史记录</label>
+          <div class="history-search-box">
+            <input id="hist-search" class="input" type="text" placeholder="搜索消息、发送人或表情包..." />
+            <button id="btn-hist-search" class="btn btn-primary btn-sm" type="button">搜索</button>
+          </div>
+        </div>
+        <div class="history-kpi-grid">
+          <div class="history-kpi">
+            <span class="history-kpi-label">归档总消息</span>
+            <strong id="hist-kpi-total" class="history-kpi-val tabular">0</strong>
+          </div>
+          <div class="history-kpi">
+            <span class="history-kpi-label">用户发图</span>
+            <strong id="hist-kpi-images" class="history-kpi-val tabular">0</strong>
+          </div>
+          <div class="history-kpi">
+            <span class="history-kpi-label">肥鱼表情包</span>
+            <strong id="hist-kpi-stickers" class="history-kpi-val tabular">0</strong>
+          </div>
+        </div>
+        <div class="history-banner">全量只读归档 · 仅用于查阅历史消息、用户发图与表情包，不输入模型上下文，不影响推理速度</div>
+        <div class="history-aside-foot">
+          <span id="hist-foot-info" class="muted tabular">—</span>
+          <button id="btn-hist-more" class="btn btn-secondary btn-sm" type="button" hidden>加载更早记录</button>
+        </div>
+      </aside>
+      <div class="history-main">
+        <div id="history-list" class="history-list">
+          <div class="empty-state">点击打开后自动加载历史聊天记录</div>
+        </div>
       </div>
-    </div>
-    <div id="history-list" class="history-list">
-      <div class="empty-state">点击打开后自动加载历史聊天记录</div>
-    </div>
-    <div class="history-foot">
-      <span id="hist-foot-info" class="muted tabular">—</span>
-      <button id="btn-hist-more" class="btn btn-secondary btn-sm" type="button" hidden>加载更早记录</button>
     </div>
   </div>
 </div>

@@ -2902,6 +2902,180 @@ class CoreTests(unittest.TestCase):
 
             asyncio.run(_run_bot())
 
+    def test_special_days_lunar_calendar_learning_and_passive_greeting(self) -> None:
+        from dafeiyu_lite.special_days import (
+            extract_special_days_from_text,
+            format_lunar_date,
+            get_builtin_special_days,
+            reply_mentions_special_day_greeting,
+            resolve_today_special_days,
+        )
+
+        # 1) 公历与农历历法精度（含闰六月 2025 年、2026 年圣诞/除夕/春节/中秋与 2027 春节）
+        for d, expect in (
+            (datetime.date(2025, 1, 28), "除夕"),
+            (datetime.date(2025, 1, 29), "春节"),
+            (datetime.date(2025, 8, 29), "七夕节"),
+            (datetime.date(2025, 10, 6), "中秋节"),
+            (datetime.date(2026, 2, 16), "除夕"),
+            (datetime.date(2026, 2, 17), "春节"),
+            (datetime.date(2026, 9, 25), "中秋节"),
+            (datetime.date(2026, 12, 25), "圣诞节"),
+            (datetime.date(2027, 2, 6), "春节"),
+        ):
+            names = [item.name for item in get_builtin_special_days(d)]
+            self.assertIn(expect, names, f"{d} expected {expect}, got {names}")
+        self.assertEqual(format_lunar_date(datetime.date(2026, 12, 25)), "农历十一月十七")
+
+        # 2) 从记忆文本保守提取阳历/农历生日与纪念日，普通日期绝不误提
+        s1 = extract_special_days_from_text("主人的生日是阳历5月20日")
+        self.assertEqual(len(s1), 1)
+        self.assertEqual((s1[0]["name"], s1[0]["calendar"], s1[0]["month"], s1[0]["day"]), ("主人生日", "solar", 5, 20))
+        s2 = extract_special_days_from_text("佐言的农历生日是阴历八月十五")
+        self.assertEqual(len(s2), 1)
+        self.assertEqual((s2[0]["name"], s2[0]["calendar"], s2[0]["month"], s2[0]["day"]), ("佐言生日", "lunar", 8, 15))
+        self.assertEqual(extract_special_days_from_text("12月20号买了耳机，v0.12.1 很稳"), [])
+
+        # 3) 时空提示词未祝贺 vs 已祝贺状态切换 + 祝福检测
+        xmas_utc = datetime.datetime(2026, 12, 25, 4, 0, tzinfo=datetime.timezone.utc)  # 北京 12:00
+        note_before = build_spacetime_note(
+            bot_location="俄勒冈", bot_tz="America/Los_Angeles",
+            user_location="中国", user_tz="Asia/Shanghai",
+            now_utc=xmas_utc, greeted_today=False, assistant_turns_today=0,
+        )
+        self.assertIn("2026年12月25日", note_before)
+        self.assertIn("圣诞节", note_before)
+        self.assertIn("还未送过节日/生日祝福", note_before)
+        note_after = build_spacetime_note(
+            bot_location="俄勒冈", bot_tz="America/Los_Angeles",
+            user_location="中国", user_tz="Asia/Shanghai",
+            now_utc=xmas_utc, greeted_today=True, assistant_turns_today=1,
+        )
+        self.assertIn("无需再主动重复送祝福", note_after)
+        xmas_days = resolve_today_special_days(datetime.date(2026, 12, 25))
+        self.assertTrue(reply_mentions_special_day_greeting("哈哈对呀，顺便祝老大圣诞快乐嗷！", xmas_days))
+        self.assertFalse(reply_mentions_special_day_greeting("好的，我帮你查一下显卡参数", xmas_days))
+
+        # 4) WebUI /api/special-days 增删改与记忆扫描学习
+        async def _run_webui() -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                rt = Path(tmp) / "rt"
+                cfg = AppConfig(runtime_dir=rt, db_path=rt / "sd.sqlite3", settings_path=rt / "settings.json")
+                hub = RuntimeHub(cfg, load_persisted=False)
+                hub.store.add_memory("private:owner", "主人的生日是阳历12月25日", source="learned")
+
+                ui = WebUIServer(hub)
+                async with TestClient(TestServer(ui.app)) as client:
+                    r_sync = await client.post("/api/special-days/sync-memories")
+                    self.assertEqual(r_sync.status, 200)
+                    d_sync = await r_sync.json()
+                    self.assertEqual(d_sync["added"], 1)
+                    self.assertTrue(any(x["name"] == "主人生日" and x["source"] == "learned" for x in d_sync["snapshot"]["custom_days"]))
+
+                    r_add = await client.post(
+                        "/api/special-days",
+                        json={"name": "大肥鱼纪念日", "calendar": "solar", "month": 12, "day": 6, "greeting_hint": "周年快乐"},
+                    )
+                    self.assertEqual(r_add.status, 200)
+                    sd_id = (await r_add.json())["id"]
+
+                    r_del = await client.delete(f"/api/special-days/{sd_id}")
+                    self.assertEqual(r_del.status, 200)
+                    self.assertTrue((await r_del.json())["ok"])
+
+                    r_gr = await client.post(
+                        "/api/guardrails",
+                        json={"proactive_festival_enabled": False, "proactive_festival_hour": 10},
+                    )
+                    self.assertEqual(r_gr.status, 200)
+                    g = (await r_gr.json())["guardrails"]
+                    self.assertFalse(g["proactive_festival_enabled"])
+                    self.assertEqual(g["proactive_festival_hour"], 10)
+
+        asyncio.run(_run_webui())
+
+    def test_proactive_festival_greeting_delivery_and_passive_fallback(self) -> None:
+        from dafeiyu_lite.bot import DafeiyuLiteClient
+
+        async def _run() -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                rt = Path(tmp) / "rt"
+                cfg = AppConfig(runtime_dir=rt, db_path=rt / "pro.sqlite3", settings_path=rt / "settings.json")
+                cfg.proactive_festival_enabled = True
+                cfg.proactive_festival_hour = 9
+                cfg.strict_tos_mode = False
+                hub = RuntimeHub(cfg, load_persisted=False)
+                hub.qq_ready = True
+
+                class _GreetBackend(LLMBackend):
+                    backend_name = "agy_acp"
+
+                    async def start(self) -> None:
+                        return None
+
+                    async def close(self) -> None:
+                        return None
+
+                    async def check_quota(self, *, force: bool = False):
+                        return True, QuotaSnapshot(90.0, 90.0, 0.0, "ok")
+
+                    async def reset_scope(self, scope_key: str) -> None:
+                        return None
+
+                    async def generate(self, req: ReplyRequest) -> ReplyResult:
+                        return ReplyResult("圣诞快乐！", "", {"action": "none"}, 10.0, "agy_acp", "m", "{}")
+
+                    async def complete_text(self, *, scope_key: str, prompt_text: str, schema=None, model_override="", timeout_sec=None, reset_scope=False):
+                        return ("老大圣诞快乐呀！本鱼提前把圣诞袜挂好啦~", "m", 12.0, {})
+
+                hub.backend = _GreetBackend()
+
+                class _FakeAPI:
+                    def __init__(self) -> None:
+                        self.c2c_sent: list[str] = []
+                        self.group_attempts = 0
+
+                    async def post_c2c_message(self, *, openid: str, msg_type: int = 0, content: str = ""):
+                        self.c2c_sent.append(content)
+                        return {"id": "pro-msg-1", "timestamp": "2026-12-25T12:00:00+08:00"}
+
+                    async def post_group_message(self, *, group_openid: str, msg_type: int = 0, content: str = ""):
+                        self.group_attempts += 1
+                        raise RuntimeError("304023 proactive message forbidden")
+
+                client = object.__new__(DafeiyuLiteClient)
+                client.hub = hub
+                client.api = _FakeAPI()
+                client.owner_private_openid = "OWNER_PRIV"
+                client.owner_group_openid = "OWNER_GRP"
+                client.allowed_group_openid = "GRP_1"
+                client.group_name = "测试群"
+
+                xmas_noon = datetime.datetime(2026, 12, 25, 4, 0, tzinfo=datetime.timezone.utc)  # 北京 12:00
+                res1 = await client._check_and_send_proactive_festivals(now_utc=xmas_noon)
+                self.assertEqual(len(res1), 2)
+                # 私聊主动送达：已标记 greeted、写入 assistant 轮次
+                self.assertEqual(res1[0]["status"], "ok")
+                self.assertEqual(len(client.api.c2c_sent), 1)
+                self.assertEqual(hub.store.get_kv("festival_greet:private:OWNER_PRIV:2026-12-25"), "1")
+                self.assertEqual(len(hub.store.recent_turns("private:OWNER_PRIV", limit=5)), 1)
+
+                # 群聊无主动权限：记录降级被动，绝不标记 greeted，也不写入假轮次
+                self.assertEqual(res1[1]["status"], "fallback_passive")
+                self.assertIsNone(hub.store.get_kv("festival_greet:group:GRP_1:2026-12-25"))
+                self.assertTrue(
+                    (hub.store.get_kv("festival_proactive_attempt:group:GRP_1:2026-12-25") or "").startswith("fallback_passive:")
+                )
+                self.assertEqual(len(hub.store.recent_turns("group:GRP_1", limit=5)), 0)
+
+                # 同一天再次轮询：私聊和群聊均不再重复发送或死循环重试
+                res2 = await client._check_and_send_proactive_festivals(now_utc=xmas_noon)
+                self.assertEqual(res2, [])
+                self.assertEqual(len(client.api.c2c_sent), 1)
+                self.assertEqual(client.api.group_attempts, 1)
+
+        asyncio.run(_run())
+
 
     def test_sanitize_qq_plain_text_markdown_stripping(self) -> None:
         from dafeiyu_lite.bot import prepare_qq_bubbles

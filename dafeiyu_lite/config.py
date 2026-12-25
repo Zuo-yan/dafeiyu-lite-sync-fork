@@ -79,6 +79,8 @@ PERSISTED_FIELDS = (
     "consolidate_min_chars",
     "consolidate_min_delta",
     "consolidation_model",
+    "proactive_festival_enabled",
+    "proactive_festival_hour",
 )
 
 
@@ -238,6 +240,10 @@ class AppConfig:
     bot_timezone: str = field(default_factory=lambda: os.environ.get("DAFEIYU_BOT_TZ", "America/Los_Angeles"))
     user_location_label: str = field(default_factory=lambda: os.environ.get("DAFEIYU_USER_LOCATION", "中国"))
     user_timezone: str = field(default_factory=lambda: os.environ.get("DAFEIYU_USER_TZ", "Asia/Shanghai"))
+
+    # 特殊节日/生日祝福主动推送策略（支持主动发送，若 QQ 账号无权限或被用户关闭则自动降级为被动聊天祝福）
+    proactive_festival_enabled: bool = True
+    proactive_festival_hour: int = 9
 
     def __post_init__(self) -> None:
         """当调用方自定义 runtime_dir 且未显式覆盖 api_secrets_path 时，自动隔离到该 runtime_dir 内。"""

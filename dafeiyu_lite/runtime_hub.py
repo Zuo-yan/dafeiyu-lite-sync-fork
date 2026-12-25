@@ -11,6 +11,8 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Sequence
+from zoneinfo import ZoneInfo
 
 from . import __version__
 from .api_resilience import ApiCircuitBreaker
@@ -26,6 +28,14 @@ from .persona import build_delta_turn_prompt, build_turn_prompt, load_persona_te
 from .post_review import PostReviewGateway, VALID_REVIEW_MODES
 from .qq_media import image_extension
 from .spacetime import build_spacetime_note, get_spacetime_snapshot, validate_timezone
+from .special_days import (
+    SpecialDayRecord,
+    extract_special_days_from_text,
+    format_lunar_date,
+    reply_mentions_special_day_greeting,
+    resolve_today_special_days,
+    upcoming_special_days,
+)
 from .sticker_seed import seed_stickers_from_manifest
 from .stickers import STICKERS
 from .storage import EpisodeRecord, LiteStore, StickerRecord
@@ -179,6 +189,10 @@ class RuntimeHub:
         if self._started:
             return
         self._started = True
+        try:
+            self.store.sync_special_days_from_memories()
+        except Exception as err:
+            logger.warning("启动同步记忆特殊日子跳过: %s", err)
         if warmup_backend:
             try:
                 await self.backend.start()
@@ -766,17 +780,132 @@ class RuntimeHub:
             self.config.consolidate_min_delta = max(5, min(200, int(payload["consolidate_min_delta"])))
         if "consolidation_model" in payload:
             self.config.consolidation_model = str(payload.get("consolidation_model") or "").strip()[:80]
+        if "proactive_festival_enabled" in payload:
+            self.config.proactive_festival_enabled = bool(payload["proactive_festival_enabled"])
+        if "proactive_festival_hour" in payload:
+            self.config.proactive_festival_hour = max(0, min(23, int(payload["proactive_festival_hour"])))
         self.config.save_persisted_settings()
         return self.get_guardrails()
 
-    def get_spacetime_snapshot(self) -> dict:
-        """获取当前机器人与群友的双地时空快照。"""
+    def get_user_now(self, now_utc: datetime.datetime | None = None) -> tuple[datetime.datetime, float]:
+        """返回用户所在时区的当前 datetime 以及当日 00:00:00 的 Unix 时间戳。"""
+        base_utc = (
+            datetime.datetime.now(datetime.timezone.utc)
+            if now_utc is None
+            else (now_utc.replace(tzinfo=datetime.timezone.utc) if now_utc.tzinfo is None else now_utc.astimezone(datetime.timezone.utc))
+        )
+        try:
+            tz = ZoneInfo(self.config.user_timezone or "Asia/Shanghai")
+        except Exception:
+            tz = datetime.timezone(datetime.timedelta(hours=8))
+        user_dt = base_utc.astimezone(tz)
+        day_start = user_dt.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+        return user_dt, day_start
+
+    def get_spacetime_snapshot(self, *, scope_key: str = "") -> dict:
+        """获取当前机器人与群友的双地时空快照（含今日农历与特殊节日）。"""
+        custom_days = self.store.list_special_days(scope_key=scope_key or None, include_disabled=False)
         return get_spacetime_snapshot(
             bot_location=self.config.bot_location_label,
             bot_tz=self.config.bot_timezone,
             user_location=self.config.user_location_label,
             user_tz=self.config.user_timezone,
+            custom_special_days=custom_days,
+            scope_key=scope_key,
         )
+
+    def get_special_days_snapshot(self, *, scope_key: str = "", now_utc: datetime.datetime | None = None) -> dict:
+        """返回今日特殊日子、未来 30 天预告、自定义/自主学习清单以及今日主动祝福状态。"""
+        user_dt, _ = self.get_user_now(now_utc=now_utc)
+        today = user_dt.date()
+        today_str = today.isoformat()
+        all_custom = self.store.list_special_days(include_disabled=True)
+        enabled_custom = [d for d in all_custom if d.enabled]
+        today_days = resolve_today_special_days(today, enabled_custom, scope_key=scope_key)
+        upcoming = upcoming_special_days(today, enabled_custom, days_ahead=30, scope_key=scope_key)
+
+        proactive_states: list[dict] = []
+        scopes_to_check = [s["scope_key"] for s in self.store.list_scopes()]
+        for sk in scopes_to_check:
+            greeted = self.store.get_kv(f"festival_greet:{sk}:{today_str}") == "1"
+            attempt = self.store.get_kv(f"festival_proactive_attempt:{sk}:{today_str}") or ""
+            if greeted or attempt:
+                proactive_states.append({"scope_key": sk, "greeted": greeted, "attempt": attempt})
+
+        return {
+            "today_date": today_str,
+            "today_date_cn": f"{today.year}年{today.month}月{today.day}日",
+            "today_lunar": format_lunar_date(today),
+            "today_special_days": [d.to_dict() for d in today_days],
+            "upcoming_days": upcoming[:8],
+            "custom_days": [d.to_dict() for d in all_custom],
+            "proactive_festival_enabled": self.config.proactive_festival_enabled,
+            "proactive_festival_hour": self.config.proactive_festival_hour,
+            "proactive_states": proactive_states,
+        }
+
+    async def generate_proactive_festival_greeting(
+        self,
+        *,
+        scope_key: str,
+        scope_type: str,
+        scope_name: str,
+        special_days: Sequence[SpecialDayRecord],
+    ) -> str:
+        """为特殊节日/生日生成一条大肥鱼口吻的自然主动祝福文本（不落盘，由发送方确认送达后再落盘）。"""
+        day_names = "、".join(sd.name for sd in special_days)
+        hints = "；".join(sd.greeting_hint for sd in special_days if sd.greeting_hint)
+        fallback_text = (
+            f"叮咚~ 今天是{day_names}呀！本鱼特意探出头来祝你{hints or (day_names + '快乐')}，今天也要开开心心的嗷！"
+            if scope_type == "private"
+            else f"叮咚~ 今天是{day_names}呀！大肥鱼冒个泡祝大家{hints or (day_names + '快乐')}，今天都要开开心心的嗷！"
+        )
+        persona_text = self.get_persona()
+        pinned_memories = self.store.list_pinned_memories(scope_key, limit=8)
+        spacetime_note = build_spacetime_note(
+            bot_location=self.config.bot_location_label,
+            bot_tz=self.config.bot_timezone,
+            user_location=self.config.user_location_label,
+            user_tz=self.config.user_timezone,
+            custom_special_days=special_days,
+            scope_key=scope_key,
+            greeted_today=False,
+        )
+        pin_block = (
+            "\n".join(f"- {m.content}" for m in pinned_memories)
+            if pinned_memories
+            else "（无）"
+        )
+        target_desc = "主人私聊（佐言）" if scope_type == "private" else f"群聊「{scope_name}」的群友们"
+        prompt = (
+            f"{persona_text}\n\n"
+            f"## 主动节日/纪念日祝福任务\n"
+            f"{spacetime_note}\n"
+            f"目标会话：{target_desc}\n"
+            f"核心常驻记忆：\n{pin_block}\n\n"
+            f"请用大肥鱼自然活泼、有温度的口吻，给对方发一条主动祝福消息（祝贺：{day_names}）。"
+            "要求：1) 简短自然，30~100 字，一条消息即可；2) 不要像客服群发模板，不要使用 Markdown；"
+            "3) 直接输出祝福正文（或仅输出 JSON {\"reply\": \"祝福正文\"}）。"
+        )
+        try:
+            async with self.limiter.lock:
+                if hasattr(self.backend, "complete_text"):
+                    raw_text, _model, _lat, _usage = await self.backend.complete_text(
+                        scope_key=f"festival_proactive:{scope_key}",
+                        prompt_text=prompt,
+                        timeout_sec=min(30.0, float(self.config.request_timeout_sec)),
+                        reset_scope=True,
+                    )
+                    cleaned = (raw_text or "").strip()
+                    if cleaned.startswith("{"):
+                        from .persona import parse_model_output
+                        parsed = parse_model_output(cleaned, valid_stickers=())
+                        cleaned = (parsed.get("reply") or "").strip()
+                    if cleaned and len(cleaned) <= 280:
+                        return cleaned
+        except Exception as err:
+            logger.warning("主动节日祝福生成降级到默认模板 (%s): %s", scope_key, err)
+        return fallback_text
 
     def get_guardrails(self) -> dict:
         return {
@@ -823,6 +952,8 @@ class RuntimeHub:
             "consolidate_min_chars": self.config.consolidate_min_chars,
             "consolidate_min_delta": self.config.consolidate_min_delta,
             "consolidation_model": self.config.consolidation_model,
+            "proactive_festival_enabled": self.config.proactive_festival_enabled,
+            "proactive_festival_hour": self.config.proactive_festival_hour,
         }
 
     # ---------- 双渠道 Gemini API 凭据管理（AI Studio / Vertex AI，严格脱敏） ----------
@@ -1249,11 +1380,28 @@ class RuntimeHub:
                         )
 
                     primary_model = self.config.agy_model if self.config.backend == "agy_acp" else self.current_model_label()
+                    user_dt_now, day_start_ts = self.get_user_now()
+                    today_str = user_dt_now.date().isoformat()
+                    custom_special_days = self.store.list_special_days(scope_key=scope_key, include_disabled=False)
+                    today_special_days = resolve_today_special_days(
+                        user_dt_now.date(), custom_special_days, scope_key=scope_key
+                    )
+                    greet_kv_key = f"festival_greet:{scope_key}:{today_str}"
+                    greeted_today = self.store.get_kv(greet_kv_key) == "1"
+                    assistant_turns_today = (
+                        self.store.count_assistant_turns_since(scope_key, day_start_ts)
+                        if today_special_days and not greeted_today
+                        else 0
+                    )
                     spacetime_note = build_spacetime_note(
                         bot_location=self.config.bot_location_label,
                         bot_tz=self.config.bot_timezone,
                         user_location=self.config.user_location_label,
                         user_tz=self.config.user_timezone,
+                        custom_special_days=custom_special_days,
+                        scope_key=scope_key,
+                        greeted_today=greeted_today,
+                        assistant_turns_today=assistant_turns_today,
                     )
 
                     # 前置专用决策（Gemini Decision 2）：单次 ~150ms 并行完成「记忆语义重排 + 原生 search_web 触发建议」
@@ -1609,6 +1757,8 @@ class RuntimeHub:
                         content=final_reply or f"[表情包:{chosen_alias}]",
                         sticker=chosen_alias,
                     )
+                    if today_special_days and not greeted_today and reply_mentions_special_day_greeting(final_reply, today_special_days):
+                        self.store.set_kv(greet_kv_key, "1")
                     memory_op_label = ""
                     memory_saved = False
                     if allow_memory:
@@ -1648,6 +1798,21 @@ class RuntimeHub:
                                         content_hash=content_sha1(op_content),
                                         vec=new_mem_vec,
                                     )
+                                for sd_item in extract_special_days_from_text(op_content):
+                                    try:
+                                        self.store.upsert_special_day(
+                                            scope_key=scope_key,
+                                            name=sd_item["name"],
+                                            calendar=sd_item["calendar"],
+                                            month=sd_item["month"],
+                                            day=sd_item["day"],
+                                            year=sd_item["year"],
+                                            greeting_hint=sd_item["greeting_hint"],
+                                            note=sd_item["note"],
+                                            source="learned",
+                                        )
+                                    except ValueError:
+                                        continue
                 else:
                     memory_op_label = ""
                     memory_saved = False

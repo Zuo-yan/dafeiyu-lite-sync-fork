@@ -136,6 +136,10 @@ class WebUIServer:
 
         app.router.add_get("/api/guardrails", self._handle_get_guardrails)
         app.router.add_post("/api/guardrails", self._handle_save_guardrails)
+        app.router.add_get("/api/special-days", self._handle_list_special_days)
+        app.router.add_post("/api/special-days", self._handle_add_special_day)
+        app.router.add_delete("/api/special-days/{sd_id}", self._handle_delete_special_day)
+        app.router.add_post("/api/special-days/sync-memories", self._handle_sync_special_days)
         app.router.add_get("/api/vectors/status", self._handle_get_vectors_status)
         app.router.add_post("/api/vectors/rebuild", self._handle_rebuild_vectors)
         app.router.add_get("/api/changelog", self._handle_get_changelog)
@@ -631,6 +635,40 @@ class WebUIServer:
             return web.json_response({"ok": True, "guardrails": updated})
         except Exception as err:
             return web.json_response({"ok": False, "error": str(err)}, status=400)
+
+    async def _handle_list_special_days(self, request: web.Request) -> web.Response:
+        scope_key = request.query.get("scope", "").strip()
+        return web.json_response(self.hub.get_special_days_snapshot(scope_key=scope_key))
+
+    async def _handle_add_special_day(self, request: web.Request) -> web.Response:
+        body = await request.json()
+        try:
+            year_raw = body.get("year")
+            year_val = int(year_raw) if year_raw not in (None, "") else None
+            sd_id = self.hub.store.upsert_special_day(
+                name=str(body.get("name") or ""),
+                calendar=str(body.get("calendar") or "solar"),
+                month=int(body.get("month") or 0),
+                day=int(body.get("day") or 0),
+                scope_key=str(body.get("scope_key") or ""),
+                year=year_val,
+                greeting_hint=str(body.get("greeting_hint") or ""),
+                note=str(body.get("note") or ""),
+                source="manual",
+                enabled=bool(body.get("enabled", True)),
+            )
+            return web.json_response({"ok": True, "id": sd_id, "snapshot": self.hub.get_special_days_snapshot()})
+        except Exception as err:
+            return web.json_response({"ok": False, "error": str(err)}, status=400)
+
+    async def _handle_delete_special_day(self, request: web.Request) -> web.Response:
+        sd_id = int(request.match_info["sd_id"])
+        ok = self.hub.store.delete_special_day(sd_id)
+        return web.json_response({"ok": ok, "snapshot": self.hub.get_special_days_snapshot()})
+
+    async def _handle_sync_special_days(self, _request: web.Request) -> web.Response:
+        added = self.hub.store.sync_special_days_from_memories()
+        return web.json_response({"ok": True, "added": added, "snapshot": self.hub.get_special_days_snapshot()})
 
     async def _handle_get_vectors_status(self, _request: web.Request) -> web.Response:
         return web.json_response(self.hub.get_vector_status())

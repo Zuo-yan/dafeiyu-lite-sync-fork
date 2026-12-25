@@ -14,6 +14,7 @@ from typing import Iterable, Sequence
 
 from .embedding_client import content_sha1, cosine_dot, pack_vector, unpack_vector
 from .qq_media import MAX_IMAGES
+from .special_days import SpecialDayRecord, extract_special_days_from_text
 
 
 @dataclass(slots=True)
@@ -357,6 +358,24 @@ class LiteStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_consolidation_logs_scope
                     ON consolidation_logs(scope_key, id DESC);
+
+                CREATE TABLE IF NOT EXISTS special_days (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    scope_key TEXT NOT NULL DEFAULT '',
+                    name TEXT NOT NULL,
+                    calendar TEXT NOT NULL DEFAULT 'solar',
+                    month INTEGER NOT NULL,
+                    day INTEGER NOT NULL,
+                    year INTEGER,
+                    greeting_hint TEXT NOT NULL DEFAULT '',
+                    note TEXT NOT NULL DEFAULT '',
+                    source TEXT NOT NULL DEFAULT 'manual',
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_special_days_unique
+                    ON special_days(scope_key, calendar, month, day, name);
                 """
             )
             cols = {row["name"] for row in db.execute("PRAGMA table_info(memories)").fetchall()}
@@ -483,6 +502,173 @@ class LiteStore:
         with closing(self._connect()) as db:
             row = db.execute("SELECT COUNT(*) AS cnt FROM turns WHERE scope_key = ?", (scope_key,)).fetchone()
             return int(row["cnt"] or 0) if row else 0
+
+    def count_assistant_turns_since(self, scope_key: str, since_ts: float) -> int:
+        """统计某作用域在指定时间戳之后助手回复的次数（用于当天节日祝福自然控频）。"""
+        with closing(self._connect()) as db:
+            row = db.execute(
+                "SELECT COUNT(*) AS cnt FROM turns WHERE scope_key = ? AND role = 'assistant' AND created_at >= ?",
+                (scope_key, float(since_ts)),
+            ).fetchone()
+            return int(row["cnt"] or 0) if row else 0
+
+    # ---------- 自定义与自主学习的特殊日子（生日 / 纪念日 / 专属节日） ----------
+
+    def upsert_special_day(
+        self,
+        *,
+        name: str,
+        calendar: str,
+        month: int,
+        day: int,
+        scope_key: str = "",
+        year: int | None = None,
+        greeting_hint: str = "",
+        note: str = "",
+        source: str = "manual",
+        enabled: bool = True,
+    ) -> int | None:
+        """幂等新增或更新一条特殊日子记录；自主学习绝不覆盖用户手动配置。"""
+        clean_name = (name or "").strip()[:40]
+        cal = "lunar" if (calendar or "").strip().lower() == "lunar" else "solar"
+        clean_scope = (scope_key or "").strip()
+        m = int(month)
+        d = int(day)
+        if not clean_name or not (1 <= m <= 12) or not (1 <= d <= (30 if cal == "lunar" else 31)):
+            raise ValueError("特殊日子名称不能为空且月份/日期需合法")
+        y = int(year) if year is not None else None
+        if y is not None and not (1900 <= y <= 2100):
+            y = None
+        src = source if source in ("manual", "learned", "builtin") else "manual"
+        ts = time.time()
+        with closing(self._connect()) as db, db:
+            existing = db.execute(
+                """
+                SELECT id, source FROM special_days
+                WHERE scope_key = ? AND calendar = ? AND month = ? AND day = ? AND name = ?
+                """,
+                (clean_scope, cal, m, d, clean_name),
+            ).fetchone()
+            if existing:
+                if existing["source"] == "manual" and src == "learned":
+                    return int(existing["id"])
+                db.execute(
+                    """
+                    UPDATE special_days
+                    SET year = COALESCE(?, year),
+                        greeting_hint = CASE WHEN ? != '' THEN ? ELSE greeting_hint END,
+                        note = CASE WHEN ? != '' THEN ? ELSE note END,
+                        source = ?,
+                        enabled = ?,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (y, greeting_hint.strip()[:120], greeting_hint.strip()[:120], note.strip()[:200], note.strip()[:200], src, int(enabled), ts, int(existing["id"])),
+                )
+                return int(existing["id"])
+            cur = db.execute(
+                """
+                INSERT INTO special_days (
+                    scope_key, name, calendar, month, day, year,
+                    greeting_hint, note, source, enabled, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    clean_scope,
+                    clean_name,
+                    cal,
+                    m,
+                    d,
+                    y,
+                    greeting_hint.strip()[:120],
+                    note.strip()[:200],
+                    src,
+                    int(enabled),
+                    ts,
+                    ts,
+                ),
+            )
+            return int(cur.lastrowid)
+
+    def list_special_days(
+        self,
+        *,
+        scope_key: str | None = None,
+        include_disabled: bool = True,
+    ) -> list[SpecialDayRecord]:
+        """列出特殊日子记录（scope_key=None 返回全部，指定 scope_key 返回全局+该作用域）。"""
+        with closing(self._connect()) as db:
+            conds: list[str] = []
+            params: list[object] = []
+            if scope_key is not None:
+                conds.append("(scope_key = '' OR scope_key = ?)")
+                params.append(scope_key)
+            if not include_disabled:
+                conds.append("enabled = 1")
+            where_sql = f"WHERE {' AND '.join(conds)}" if conds else ""
+            rows = db.execute(
+                f"SELECT * FROM special_days {where_sql} ORDER BY calendar ASC, month ASC, day ASC, id ASC",
+                params,
+            ).fetchall()
+        return [
+            SpecialDayRecord(
+                id=int(r["id"]),
+                scope_key=str(r["scope_key"] or ""),
+                name=str(r["name"]),
+                calendar=str(r["calendar"]),
+                month=int(r["month"]),
+                day=int(r["day"]),
+                year=int(r["year"]) if r["year"] is not None else None,
+                greeting_hint=str(r["greeting_hint"] or ""),
+                note=str(r["note"] or ""),
+                source=str(r["source"] or "manual"),
+                enabled=bool(r["enabled"]),
+                created_at=float(r["created_at"] or 0.0),
+                updated_at=float(r["updated_at"] or 0.0),
+            )
+            for r in rows
+        ]
+
+    def delete_special_day(self, sd_id: int) -> bool:
+        """删除一条自定义或自主学习的特殊日子记录。"""
+        with closing(self._connect()) as db, db:
+            cur = db.execute("DELETE FROM special_days WHERE id = ?", (int(sd_id),))
+            return bool(cur.rowcount)
+
+    def sync_special_days_from_memories(self, scope_key: str = "") -> int:
+        """扫描活跃长期记忆中的生日/纪念日并自动幂等写入 special_days（source='learned'）。"""
+        with closing(self._connect()) as db:
+            if scope_key:
+                rows = db.execute(
+                    "SELECT scope_key, content FROM memories WHERE status = 'active' AND scope_key = ?",
+                    (scope_key,),
+                ).fetchall()
+            else:
+                rows = db.execute("SELECT scope_key, content FROM memories WHERE status = 'active'").fetchall()
+        before = {(s.scope_key, s.calendar, s.month, s.day, s.name) for s in self.list_special_days()}
+        added = 0
+        for r in rows:
+            sk = str(r["scope_key"] or "")
+            for item in extract_special_days_from_text(str(r["content"] or "")):
+                sig = (sk, item["calendar"], item["month"], item["day"], item["name"])
+                try:
+                    self.upsert_special_day(
+                        scope_key=sk,
+                        name=item["name"],
+                        calendar=item["calendar"],
+                        month=item["month"],
+                        day=item["day"],
+                        year=item["year"],
+                        greeting_hint=item["greeting_hint"],
+                        note=item["note"],
+                        source="learned",
+                    )
+                    if sig not in before:
+                        before.add(sig)
+                        added += 1
+                except ValueError:
+                    continue
+        return added
 
     def query_turns_history(
         self,

@@ -2471,66 +2471,6 @@ tbody tr:hover td {
   background: var(--surface-soft);
 }
 
-.history-modal-wrap {
-  z-index: 78;
-  background: rgba(20, 42, 74, 0.36);
-  backdrop-filter: blur(4px);
-}
-
-.history-modal-box {
-  width: min(920px, 94vw);
-  height: min(84dvh, 780px);
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 18px 20px;
-}
-
-.history-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.history-banner {
-  font-size: 12px;
-  color: var(--accent-hover);
-  background: #f0f7ff;
-  border: 1px dashed rgba(46, 111, 179, 0.32);
-  border-radius: 10px;
-  padding: 7px 12px;
-}
-
-.history-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.history-list {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 10px;
-  border-radius: 14px;
-  background: #ffffff;
-  border: 1px solid var(--border);
-}
-
-.history-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  font-size: 12px;
-}
-
 .lightbox-wrap {
   z-index: 95;
   background: rgba(15, 29, 48, 0.84);
@@ -2672,6 +2612,54 @@ tbody tr:hover td {
   font-size: 12.5px;
   color: var(--text-soft);
   line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+.spacetime-special-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 4px;
+}
+
+.special-days-panel {
+  margin-top: 8px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sd-add-row {
+  display: grid;
+  grid-template-columns: minmax(140px, 1.4fr) 82px 66px 66px minmax(140px, 1.4fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.sd-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sd-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+}
+
+@media (max-width: 780px) {
+  .sd-add-row {
+    grid-template-columns: 1fr 1fr;
+  }
 }
 
 /* ==================== 网页试聊沙箱 ==================== */
@@ -2908,6 +2896,185 @@ tbody tr:hover td {
   margin: 0 0 18px;
   font-size: 13px;
   color: var(--muted);
+}
+
+/* 宽屏历史聊天记录弹窗（置于 .modal-box 之后，确保宽屏尺寸不被基础确认弹窗覆盖） */
+.history-modal-wrap {
+  z-index: 78;
+  background: rgba(20, 42, 74, 0.38);
+  backdrop-filter: blur(5px);
+}
+
+.modal-box.history-modal-box {
+  width: min(1180px, 92vw);
+  max-width: none;
+  height: min(86dvh, 840px);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 22px;
+}
+
+.history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px dashed var(--border-strong);
+}
+
+.history-workbench {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+  gap: 16px;
+}
+
+.history-aside {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 16px;
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.history-aside-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.history-search-box {
+  display: flex;
+  gap: 6px;
+}
+
+.history-search-box .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.history-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.history-kpi {
+  padding: 9px 8px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  text-align: center;
+}
+
+.history-kpi-label {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.history-kpi-val {
+  font-size: 16px;
+  font-weight: 750;
+  color: var(--accent-hover);
+}
+
+.history-banner {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--accent-hover);
+  background: #eef6ff;
+  border: 1px dashed rgba(46, 111, 179, 0.32);
+  border-radius: 12px;
+  padding: 9px 11px;
+}
+
+.history-aside-foot {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.history-main {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.history-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+  border-radius: 16px;
+  background: linear-gradient(160deg, #f9fcff, #f3f8fe);
+  border: 1px solid var(--border);
+}
+
+.history-list .turn-bubble {
+  max-width: min(760px, 86%);
+  align-self: flex-start;
+  background: #ffffff;
+  box-shadow: 0 2px 8px rgba(24, 52, 86, 0.05);
+}
+
+.history-list .turn-bubble.assistant {
+  align-self: flex-end;
+  background: #eefaf4;
+  border-color: rgba(30, 168, 137, 0.28);
+}
+
+.history-list .turn-media-thumb {
+  width: 164px;
+  height: 164px;
+}
+
+@media (max-width: 960px) {
+  .modal-box.history-modal-box {
+    width: min(96vw, 760px);
+    height: 90dvh;
+    padding: 14px 16px;
+  }
+  .history-workbench {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 10px;
+  }
+  .history-aside {
+    padding: 10px 12px;
+    gap: 8px;
+    overflow: visible;
+  }
+  .history-aside-foot {
+    margin-top: 0;
+    padding-top: 6px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .history-list {
+    padding: 12px;
+  }
+  .history-list .turn-bubble {
+    max-width: 96%;
+  }
 }
 
 .dropzone {
@@ -4096,8 +4263,9 @@ body:has(.backdrop.open) { overflow: hidden; }
   .sticker-stage { height: 128px; }
   .sticker-thumb { max-height: 108px; }
   .sticker-actions { flex-wrap: wrap; }
-  .history-modal-box { width: 96vw; height: 88dvh; padding: 14px; }
-  .history-toolbar { flex-direction: column; align-items: stretch; }
+  .modal-box.history-modal-box { width: 96vw; height: 90dvh; padding: 12px; }
+  .history-banner { padding: 6px 9px; font-size: 11.5px; }
+  .history-list .turn-media-thumb { width: 116px; height: 116px; }
   .turn-media-thumb { width: 112px; height: 112px; }
   .brand-box { padding-top: env(safe-area-inset-top); }
   .sidebar { padding-bottom: calc(16px + env(safe-area-inset-bottom)); }

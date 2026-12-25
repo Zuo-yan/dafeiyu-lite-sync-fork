@@ -566,6 +566,15 @@ function renderSpacetime(st) {
   $('st-user-loc').textContent = st.user_location || '—';
   $('st-user-loc').title = `${st.user_location || ''} (${st.user_timezone || ''})`;
   $('st-diff-badge').textContent = `相差 ${st.diff_hours ?? '--'} 小时`;
+  const spRow = $('st-today-special');
+  if (spRow) {
+    const parts = [];
+    if (st.user_lunar) parts.push(`<span class="badge">${esc(st.user_lunar)}</span>`);
+    (st.today_special_days || []).forEach((d) => {
+      parts.push(`<span class="badge ok">${esc(d.name)}</span>`);
+    });
+    spRow.innerHTML = parts.join('');
+  }
   if ($('gr-spacetime-preview')) {
     $('gr-spacetime-preview').textContent = st.note || '等待同步…';
   }
@@ -1776,6 +1785,9 @@ async function loadHistoryTurns({ reset = true } = {}) {
     if ($('hist-stats-badge')) {
       $('hist-stats-badge').textContent = `共 ${d.total_count ?? 0} 条 · 图 ${d.image_turn_count ?? 0} · 表情 ${d.sticker_turn_count ?? 0}`;
     }
+    if ($('hist-kpi-total')) $('hist-kpi-total').textContent = d.total_count ?? 0;
+    if ($('hist-kpi-images')) $('hist-kpi-images').textContent = d.image_turn_count ?? 0;
+    if ($('hist-kpi-stickers')) $('hist-kpi-stickers').textContent = d.sticker_turn_count ?? 0;
     if ($('hist-foot-info')) {
       $('hist-foot-info').textContent = `已加载 ${state.historyItems.length} / 匹配 ${d.filtered_count ?? state.historyItems.length} 条（最新在上）`;
     }
@@ -1927,6 +1939,8 @@ function applyGuardrailFields(g) {
   $('gr-bot-tz').value = g.bot_timezone || 'America/Los_Angeles';
   $('gr-user-loc').value = g.user_location_label || '';
   $('gr-user-tz').value = g.user_timezone || 'Asia/Shanghai';
+  if ($('gr-proactive-festival-enabled')) $('gr-proactive-festival-enabled').checked = g.proactive_festival_enabled !== false;
+  if ($('gr-proactive-festival-hour')) $('gr-proactive-festival-hour').value = g.proactive_festival_hour ?? 9;
   if (state.status?.spacetime?.note) {
     $('gr-spacetime-preview').textContent = state.status.spacetime.note;
   }
@@ -2027,8 +2041,138 @@ async function loadGuardrails() {
     state.lastGuardrails = g;
     applyGuardrailFields(g);
     renderModelsSummary();
+    await loadSpecialDays();
   } catch (e) {
     showToast(`护栏配置加载失败：${e.message}`, 'err');
+  }
+}
+
+function renderSpecialDays(snap) {
+  if (!snap) return;
+  const todayBadge = $('sd-today-badge');
+  if (todayBadge) {
+    const names = (snap.today_special_days || []).map((d) => d.name);
+    todayBadge.className = names.length ? 'badge ok' : 'badge gemini';
+    todayBadge.textContent = names.length
+      ? `${snap.today_date_cn || snap.today_date} · ${names.join(' / ')}`
+      : `${snap.today_date_cn || snap.today_date} · ${snap.today_lunar || '普通日子'}`;
+  }
+  const proBadge = $('sd-proactive-badge');
+  if (proBadge) {
+    const states = snap.proactive_states || [];
+    if (!snap.proactive_festival_enabled) {
+      proBadge.className = 'badge';
+      proBadge.textContent = '主动祝福：已关闭（纯被动）';
+    } else if (states.some((s) => s.attempt === 'ok')) {
+      proBadge.className = 'badge ok';
+      proBadge.textContent = '今日主动祝福：已送达';
+    } else if (states.some((s) => String(s.attempt || '').startsWith('fallback_passive'))) {
+      proBadge.className = 'badge warn';
+      proBadge.textContent = '主动无权限 · 已自动降级被动祝福';
+    } else if (states.some((s) => s.greeted)) {
+      proBadge.className = 'badge ok';
+      proBadge.textContent = '今日已在聊天中送出祝福';
+    } else if ((snap.today_special_days || []).length) {
+      proBadge.className = 'badge gemini';
+      proBadge.textContent = `今日待祝福（${snap.proactive_festival_hour ?? 9}点起尝试主动）`;
+    } else {
+      proBadge.className = 'badge';
+      proBadge.textContent = '主动祝福：待命（今日无节日）';
+    }
+  }
+  const list = $('special-days-list');
+  if (list) {
+    const custom = snap.custom_days || [];
+    if (!custom.length) {
+      list.innerHTML = '<div class="empty-state">暂无自定义或自主学习的特殊日子（已内置常见阳历与农历节日）</div>';
+    } else {
+      list.innerHTML = custom.map((d) => {
+        const calLabel = d.calendar === 'lunar' ? '农历' : '阳历';
+        const srcBadge = d.source === 'learned' ? '<span class="badge ok">自主学习</span>' : '<span class="badge gemini">手动添加</span>';
+        const hintPart = d.greeting_hint ? `<span class="muted">· ${esc(d.greeting_hint)}</span>` : '';
+        return `
+          <div class="sd-item">
+            <div class="row" style="gap:6px; flex-wrap:wrap; min-width:0;">
+              <strong>${esc(d.name)}</strong>
+              <span class="badge tabular">${calLabel} ${d.month}月${d.day}日</span>
+              ${srcBadge}
+              ${hintPart}
+            </div>
+            <button type="button" class="btn btn-danger btn-sm" data-sd-delete="${d.id}">删除</button>
+          </div>
+        `;
+      }).join('');
+    }
+  }
+  const upEl = $('sd-upcoming-text');
+  if (upEl) {
+    const up = snap.upcoming_days || [];
+    upEl.textContent = up.length
+      ? '近期预告：' + up.slice(0, 5).map((u) => `${u.date.slice(5)} ${u.names.join('/')}（${u.days_left}天后）`).join(' · ')
+      : '未来 30 天暂无内置或自定义特殊日子';
+  }
+}
+
+async function loadSpecialDays() {
+  try {
+    const snap = await api('/api/special-days');
+    renderSpecialDays(snap);
+  } catch {
+    if ($('sd-today-badge')) $('sd-today-badge').textContent = '特殊日子读取失败';
+  }
+}
+
+async function addSpecialDay() {
+  const name = $('sd-name')?.value.trim() || '';
+  const calendar = $('sd-calendar')?.value || 'solar';
+  const month = Number($('sd-month')?.value || 0);
+  const day = Number($('sd-day')?.value || 0);
+  const greeting_hint = $('sd-hint')?.value.trim() || '';
+  if (!name || !month || !day) {
+    showToast('请填写名称、月份和日期', 'err');
+    return;
+  }
+  try {
+    const res = await api('/api/special-days', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, calendar, month, day, greeting_hint }),
+    });
+    if ($('sd-name')) $('sd-name').value = '';
+    if ($('sd-month')) $('sd-month').value = '';
+    if ($('sd-day')) $('sd-day').value = '';
+    if ($('sd-hint')) $('sd-hint').value = '';
+    if (res.snapshot) renderSpecialDays(res.snapshot);
+    showToast(`已记住特殊日子：${name}`, 'ok');
+    await refreshAll({ silent: true });
+  } catch (e) {
+    showToast(`添加失败：${e.message}`, 'err');
+  }
+}
+
+async function deleteSpecialDay(sdId) {
+  try {
+    const res = await api(`/api/special-days/${sdId}`, { method: 'DELETE' });
+    if (res.snapshot) renderSpecialDays(res.snapshot);
+    showToast('已删除该特殊日子', 'ok');
+    await refreshAll({ silent: true });
+  } catch (e) {
+    showToast(`删除失败：${e.message}`, 'err');
+  }
+}
+
+async function syncSpecialDaysFromMemories() {
+  const btn = $('btn-sd-sync');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api('/api/special-days/sync-memories', { method: 'POST' });
+    if (res.snapshot) renderSpecialDays(res.snapshot);
+    showToast(res.added ? `从长期记忆学习到 ${res.added} 个特殊日子` : '扫描完成，长期记忆中暂未发现新的生日/纪念日', 'ok');
+    await refreshAll({ silent: true });
+  } catch (e) {
+    showToast(`扫描失败：${e.message}`, 'err');
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -2318,6 +2462,8 @@ async function saveGuardrails() {
         bot_timezone: $('gr-bot-tz').value.trim(),
         user_location_label: $('gr-user-loc').value.trim(),
         user_timezone: $('gr-user-tz').value.trim(),
+        proactive_festival_enabled: !!$('gr-proactive-festival-enabled')?.checked,
+        proactive_festival_hour: Number($('gr-proactive-festival-hour')?.value ?? 9),
       }),
     });
     showToast('合规与护栏配置已保存并生效', 'ok');
@@ -2703,6 +2849,12 @@ function bindEvents() {
     });
   });
   $('btn-save-guardrails').addEventListener('click', saveGuardrails);
+  $('btn-sd-add')?.addEventListener('click', addSpecialDay);
+  $('btn-sd-sync')?.addEventListener('click', syncSpecialDaysFromMemories);
+  $('special-days-list')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-sd-delete]');
+    if (btn) deleteSpecialDay(Number(btn.dataset.sdDelete));
+  });
   $('btn-cred-save-ai-studio')?.addEventListener('click', () => saveGeminiCredentials('ai_studio'));
   $('btn-cred-test-ai-studio')?.addEventListener('click', () => testGeminiCredentials('ai_studio'));
   $('btn-cred-clear-ai-studio')?.addEventListener('click', () => clearGeminiCredentials('ai_studio'));

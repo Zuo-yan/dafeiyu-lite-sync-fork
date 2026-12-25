@@ -17,6 +17,7 @@ from .config import AppConfig
 from .persona import sanitize_qq_plain_text
 from .qq_media import download_images, extract_media_and_ref
 from .runtime_hub import RuntimeHub
+from .special_days import resolve_today_special_days
 from .stickers import STICKERS, send_sticker
 from .webui import WebUIServer
 
@@ -115,6 +116,8 @@ class DafeiyuLiteClient(botpy.Client):
     """大肥鱼轻量单服务 QQ 客户端（内置 WebUI 控制台）。"""
 
     PURE_IMAGE_DEBOUNCE_SEC = 3.5
+    FESTIVAL_POLL_INTERVAL_SEC = 300.0
+    FESTIVAL_STARTUP_DELAY_SEC = 25.0
 
     def __init__(self, hub: RuntimeHub, **kwargs) -> None:
         super().__init__(**kwargs)
@@ -122,6 +125,7 @@ class DafeiyuLiteClient(botpy.Client):
         self.webui = WebUIServer(hub)
         self._webui_started = False
         self._pending_image_tasks: dict[tuple[str, str], asyncio.Task] = {}
+        self._festival_task: asyncio.Task | None = None
 
         # 身份与白名单仅从环境变量读取，绝不落盘
         self.owner_private_openid = os.environ.get("QQ_OWNER_PRIVATE_OPENID", "").strip()
@@ -140,6 +144,8 @@ class DafeiyuLiteClient(botpy.Client):
             )
             await self.hub.start(warmup_backend=True)
         self.hub.qq_ready = True
+        if self._festival_task is None or self._festival_task.done():
+            self._festival_task = asyncio.create_task(self._festival_proactive_loop())
         print(
             f"dafeiyu-lite QQ READY (backend={self.hub.config.backend}, "
             f"model={self.hub.current_model_label()}, strict_tos_mode={self.hub.config.strict_tos_mode})",
@@ -147,6 +153,9 @@ class DafeiyuLiteClient(botpy.Client):
         )
 
     async def close(self) -> None:
+        if self._festival_task is not None and not self._festival_task.done():
+            self._festival_task.cancel()
+        self._festival_task = None
         for task in list(self._pending_image_tasks.values()):
             task.cancel()
         self._pending_image_tasks.clear()
@@ -154,6 +163,85 @@ class DafeiyuLiteClient(botpy.Client):
         await self.webui.stop()
         await self.hub.close()
         await super().close()
+
+    async def _festival_proactive_loop(self) -> None:
+        """后台定期检查今日是否命中特殊节日/生日；若具备 QQ 主动消息能力则主动送祝福，否则静默降级为被动聊天祝福。"""
+        try:
+            await asyncio.sleep(float(self.FESTIVAL_STARTUP_DELAY_SEC))
+            while self.hub.qq_ready:
+                try:
+                    await self._check_and_send_proactive_festivals()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as err:
+                    print(f"Proactive festival watcher error: {type(err).__name__}: {err}", flush=True)
+                await asyncio.sleep(float(self.FESTIVAL_POLL_INTERVAL_SEC))
+        except asyncio.CancelledError:
+            return
+
+    async def _check_and_send_proactive_festivals(self, *, now_utc=None) -> list[dict]:
+        """检查目标作用域今日节日/生日，尝试 QQ 主动推送一次；失败即记录降级被动，绝不死循环重试。"""
+        results: list[dict] = []
+        if not self.hub.config.proactive_festival_enabled or not self.hub.qq_ready:
+            return results
+        user_dt, _ = self.hub.get_user_now(now_utc=now_utc)
+        if not (int(self.hub.config.proactive_festival_hour) <= user_dt.hour < 23):
+            return results
+        today = user_dt.date()
+        today_str = today.isoformat()
+
+        targets: list[tuple[str, str, str, str]] = []
+        if self.owner_private_openid:
+            targets.append(("private", f"private:{self.owner_private_openid}", self.owner_private_openid, "主人私聊"))
+        if self.allowed_group_openid and (not self.hub.config.strict_tos_mode or self.owner_group_openid):
+            targets.append(("group", f"group:{self.allowed_group_openid}", self.allowed_group_openid, self.group_name))
+
+        for scope_type, scope_key, target_id, scope_name in targets:
+            greet_key = f"festival_greet:{scope_key}:{today_str}"
+            attempt_key = f"festival_proactive_attempt:{scope_key}:{today_str}"
+            if self.hub.store.get_kv(greet_key) == "1" or self.hub.store.get_kv(attempt_key):
+                continue
+            custom_days = self.hub.store.list_special_days(scope_key=scope_key, include_disabled=False)
+            today_days = resolve_today_special_days(today, custom_days, scope_key=scope_key)
+            if not today_days:
+                continue
+            day_names = "、".join(d.name for d in today_days)
+            text = await self.hub.generate_proactive_festival_greeting(
+                scope_key=scope_key,
+                scope_type=scope_type,
+                scope_name=scope_name,
+                special_days=today_days,
+            )
+            try:
+                if scope_type == "private":
+                    resp = await self.api.post_c2c_message(openid=target_id, msg_type=0, content=text)
+                else:
+                    resp = await self.api.post_group_message(group_openid=target_id, msg_type=0, content=text)
+                if isinstance(resp, dict) and (resp.get("id") or resp.get("timestamp")):
+                    msg_id = str(resp.get("id") or "")
+                    self.hub.store.set_kv(greet_key, "1")
+                    self.hub.store.set_kv(attempt_key, "ok")
+                    self.hub.store.append_turn(
+                        scope_key,
+                        role="assistant",
+                        sender_id="dafeiyu",
+                        sender_label="大肥鱼",
+                        msg_id=msg_id,
+                        content=text,
+                    )
+                    print(f"QQ {scope_type} proactive festival greeting delivered ({day_names})", flush=True)
+                    results.append({"scope_key": scope_key, "status": "ok", "days": day_names})
+                else:
+                    reason = "empty_response"
+                    self.hub.store.set_kv(attempt_key, f"fallback_passive:{reason}")
+                    print(f"QQ {scope_type} proactive festival fallback to passive ({day_names}: {reason})", flush=True)
+                    results.append({"scope_key": scope_key, "status": "fallback_passive", "reason": reason})
+            except Exception as err:
+                reason = f"{type(err).__name__}: {str(err)[:120]}"
+                self.hub.store.set_kv(attempt_key, f"fallback_passive:{reason}")
+                print(f"QQ {scope_type} proactive festival fallback to passive ({day_names}: {reason})", flush=True)
+                results.append({"scope_key": scope_key, "status": "fallback_passive", "reason": reason})
+        return results
 
     async def _bot_login(self, token) -> None:
         await super()._bot_login(token)
