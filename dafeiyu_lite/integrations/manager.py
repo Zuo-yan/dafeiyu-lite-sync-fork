@@ -35,6 +35,7 @@ _SHORT_SERVICE_NAMES: dict[str, str] = {
     "weather": "天气",
     "wiki_moegirl": "萌娘百科",
     "bilibili": "B站",
+    "steam": "Steam",
     "now_playing": "正在播放",
     "owner_maps": "地图",
 }
@@ -49,6 +50,12 @@ _ACTION_LABELS: dict[str, str] = {
     "get_toview": "稍后再看",
     "like_video": "点赞",
     "watch_later": "加稍后再看",
+    "search_game": "搜游戏",
+    "get_game": "查游戏",
+    "get_status": "查在玩",
+    "get_recent_games": "近两周游玩",
+    "get_library": "查游戏库",
+    "get_achievements": "查成就",
     "search_nearby": "查周边",
     "estimate_route": "查路线",
 }
@@ -75,7 +82,7 @@ def _format_action_label(action: str) -> str:
 def _summarize_action_params(params: dict[str, Any] | None) -> str:
     if not isinstance(params, dict):
         return ""
-    for key in ("query", "keyword", "destination", "city", "bvid", "url", "title", "name"):
+    for key in ("query", "keyword", "destination", "city", "bvid", "appid", "url", "title", "name"):
         val = params.get(key)
         if val is None:
             continue
@@ -580,7 +587,7 @@ class IntegrationManager:
         if action_lines:
             actions_guide = (
                 "可选第三方连接动作（integration_op，平时不需要调用时省略或填 null）：\n"
-                "当用户问到可借助已启用拓展插件解答的内容（如查别处天气、查萌娘百科/维基词条或配图、查 B站视频/热门/历史）或主人明确要求执行遥控操作时，优先返回可选字段调用对应插件：\n"
+                "当用户问到可借助已启用拓展插件解答的内容（如查别处天气、查萌娘百科/维基词条或配图、查 B站视频/热门/历史、查 Steam 游戏/折扣/在玩与成就）或主人明确要求执行遥控操作时，优先返回可选字段调用对应插件：\n"
                 '"integration_op": {"service": "...", "action": "...", "params": {...}}\n'
                 "当前可用动作：\n" + "\n".join(action_lines)
             )

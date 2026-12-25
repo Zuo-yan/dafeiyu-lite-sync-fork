@@ -4749,6 +4749,279 @@ class CoreTests(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_steam_extension_store_lookup_vanity_ambient_and_achievements(self) -> None:
+        import base64
+        import hashlib
+        import json as _json
+        from aiohttp import web
+        from aiohttp.test_utils import TestServer
+        from dafeiyu_lite.config import PACKAGE_ROOT
+        from dafeiyu_lite.integrations import IntegrationContext, IntegrationManager
+
+        ext_dir = PACKAGE_ROOT / "extensions"
+        catalog = _json.loads((ext_dir / "catalog.json").read_text(encoding="utf-8"))
+        plugin_ids = [p["plugin_id"] for p in catalog["plugins"]]
+        # 已移除 3 个不再需要的占位拓展
+        for removed_id in ("netease_music", "bangumi", "ticktick"):
+            self.assertNotIn(removed_id, plugin_ids)
+
+        steam_entry = next((p for p in catalog["plugins"] if p["plugin_id"] == "steam"), None)
+        self.assertIsNotNone(steam_entry)
+        self.assertEqual(steam_entry["status"], "available")
+        self.assertEqual(steam_entry["version"], "1.0.0")
+        for f in steam_entry["files"]:
+            raw = (ext_dir / "steam" / f["path"]).read_bytes()
+            self.assertEqual(hashlib.sha256(raw).hexdigest(), f["sha256"])
+            self.assertEqual(len(raw), f["size"])
+
+        # 构造最小合法 PNG 封面字节
+        tiny_png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ZkAAAAASUVORK5CYII="
+        )
+        fake_sid64 = "76561198000000001"
+        seen_api_keys: list[str] = []
+
+        async def _mock_storesearch(request: web.Request) -> web.Response:
+            term = request.query.get("term", "")
+            if "不存在" in term:
+                return web.json_response({"total": 0, "items": []})
+            return web.json_response({
+                "total": 1,
+                "items": [{
+                    "id": 2358720,
+                    "name": "黑神话：悟空",
+                    "price": {"currency": "CNY", "initial": 26800, "final": 18760},
+                    "tiny_image": str(request.url.origin()) + "/cover/2358720.png",
+                }],
+            })
+
+        async def _mock_appdetails(request: web.Request) -> web.Response:
+            appid = request.query.get("appids", "2358720")
+            return web.json_response({
+                appid: {
+                    "success": True,
+                    "data": {
+                        "type": "game",
+                        "name": "黑神话：悟空",
+                        "steam_appid": int(appid),
+                        "is_free": False,
+                        "price_overview": {
+                            "currency": "CNY",
+                            "initial": 26800,
+                            "final": 18760,
+                            "discount_percent": 30,
+                            "initial_formatted": "¥268.00",
+                            "final_formatted": "¥187.60",
+                        },
+                        "genres": [{"description": "动作"}, {"description": "角色扮演"}],
+                        "release_date": {"coming_soon": False, "date": "2024 年 8 月 20 日"},
+                        "metacritic": {"score": 81},
+                        "recommendations": {"total": 750000},
+                        "short_description": "<p>一款以中国神话为背景的动作角色扮演游戏。</p>",
+                        "developers": ["Game Science"],
+                        "header_image": str(request.url.origin()) + "/cover/2358720.png",
+                    },
+                }
+            })
+
+        async def _mock_cover(_request: web.Request) -> web.Response:
+            return web.Response(body=tiny_png, content_type="image/png")
+
+        async def _mock_server_info(_request: web.Request) -> web.Response:
+            return web.json_response({"servertime": 1798197798})
+
+        async def _mock_player_count(_request: web.Request) -> web.Response:
+            return web.json_response({"response": {"player_count": 14407, "result": 1}})
+
+        async def _mock_vanity(request: web.Request) -> web.Response:
+            seen_api_keys.append(request.query.get("key", ""))
+            if request.query.get("vanityurl") == "zuoyan_test":
+                return web.json_response({"response": {"steamid": fake_sid64, "success": 1}})
+            return web.json_response({"response": {"success": 42, "message": "No match"}})
+
+        async def _mock_summaries(request: web.Request) -> web.Response:
+            seen_api_keys.append(request.query.get("key", ""))
+            return web.json_response({
+                "response": {
+                    "players": [{
+                        "steamid": fake_sid64,
+                        "personaname": "佐言",
+                        "personastate": 1,
+                        "gameextrainfo": "黑神话：悟空",
+                        "gameid": "2358720",
+                    }]
+                }
+            })
+
+        async def _mock_recent(request: web.Request) -> web.Response:
+            seen_api_keys.append(request.query.get("key", ""))
+            return web.json_response({
+                "response": {
+                    "total_count": 2,
+                    "games": [
+                        {"appid": 2358720, "name": "黑神话：悟空", "playtime_2weeks": 360, "playtime_forever": 2400},
+                        {"appid": 1245620, "name": "艾尔登法环", "playtime_2weeks": 120, "playtime_forever": 6000},
+                    ],
+                }
+            })
+
+        async def _mock_owned(request: web.Request) -> web.Response:
+            seen_api_keys.append(request.query.get("key", ""))
+            return web.json_response({
+                "response": {
+                    "game_count": 2,
+                    "games": [
+                        {"appid": 2358720, "name": "黑神话：悟空", "playtime_forever": 2400},
+                        {"appid": 1245620, "name": "艾尔登法环", "playtime_forever": 6000},
+                    ],
+                }
+            })
+
+        async def _mock_achievements(request: web.Request) -> web.Response:
+            seen_api_keys.append(request.query.get("key", ""))
+            return web.json_response({
+                "playerstats": {
+                    "success": True,
+                    "gameName": "黑神话：悟空",
+                    "achievements": [
+                        {"apiname": "a1", "name": "初出茅庐", "achieved": 1, "unlocktime": 100},
+                        {"apiname": "a2", "name": "齐天大圣", "achieved": 1, "unlocktime": 200},
+                        {"apiname": "a3", "name": "未竟之路", "achieved": 0, "unlocktime": 0},
+                    ],
+                }
+            })
+
+        mock_app = web.Application()
+        mock_app.router.add_get("/api/storesearch/", _mock_storesearch)
+        mock_app.router.add_get("/api/appdetails", _mock_appdetails)
+        mock_app.router.add_get("/cover/{name}", _mock_cover)
+        mock_app.router.add_get("/ISteamWebAPIUtil/GetServerInfo/v1/", _mock_server_info)
+        mock_app.router.add_get("/ISteamUserStats/GetNumberOfCurrentPlayers/v1/", _mock_player_count)
+        mock_app.router.add_get("/ISteamUser/ResolveVanityURL/v1/", _mock_vanity)
+        mock_app.router.add_get("/ISteamUser/GetPlayerSummaries/v2/", _mock_summaries)
+        mock_app.router.add_get("/IPlayerService/GetRecentlyPlayedGames/v1/", _mock_recent)
+        mock_app.router.add_get("/IPlayerService/GetOwnedGames/v1/", _mock_owned)
+        mock_app.router.add_get("/ISteamUserStats/GetPlayerAchievements/v1/", _mock_achievements)
+
+        async def _run() -> None:
+            async with TestServer(mock_app) as mock_srv:
+                origin = str(mock_srv.make_url("")).rstrip("/")
+                with tempfile.TemporaryDirectory() as tmp:
+                    rt = Path(tmp) / "rt"
+                    mgr = IntegrationManager(
+                        rt / "integrations.json",
+                        rt / "integration_secrets.json",
+                        plugins_dir=rt / "plugins",
+                        extensions_local_dir=ext_dir,
+                    )
+                    installed = await mgr.install_catalog_plugin("steam")
+                    self.assertTrue(installed["item"]["enabled"])  # 全新安装默认自动开启
+
+                    svc = mgr._services["steam"]
+                    svc._api_base = origin
+                    svc._store_base = origin
+                    svc._allow_local_urls = True
+
+                    owner_priv = IntegrationContext(scope_type="private", scope_key="private:o", is_owner=True)
+                    group_mem = IntegrationContext(scope_type="group", scope_key="group:g", is_owner=False)
+
+                    # 1) 免 Key 场景：链接自动预解析、搜游戏、查详情带封面、连通性测试
+                    enriched_ctx, actions_guide, trace = await mgr.build_prompt_context_with_trace(
+                        group_mem,
+                        "快看这个 https://store.steampowered.com/app/2358720/Black_Myth_Wukong/ 打折啦",
+                    )
+                    self.assertIn("黑神话：悟空", enriched_ctx)
+                    self.assertIn("¥187.60", enriched_ctx)
+                    self.assertIn("-30%", enriched_ctx)
+                    self.assertIn("1.4万", enriched_ctx)
+                    self.assertIn("search_game", actions_guide)
+                    self.assertTrue(any(t["service"] == "steam" and t["short_name"] == "Steam" for t in trace))
+
+                    res_search = await mgr.execute_op(
+                        {"service": "steam", "action": "search_game", "params": {"query": "黑神话"}},
+                        group_mem,
+                    )
+                    self.assertTrue(res_search.ok)
+                    self.assertIn("2358720", res_search.summary)
+                    self.assertIn("¥187.6", res_search.summary)
+
+                    res_game = await mgr.execute_op(
+                        {"service": "steam", "action": "get_game", "params": {"query": "黑神话", "with_cover": True}},
+                        group_mem,
+                    )
+                    self.assertTrue(res_game.ok)
+                    self.assertEqual(res_game.media_bytes, tiny_png)
+                    self.assertEqual(res_game.media_mime, "image/png")
+                    self.assertIn("81", res_game.summary)
+
+                    t_nokey = await mgr.test_service("steam")
+                    self.assertTrue(t_nokey["ok"])
+                    self.assertIn("未配 Key/SteamID", t_nokey["detail"])
+
+                    # 2) 配置 API Key + 自定义主页链接
+                    mgr.update_service(
+                        "steam",
+                        config_updates={"steam_id": "https://steamcommunity.com/id/zuoyan_test/"},
+                        secret_updates={"api_key": "STEAM_TEST_KEY_123"},
+                    )
+                    refreshed = await mgr.refresh_ambient_caches()
+                    self.assertIn("steam", refreshed)
+                    self.assertIn("此刻正在玩《黑神话：悟空》", refreshed["steam"])
+                    self.assertIn("6.0 小时", refreshed["steam"])
+                    self.assertIn("STEAM_TEST_KEY_123", seen_api_keys)
+
+                    # 群聊默认隔离个人状态与隐私动作
+                    grp_ctx, grp_actions, _ = await mgr.build_prompt_context_with_trace(group_mem, "你好")
+                    self.assertNotIn("此刻正在玩", grp_ctx)
+                    self.assertNotIn("get_status", grp_actions)
+                    res_grp_deny = await mgr.execute_op(
+                        {"service": "steam", "action": "get_status", "params": {}},
+                        group_mem,
+                    )
+                    self.assertFalse(res_grp_deny.ok)
+                    self.assertEqual(res_grp_deny.error, "scope_forbidden")
+
+                    # 主人私聊正常读取在玩、近两周、游戏库与成就进度
+                    priv_ctx, priv_actions, _ = await mgr.build_prompt_context_with_trace(owner_priv, "你好")
+                    self.assertIn("此刻正在玩《黑神话：悟空》", priv_ctx)
+                    self.assertIn("get_achievements", priv_actions)
+
+                    r_st = await mgr.execute_op({"service": "steam", "action": "get_status", "params": {}}, owner_priv)
+                    self.assertTrue(r_st.ok)
+                    self.assertIn("正在玩《黑神话：悟空》", r_st.summary)
+
+                    r_rec = await mgr.execute_op({"service": "steam", "action": "get_recent_games", "params": {}}, owner_priv)
+                    self.assertTrue(r_rec.ok)
+                    self.assertIn("艾尔登法环", r_rec.summary)
+
+                    r_lib = await mgr.execute_op(
+                        {"service": "steam", "action": "get_library", "params": {"query": "法环"}},
+                        owner_priv,
+                    )
+                    self.assertTrue(r_lib.ok)
+                    self.assertIn("100.0 小时", r_lib.summary)
+
+                    r_ach = await mgr.execute_op(
+                        {"service": "steam", "action": "get_achievements", "params": {"query": "黑神话"}},
+                        owner_priv,
+                    )
+                    self.assertTrue(r_ach.ok)
+                    self.assertIn("2/3", r_ach.summary)
+                    self.assertIn("66.7%", r_ach.summary)
+                    self.assertIn("齐天大圣", r_ach.summary)
+
+                    # 放行群聊后，群聊也可读取个人游戏状态
+                    mgr.update_service("steam", config_updates={"allow_in_group": True})
+                    r_grp_ok = await mgr.execute_op({"service": "steam", "action": "get_status", "params": {}}, group_mem)
+                    self.assertTrue(r_grp_ok.ok)
+
+                    t_ok = await mgr.test_service("steam")
+                    self.assertTrue(t_ok["ok"])
+                    self.assertIn("佐言", t_ok["detail"])
+                    self.assertIn("正在玩《黑神话：悟空》", t_ok["detail"])
+
+        asyncio.run(_run())
+
 
     def test_sanitize_qq_plain_text_markdown_stripping(self) -> None:
         from dafeiyu_lite.bot import prepare_qq_bubbles

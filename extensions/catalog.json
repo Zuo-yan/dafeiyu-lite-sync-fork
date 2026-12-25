@@ -80,34 +80,26 @@
       ]
     },
     {
-      "plugin_id": "netease_music",
-      "display_name": "网易云音乐",
-      "version": "0.1.0",
-      "region": "cn",
-      "category": "media",
-      "auth_mode": "qr_cookie",
-      "status": "planned",
-      "summary": "查看最近常听、听歌排行与红心歌单，支持聊天遥控收藏红心与加入歌单；搭配本机实时播放上报可感知此刻正在听的歌。"
-    },
-    {
-      "plugin_id": "bangumi",
-      "display_name": "Bangumi 番组计划",
-      "version": "0.1.0",
-      "region": "cn",
+      "plugin_id": "steam",
+      "display_name": "Steam 游戏状态与商店",
+      "version": "1.0.0",
+      "region": "global",
       "category": "media",
       "auth_mode": "api_key",
-      "status": "planned",
-      "summary": "掌握你的追番进度与评分，聊天里直接让大肥鱼帮你标记「第 X 集已看」或加入想看。"
-    },
-    {
-      "plugin_id": "ticktick",
-      "display_name": "滴答清单（TickTick）",
-      "version": "0.1.0",
-      "region": "cn",
-      "category": "productivity",
-      "auth_mode": "oauth2",
-      "status": "planned",
-      "summary": "感知今日待办与到期提醒，支持在聊天里直接新建日程提醒或勾选已完成任务。"
+      "status": "available",
+      "summary": "免 Key 即可查询 Steam 游戏价格、折扣、全球实时在线人数、发游戏封面图并自动预解析商店链接；配置免费 Steam Web API Key 与 SteamID（支持自定义主页名）后，可实时感知正在玩的游戏、近两周游玩时长、游戏库总览与单款游戏成就进度。",
+      "files": [
+        {
+          "path": "plugin.json",
+          "sha256": "44c6322c0ff2652ab057887233df8e381e4cfdc0e4bcf6b995d7055f4e63995f",
+          "size": 650
+        },
+        {
+          "path": "plugin.py",
+          "sha256": "78d87d211fe5ceff6c29a9f16369d2c986b31beeab9648412022e9c098d5a10d",
+          "size": 41628
+        }
+      ]
     },
     {
       "plugin_id": "spotify",
@@ -118,16 +110,6 @@
       "auth_mode": "oauth2",
       "status": "planned",
       "summary": "实时感知正在播放的歌曲与最近常听，支持聊天遥控切歌、暂停、红心收藏与加歌单。"
-    },
-    {
-      "plugin_id": "steam",
-      "display_name": "Steam",
-      "version": "0.1.0",
-      "region": "global",
-      "category": "media",
-      "auth_mode": "api_key",
-      "status": "planned",
-      "summary": "实时感知正在玩的游戏、近两周游玩时长、成就进度与游戏库状态，方便聊游戏搭话。"
     },
     {
       "plugin_id": "discord",
