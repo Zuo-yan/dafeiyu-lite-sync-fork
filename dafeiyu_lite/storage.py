@@ -55,9 +55,45 @@ def _parse_media_files(raw: str | None) -> tuple[str, ...]:
     return tuple(clean)
 
 
+TIER_MYTHOS = 1
+TIER_OPUS = 2
+TIER_SONNET = 3
+
+TIER_NAMES: dict[int, str] = {
+    TIER_MYTHOS: "mythos",
+    TIER_OPUS: "opus",
+    TIER_SONNET: "sonnet",
+}
+MAX_MYTHOS_PER_SCOPE = 12
+
+
+def normalize_tier(raw: object, *, default: int = TIER_OPUS) -> int:
+    """将层级名称或数字归一化为 1(Mythos) / 2(Opus) / 3(Sonnet)。"""
+    if isinstance(raw, bool) or raw is None:
+        return default
+    if isinstance(raw, int):
+        return raw if raw in (TIER_MYTHOS, TIER_OPUS, TIER_SONNET) else default
+    s = str(raw).strip().lower()
+    if s in ("1", "mythos", "core", "pinned", "t1"):
+        return TIER_MYTHOS
+    if s in ("2", "opus", "long", "normal", "t2"):
+        return TIER_OPUS
+    if s in ("3", "sonnet", "detail", "daily", "t3"):
+        return TIER_SONNET
+    return default
+
+
+def default_importance_for_tier(tier: int) -> int:
+    if tier == TIER_MYTHOS:
+        return 9
+    if tier == TIER_SONNET:
+        return 2
+    return 5
+
+
 @dataclass(slots=True)
 class MemoryRecord:
-    """持久化记忆条目。"""
+    """持久化记忆条目（三级金字塔：Mythos / Opus / Sonnet）。"""
 
     id: int
     scope_key: str
@@ -70,6 +106,17 @@ class MemoryRecord:
     updated_at: float
     pinned: bool = False
     trigger_tags: str = ""
+    tier: int = TIER_OPUS
+    importance: int = 5
+    subject: str = ""
+    recall_count: int = 0
+    last_recalled_at: float = 0.0
+    pending_mythos: bool = False
+    tier_locked: bool = False
+
+    @property
+    def tier_name(self) -> str:
+        return TIER_NAMES.get(self.tier, "opus")
 
 
 @dataclass(slots=True)
@@ -383,9 +430,29 @@ class LiteStore:
                 db.execute("ALTER TABLE memories ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
             if "trigger_tags" not in cols:
                 db.execute("ALTER TABLE memories ADD COLUMN trigger_tags TEXT NOT NULL DEFAULT ''")
+            if "tier" not in cols:
+                db.execute("ALTER TABLE memories ADD COLUMN tier INTEGER NOT NULL DEFAULT 2")
+            if "importance" not in cols:
+                db.execute("ALTER TABLE memories ADD COLUMN importance INTEGER NOT NULL DEFAULT 5")
+            if "subject" not in cols:
+                db.execute("ALTER TABLE memories ADD COLUMN subject TEXT NOT NULL DEFAULT ''")
+            if "recall_count" not in cols:
+                db.execute("ALTER TABLE memories ADD COLUMN recall_count INTEGER NOT NULL DEFAULT 0")
+            if "last_recalled_at" not in cols:
+                db.execute("ALTER TABLE memories ADD COLUMN last_recalled_at REAL NOT NULL DEFAULT 0")
+            if "pending_mythos" not in cols:
+                db.execute("ALTER TABLE memories ADD COLUMN pending_mythos INTEGER NOT NULL DEFAULT 0")
+            if "tier_locked" not in cols:
+                db.execute("ALTER TABLE memories ADD COLUMN tier_locked INTEGER NOT NULL DEFAULT 0")
+            db.execute("UPDATE memories SET tier = 1, importance = MAX(importance, 9) WHERE pinned = 1 AND tier != 1")
+            db.execute("UPDATE memories SET pinned = 1 WHERE tier = 1 AND pinned = 0")
             db.execute(
                 "CREATE INDEX IF NOT EXISTS idx_memories_scope_pinned "
                 "ON memories(scope_key, status, pinned DESC, updated_at DESC, id DESC)"
+            )
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_memories_scope_tier "
+                "ON memories(scope_key, status, tier ASC, importance DESC, updated_at DESC, id DESC)"
             )
             turn_cols = {row["name"] for row in db.execute("PRAGMA table_info(turns)").fetchall()}
             if "media_files" not in turn_cols:
@@ -1002,14 +1069,33 @@ class LiteStore:
         now: float | None = None,
         pinned: bool = False,
         trigger_tags: str = "",
+        tier: int | str | None = None,
+        importance: int | None = None,
+        subject: str = "",
+        pending_mythos: bool = False,
+        tier_locked: bool = False,
     ) -> int | None:
         text = content.strip()
         if not text:
             return None
         clean_tags = (trigger_tags or "").strip()[:160]
-        pin_flag = int(bool(pinned))
+        clean_subject = (subject or "").strip()[:40]
+        if tier is None:
+            resolved_tier = TIER_MYTHOS if pinned else TIER_OPUS
+        else:
+            resolved_tier = normalize_tier(tier, default=TIER_MYTHOS if pinned else TIER_OPUS)
+        if pinned:
+            resolved_tier = TIER_MYTHOS
+        pin_flag = 1 if resolved_tier == TIER_MYTHOS else 0
+        pending_flag = 0 if resolved_tier == TIER_MYTHOS else int(bool(pending_mythos))
+        locked_flag = int(bool(tier_locked))
+        imp_val = (
+            default_importance_for_tier(resolved_tier)
+            if importance is None
+            else max(1, min(10, int(importance)))
+        )
         ts = time.time() if now is None else float(now)
-        toks = _tokenize_zh(f"{text} {clean_tags}".strip())
+        toks = _tokenize_zh(f"{text} {clean_subject} {clean_tags}".strip())
         tok_set = set(_tokenize_zh(text).split())
         with closing(self._connect()) as db, db:
             dup = db.execute(
@@ -1043,10 +1129,15 @@ class LiteStore:
                 """
                 INSERT INTO memories (
                     scope_key, source, category, content, tokens, status, supersedes_id,
-                    pinned, trigger_tags, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)
+                    pinned, trigger_tags, tier, importance, subject, recall_count, last_recalled_at, pending_mythos, tier_locked,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)
                 """,
-                (scope_key, source, category, text, toks, supersedes_id, pin_flag, clean_tags, ts, ts),
+                (
+                    scope_key, source, category, text, toks, supersedes_id,
+                    pin_flag, clean_tags, resolved_tier, imp_val, clean_subject, pending_flag, locked_flag,
+                    ts, ts,
+                ),
             )
             mem_id = int(cur.lastrowid)
             db.execute(
@@ -1065,6 +1156,11 @@ class LiteStore:
         now: float | None = None,
         pinned: bool | None = None,
         trigger_tags: str | None = None,
+        tier: int | str | None = None,
+        importance: int | None = None,
+        subject: str | None = None,
+        pending_mythos: bool | None = None,
+        tier_locked: bool | None = None,
     ) -> int | None:
         """将旧记忆标记为 superseded 并写入更正后的新记忆，绝不跨作用域修改。"""
         text = new_content.strip()
@@ -1073,12 +1169,43 @@ class LiteStore:
         ts = time.time() if now is None else float(now)
         with closing(self._connect()) as db, db:
             old = db.execute(
-                "SELECT id, category, pinned, trigger_tags FROM memories WHERE id = ? AND scope_key = ? AND status = 'active'",
+                """
+                SELECT id, category, pinned, trigger_tags, tier, importance, subject,
+                       recall_count, last_recalled_at, pending_mythos, tier_locked
+                FROM memories WHERE id = ? AND scope_key = ? AND status = 'active'
+                """,
                 (target_id, scope_key),
             ).fetchone()
             if not old:
                 return None
-            next_pin = int(bool(old["pinned"])) if pinned is None else int(bool(pinned))
+            old_tier = int(old["tier"]) if old["tier"] in (1, 2, 3) else (TIER_MYTHOS if old["pinned"] else TIER_OPUS)
+            old_locked = bool(old["tier_locked"])
+            # 若旧条目已被用户手动锁定且本次是 AI 自主更新，尊重用户手动锁定的层级与评分
+            preserve_locked = old_locked and (source != "manual") and (tier_locked is None)
+            if preserve_locked:
+                next_tier = old_tier
+            elif tier is not None:
+                next_tier = normalize_tier(tier, default=old_tier)
+            elif pinned is not None:
+                next_tier = TIER_MYTHOS if pinned else (TIER_OPUS if old_tier == TIER_MYTHOS else old_tier)
+            else:
+                next_tier = old_tier
+            next_pin = 1 if next_tier == TIER_MYTHOS else 0
+            next_imp = (
+                int(old["importance"] or default_importance_for_tier(next_tier))
+                if (importance is None or preserve_locked)
+                else max(1, min(10, int(importance)))
+            )
+            next_subject = (
+                str(old["subject"] or "")
+                if subject is None
+                else subject.strip()[:40]
+            )
+            next_pending = (
+                0 if (next_tier == TIER_MYTHOS or preserve_locked)
+                else (int(bool(old["pending_mythos"])) if pending_mythos is None else int(bool(pending_mythos)))
+            )
+            next_locked = int(old_locked if tier_locked is None else bool(tier_locked))
             next_tags = (
                 str(old["trigger_tags"] or "")
                 if trigger_tags is None
@@ -1090,15 +1217,21 @@ class LiteStore:
             )
             db.execute("DELETE FROM memories_fts WHERE memory_id = ?", (target_id,))
             db.execute("DELETE FROM memory_vectors WHERE memory_id = ?", (target_id,))
-            toks = _tokenize_zh(f"{text} {next_tags}".strip())
+            toks = _tokenize_zh(f"{text} {next_subject} {next_tags}".strip())
             cur = db.execute(
                 """
                 INSERT INTO memories (
                     scope_key, source, category, content, tokens, status, supersedes_id,
-                    pinned, trigger_tags, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)
+                    pinned, trigger_tags, tier, importance, subject, recall_count, last_recalled_at, pending_mythos, tier_locked,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (scope_key, source, old["category"], text, toks, target_id, next_pin, next_tags, ts, ts),
+                (
+                    scope_key, source, old["category"], text, toks, target_id,
+                    next_pin, next_tags, next_tier, next_imp, next_subject,
+                    int(old["recall_count"] or 0), float(old["last_recalled_at"] or 0.0), next_pending, next_locked,
+                    ts, ts,
+                ),
             )
             mem_id = int(cur.lastrowid)
             db.execute(
@@ -1114,8 +1247,13 @@ class LiteStore:
         *,
         pinned: bool | None = None,
         trigger_tags: str | None = None,
+        tier: int | str | None = None,
+        importance: int | None = None,
+        subject: str | None = None,
+        pending_mythos: bool | None = None,
+        tier_locked: bool | None = None,
     ) -> MemoryRecord | None:
-        """原地更新活跃记忆的置顶状态或触发词，不产生 superseded 历史版本。"""
+        """原地更新活跃记忆的层级（Mythos/Opus/Sonnet）、评分、主语、置顶、手动锁或触发词，不产生 superseded 历史版本。"""
         with closing(self._connect()) as db, db:
             row = db.execute(
                 "SELECT * FROM memories WHERE id = ? AND scope_key = ? AND status = 'active'",
@@ -1123,17 +1261,41 @@ class LiteStore:
             ).fetchone()
             if not row:
                 return None
-            next_pin = int(bool(row["pinned"])) if pinned is None else int(bool(pinned))
+            old_tier = int(row["tier"]) if row["tier"] in (1, 2, 3) else (TIER_MYTHOS if row["pinned"] else TIER_OPUS)
+            if tier is not None:
+                next_tier = normalize_tier(tier, default=old_tier)
+            elif pinned is not None:
+                next_tier = TIER_MYTHOS if pinned else (TIER_OPUS if old_tier == TIER_MYTHOS else old_tier)
+            else:
+                next_tier = old_tier
+            next_pin = 1 if next_tier == TIER_MYTHOS else 0
+            if importance is not None:
+                next_imp = max(1, min(10, int(importance)))
+            elif tier is not None and next_tier != old_tier:
+                next_imp = default_importance_for_tier(next_tier)
+            else:
+                next_imp = int(row["importance"] or default_importance_for_tier(next_tier))
+            next_subject = str(row["subject"] or "") if subject is None else subject.strip()[:40]
+            next_pending = (
+                0 if next_tier == TIER_MYTHOS
+                else (int(bool(row["pending_mythos"])) if pending_mythos is None else int(bool(pending_mythos)))
+            )
+            next_locked = int(bool(row["tier_locked"]) if tier_locked is None else bool(tier_locked))
             next_tags = (
                 str(row["trigger_tags"] or "")
                 if trigger_tags is None
                 else trigger_tags.strip()[:160]
             )
-            toks = _tokenize_zh(f"{row['content']} {next_tags}".strip())
+            toks = _tokenize_zh(f"{row['content']} {next_subject} {next_tags}".strip())
             ts = time.time()
             db.execute(
-                "UPDATE memories SET pinned = ?, trigger_tags = ?, tokens = ?, updated_at = ? WHERE id = ?",
-                (next_pin, next_tags, toks, ts, memory_id),
+                """
+                UPDATE memories
+                SET pinned = ?, trigger_tags = ?, tier = ?, importance = ?, subject = ?,
+                    pending_mythos = ?, tier_locked = ?, tokens = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (next_pin, next_tags, next_tier, next_imp, next_subject, next_pending, next_locked, toks, ts, memory_id),
             )
             db.execute("DELETE FROM memories_fts WHERE memory_id = ?", (memory_id,))
             db.execute(
@@ -1144,13 +1306,13 @@ class LiteStore:
             return self._row_to_memory(updated) if updated else None
 
     def list_pinned_memories(self, scope_key: str, *, limit: int = 12) -> list[MemoryRecord]:
-        """列出指定作用域的高优先级常驻置顶记忆。"""
+        """列出指定作用域的 Mythos 核心常驻记忆（tier = 1 / pinned = 1）。"""
         with closing(self._connect()) as db:
             rows = db.execute(
                 """
                 SELECT * FROM memories
-                WHERE scope_key = ? AND status = 'active' AND pinned = 1
-                ORDER BY updated_at DESC, id DESC
+                WHERE scope_key = ? AND status = 'active' AND (tier = 1 OR pinned = 1)
+                ORDER BY importance DESC, updated_at DESC, id DESC
                 LIMIT ?
                 """,
                 (scope_key, limit),
@@ -1158,26 +1320,159 @@ class LiteStore:
         return [self._row_to_memory(r) for r in rows]
 
     def count_pinned_memories(self, scope_key: str, *, status: str = "active") -> int:
-        """统计指定作用域常驻置顶记忆条数。"""
+        """统计指定作用域 Mythos 核心记忆条数。"""
         with closing(self._connect()) as db:
             row = db.execute(
-                "SELECT COUNT(*) AS cnt FROM memories WHERE scope_key = ? AND status = ? AND pinned = 1",
+                "SELECT COUNT(*) AS cnt FROM memories WHERE scope_key = ? AND status = ? AND (tier = 1 OR pinned = 1)",
                 (scope_key, status),
             ).fetchone()
         return int(row["cnt"]) if row else 0
 
-    def apply_memory_op(self, scope_key: str, op: dict) -> int | None:
+    def count_memories_by_tier(self, scope_key: str, *, status: str = "active") -> dict[str, int]:
+        """统计指定作用域 Mythos / Opus / Sonnet 及待确认 Mythos 候选条数。"""
+        counts = {"mythos": 0, "opus": 0, "sonnet": 0, "pending_mythos": 0}
+        with closing(self._connect()) as db:
+            rows = db.execute(
+                """
+                SELECT tier, pending_mythos, COUNT(*) AS cnt
+                FROM memories
+                WHERE scope_key = ? AND status = ?
+                GROUP BY tier, pending_mythos
+                """,
+                (scope_key, status),
+            ).fetchall()
+        for r in rows:
+            t = int(r["tier"] or TIER_OPUS)
+            cnt = int(r["cnt"] or 0)
+            name = TIER_NAMES.get(t, "opus")
+            counts[name] = counts.get(name, 0) + cnt
+            if int(r["pending_mythos"] or 0) and t != TIER_MYTHOS:
+                counts["pending_mythos"] += cnt
+        return counts
+
+    def get_tier_classified_at(self, scope_key: str) -> float:
+        """读取指定作用域上次完成自动/手动分级的时间戳（0 表示从未分级）。"""
+        raw = self.get_kv(f"memory_tier_classified_at:{scope_key}")
+        if not raw:
+            return 0.0
+        try:
+            return float(raw)
+        except ValueError:
+            return 0.0
+
+    def set_tier_classified_at(self, scope_key: str, ts: float | None = None) -> None:
+        self.set_kv(f"memory_tier_classified_at:{scope_key}", f"{time.time() if ts is None else float(ts):.3f}")
+
+    def count_unlocked_memories(self, scope_key: str) -> int:
+        """统计指定作用域可参与自动分级的未锁定活跃记忆条数。"""
+        with closing(self._connect()) as db:
+            row = db.execute(
+                "SELECT COUNT(*) AS cnt FROM memories WHERE scope_key = ? AND status = 'active' AND tier_locked = 0",
+                (scope_key,),
+            ).fetchone()
+        return int(row["cnt"] or 0) if row else 0
+
+    def apply_memory_op(self, scope_key: str, op: dict, *, default_subject: str = "") -> int | None:
+        """执行模型产出的记忆增/改指令：全自动直通落位 Mythos/Opus/Sonnet（遵守单作用域 12 槽 Mythos 上限，超槽转待确认提醒）。"""
         action = (op or {}).get("action", "none")
         content = str((op or {}).get("content", "")).strip()
         target_id = (op or {}).get("target_id")
+        raw_tier = (op or {}).get("tier")
+        requested_tier = normalize_tier(raw_tier, default=TIER_OPUS) if raw_tier is not None else TIER_OPUS
+        raw_imp = (op or {}).get("importance")
+        imp = int(raw_imp) if isinstance(raw_imp, int) and not isinstance(raw_imp, bool) else None
+        subject = str((op or {}).get("subject") or default_subject or "").strip()[:40]
+
+        # 全自动直通策略：Mythos 未满 12 槽直接落位生效；满 12 槽后自动落为 Opus★8+pending_mythos 防挤爆常驻位
+        pending_mythos = False
+        effective_tier = requested_tier
+        if requested_tier == TIER_MYTHOS:
+            cur_mythos = self.count_pinned_memories(scope_key, status="active")
+            if cur_mythos < MAX_MYTHOS_PER_SCOPE:
+                effective_tier = TIER_MYTHOS
+                pending_mythos = False
+                imp = max(9, imp or 9)
+            else:
+                effective_tier = TIER_OPUS
+                pending_mythos = True
+                imp = max(8, imp or 8)
+        elif imp is None:
+            imp = default_importance_for_tier(effective_tier)
+
         if action == "add" and content:
-            return self.add_memory(scope_key, content, source="learned", category="group_note")
+            return self.add_memory(
+                scope_key,
+                content,
+                source="learned",
+                category="group_note",
+                tier=effective_tier,
+                importance=imp,
+                subject=subject,
+                pending_mythos=pending_mythos,
+            )
         if action == "update" and content and isinstance(target_id, int):
-            updated = self.update_memory(scope_key, target_id, content, source="learned")
+            updated = self.update_memory(
+                scope_key,
+                target_id,
+                content,
+                source="learned",
+                tier=effective_tier if raw_tier is not None else None,
+                importance=imp if raw_imp is not None else None,
+                subject=subject if subject else None,
+                pending_mythos=pending_mythos if pending_mythos else None,
+            )
             if updated is not None:
                 return updated
-            return self.add_memory(scope_key, content, source="learned", category="group_note")
+            return self.add_memory(
+                scope_key,
+                content,
+                source="learned",
+                category="group_note",
+                tier=effective_tier,
+                importance=imp,
+                subject=subject,
+                pending_mythos=pending_mythos,
+            )
         return None
+
+    def record_memory_recalls(
+        self,
+        scope_key: str,
+        memory_ids: Sequence[int],
+        *,
+        now: float | None = None,
+    ) -> list[int]:
+        """记录本轮被召回记忆的命中次数与时间；Sonnet 细节若跨天累计被回忆 ≥ 3 次，自动晋升为 Opus。"""
+        unique_ids = [int(mid) for mid in dict.fromkeys(memory_ids) if int(mid) > 0]
+        if not unique_ids:
+            return []
+        ts = time.time() if now is None else float(now)
+        promoted: list[int] = []
+        with closing(self._connect()) as db, db:
+            for mid in unique_ids:
+                row = db.execute(
+                    "SELECT tier, importance, recall_count, last_recalled_at FROM memories WHERE id = ? AND scope_key = ? AND status = 'active'",
+                    (mid, scope_key),
+                ).fetchone()
+                if not row:
+                    continue
+                cur_tier = int(row["tier"] or TIER_OPUS)
+                cur_imp = int(row["importance"] or default_importance_for_tier(cur_tier))
+                cur_cnt = int(row["recall_count"] or 0)
+                last_at = float(row["last_recalled_at"] or 0.0)
+                next_cnt = cur_cnt + 1
+                next_tier = cur_tier
+                next_imp = cur_imp
+                # 跨天回温（距上次命中 ≥ 18 小时）且累计命中 ≥ 3 次：Sonnet 自动晋升为 Opus
+                if cur_tier == TIER_SONNET and next_cnt >= 3 and (last_at > 0 and (ts - last_at) >= 18 * 3600):
+                    next_tier = TIER_OPUS
+                    next_imp = max(cur_imp, 5)
+                    promoted.append(mid)
+                db.execute(
+                    "UPDATE memories SET tier = ?, importance = ?, recall_count = ?, last_recalled_at = ? WHERE id = ?",
+                    (next_tier, next_imp, next_cnt, ts, mid),
+                )
+        return promoted
 
     def import_legacy(self, scope_key: str, items: Iterable[tuple[str, str]]) -> int:
         """幂等导入历史记忆列表 `[(category, content), ...]`。"""
@@ -1319,18 +1614,29 @@ class LiteStore:
         status: str = "active",
         source: str = "",
         only_pinned: bool = False,
+        tier: int | None = None,
+        only_pending_mythos: bool = False,
     ) -> list[MemoryRecord]:
-        """按置顶优先、最近更新倒序列出指定作用域的记忆，支持按来源或置顶筛选。"""
+        """按层级（Mythos→Opus→Sonnet）、待确认候选优先、重要度与最近更新倒序列出记忆。"""
         clean_source = source.strip()
-        pin_only = only_pinned or clean_source == "pinned"
+        pin_only = only_pinned or clean_source in ("pinned", "mythos")
         sql = "SELECT * FROM memories WHERE scope_key = ? AND status = ?"
         params: list[object] = [scope_key, status]
-        if pin_only:
-            sql += " AND pinned = 1"
+        if only_pending_mythos or clean_source == "pending_mythos":
+            sql += " AND pending_mythos = 1 AND tier != 1"
+        elif pin_only or tier == TIER_MYTHOS:
+            sql += " AND (tier = 1 OR pinned = 1)"
+        elif tier in (TIER_OPUS, TIER_SONNET):
+            sql += " AND tier = ?"
+            params.append(int(tier))
+        elif clean_source == "opus":
+            sql += " AND tier = 2"
+        elif clean_source == "sonnet":
+            sql += " AND tier = 3"
         elif clean_source:
             sql += " AND source = ?"
             params.append(clean_source)
-        sql += " ORDER BY pinned DESC, updated_at DESC, id DESC"
+        sql += " ORDER BY tier ASC, pending_mythos DESC, importance DESC, updated_at DESC, id DESC"
         with closing(self._connect()) as db:
             rows = db.execute(sql, params).fetchall()
         return [self._row_to_memory(r) for r in rows]
@@ -1788,8 +2094,10 @@ class LiteStore:
         exclude_ids: Iterable[int] = (),
         min_vec_score: float = 0.48,
         include_fallback: bool = True,
+        sender_label: str = "",
+        is_owner: bool = False,
     ) -> tuple[list[MemoryRecord], dict[int, float]]:
-        """RRF 融合向量语义检索 + FTS5 字面检索 + 可选最新保底；无向量时自动退化为 search_memories。"""
+        """RRF 融合向量语义检索 + FTS5 字面检索 + 重要度/说话人加权/Sonnet 半衰期衰减。"""
         if query_vec is None or not query_vec:
             if not include_fallback:
                 return self.search_memories_for_draft(
@@ -1879,7 +2187,7 @@ class LiteStore:
                     if len(learned_fallback) >= 3:
                         break
 
-        # 4) RRF 融合 + 温和近因加权（0.002 级别，确保语义相关性绝对主导）
+        # 4) RRF 融合 + 重要度/说话人匹配加权 + Sonnet 半衰期衰减
         rrf_k = 60.0
         fused: dict[int, float] = {}
         for rank, mid in enumerate(vec_ranked):
@@ -1889,10 +2197,35 @@ class LiteStore:
         for mid in learned_fallback:
             fused[mid] = fused.get(mid, 0.0) + 0.005
 
+        speaker_tokens: set[str] = set()
+        clean_sender = (sender_label or "").strip()
+        if clean_sender:
+            speaker_tokens.add(clean_sender)
+            base_sender = clean_sender.split("（", 1)[0].split("(", 1)[0].strip()
+            if len(base_sender) >= 2:
+                speaker_tokens.add(base_sender)
+        if is_owner:
+            speaker_tokens.update({"佐言", "主人"})
+
         for mid in list(fused):
             rec = records_by_id[mid]
-            age_days = max(0.0, (now_ts - float(rec.updated_at or rec.created_at or 0.0)) / 86400.0)
-            fused[mid] += 0.002 / (1.0 + age_days / 30.0)
+            last_touch = max(float(rec.updated_at or 0.0), float(rec.last_recalled_at or 0.0), float(rec.created_at or 0.0))
+            age_days = max(0.0, (now_ts - last_touch) / 86400.0)
+            imp_bonus = (max(1, min(10, int(rec.importance))) / 10.0) * 0.005
+            recency_bonus = 0.002 / (1.0 + age_days / 30.0)
+            speaker_bonus = 0.0
+            if speaker_tokens:
+                subj = (rec.subject or "").strip()
+                if (subj and any(tok in subj or subj in tok for tok in speaker_tokens)) or any(
+                    rec.content.startswith(tok) for tok in speaker_tokens
+                ):
+                    speaker_bonus = 0.008
+            score = fused[mid] + imp_bonus + recency_bonus + speaker_bonus
+            # Sonnet 细节层应用温和 35 天半衰期衰减（未常被回忆的老细节自然退后）
+            if rec.tier == TIER_SONNET and age_days > 7.0:
+                decay = 0.5 ** ((age_days - 7.0) / 35.0)
+                score *= (0.45 + 0.55 * decay)
+            fused[mid] = score
 
         ordered_ids = sorted(
             fused.keys(),
@@ -2722,6 +3055,10 @@ class LiteStore:
     @staticmethod
     def _row_to_memory(row: sqlite3.Row) -> MemoryRecord:
         keys = row.keys()
+        pinned = bool(row["pinned"]) if "pinned" in keys else False
+        raw_tier = int(row["tier"]) if ("tier" in keys and row["tier"] in (1, 2, 3)) else (TIER_MYTHOS if pinned else TIER_OPUS)
+        if pinned:
+            raw_tier = TIER_MYTHOS
         return MemoryRecord(
             id=int(row["id"]),
             scope_key=row["scope_key"],
@@ -2732,6 +3069,13 @@ class LiteStore:
             supersedes_id=row["supersedes_id"],
             created_at=float(row["created_at"]),
             updated_at=float(row["updated_at"]),
-            pinned=bool(row["pinned"]) if "pinned" in keys else False,
+            pinned=(raw_tier == TIER_MYTHOS),
             trigger_tags=str(row["trigger_tags"] or "") if "trigger_tags" in keys else "",
+            tier=raw_tier,
+            importance=int(row["importance"]) if ("importance" in keys and row["importance"] is not None) else default_importance_for_tier(raw_tier),
+            subject=str(row["subject"] or "") if "subject" in keys else "",
+            recall_count=int(row["recall_count"] or 0) if "recall_count" in keys else 0,
+            last_recalled_at=float(row["last_recalled_at"] or 0.0) if "last_recalled_at" in keys else 0.0,
+            pending_mythos=bool(row["pending_mythos"]) if "pending_mythos" in keys else False,
+            tier_locked=bool(row["tier_locked"]) if "tier_locked" in keys else False,
         )

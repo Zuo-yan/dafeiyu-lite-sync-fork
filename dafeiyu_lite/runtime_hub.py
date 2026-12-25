@@ -38,7 +38,7 @@ from .special_days import (
 )
 from .sticker_seed import seed_stickers_from_manifest
 from .stickers import STICKERS
-from .storage import EpisodeRecord, LiteStore, StickerRecord
+from .storage import EpisodeRecord, LiteStore, MAX_MYTHOS_PER_SCOPE, StickerRecord
 
 logger = logging.getLogger(__name__)
 
@@ -298,8 +298,63 @@ class RuntimeHub:
                         )
                         if over_cap and vol["new_since_last"] >= int(self.config.consolidate_min_delta) and idle_elapsed >= 300.0:
                             await self.consolidator.consolidate_scope(self, sk, force=False)
+                            continue
+
+                    # 4) 72 小时周期全自动三级记忆巡检（从未分类或距上次巡检 ≥ 72h 且存在未锁定活跃记忆）
+                    if await self._maybe_auto_classify_scope(sk, now_ts=ts, latest_turn_ts=latest_turn_ts):
+                        continue
                 except Exception as err:
                     logger.warning("作用域 %s 生命周期维护跳过: %s", sk, err)
+
+    async def _maybe_auto_classify_scope(
+        self,
+        scope_key: str,
+        *,
+        now_ts: float | None = None,
+        latest_turn_ts: float | None = None,
+    ) -> bool:
+        """若作用域从未分级或距上次分级已超过设定间隔（默认 72 小时），在空闲期自动执行一轮全自动三级分级。"""
+        ts = time.time() if now_ts is None else float(now_ts)
+        interval_sec = max(1, int(self.config.tier_classify_interval_hours)) * 3600.0
+        last_cls_at = self.store.get_tier_classified_at(scope_key)
+        if last_cls_at > 0 and (ts - last_cls_at) < interval_sec:
+            return False
+        unlocked_cnt = self.store.count_unlocked_memories(scope_key)
+        if unlocked_cnt <= 0:
+            if last_cls_at <= 0:
+                self.store.set_tier_classified_at(scope_key, ts)
+            return False
+        lt = self.store.latest_turn_time(scope_key) if latest_turn_ts is None else float(latest_turn_ts)
+        idle_elapsed = (ts - lt) if lt > 0 else 999999.0
+        min_idle = 60.0 if last_cls_at <= 0 else 300.0
+        if idle_elapsed < min_idle:
+            return False
+        res = await self.consolidator.classify_scope_memories(self, scope_key)
+        logger.info(
+            "自动三级记忆巡检完成 (%s): updated=%s mythos=%s overflow=%s opus=%s sonnet=%s locked=%s",
+            scope_key,
+            res.get("updated"),
+            res.get("mythos"),
+            res.get("mythos_overflow"),
+            res.get("opus"),
+            res.get("sonnet"),
+            res.get("skipped_locked"),
+        )
+        return True
+
+    async def run_due_tier_classifications_once(self, *, now_ts: float | None = None) -> list[dict]:
+        """扫描所有作用域并对到期（未分级或超过 72h）的作用域执行一次自动分级（用于守护循环与单测）。"""
+        ts = time.time() if now_ts is None else float(now_ts)
+        results: list[dict] = []
+        async with self.limiter.lock, self._lifecycle_lock:
+            for sc in self.store.list_scopes():
+                sk = str(sc.get("scope_key") or "").strip()
+                if not sk:
+                    continue
+                ran = await self._maybe_auto_classify_scope(sk, now_ts=ts)
+                if ran:
+                    results.append({"scope_key": sk, "tier_counts": self.store.count_memories_by_tier(sk)})
+        return results
 
     def schedule_scope_compaction(self, scope_key: str, *, delay_sec: float = 4.0, reason: str = "capacity") -> bool:
         """当窗口触达容量安全阀时错峰异步热压缩，不阻塞当轮回复。"""
@@ -336,8 +391,23 @@ class RuntimeHub:
         last_tid = summary.last_turn_id if summary is not None else 0
         pending_turns = self.store.count_turns_since(scope_key, last_tid)
         sess_snap = self.backend.get_session_snapshot(scope_key)
+        last_cls_at = self.store.get_tier_classified_at(scope_key)
+        interval_h = max(1, int(self.config.tier_classify_interval_hours))
+        next_due_in_sec = (
+            0
+            if last_cls_at <= 0
+            else max(0, int(last_cls_at + interval_h * 3600.0 - time.time()))
+        )
         return {
             "scope_key": scope_key,
+            "tier_classification": {
+                "last_classified_at": last_cls_at,
+                "interval_hours": interval_h,
+                "next_due_in_sec": next_due_in_sec,
+                "unlocked_count": self.store.count_unlocked_memories(scope_key),
+                "mythos_count": self.store.count_pinned_memories(scope_key, status="active"),
+                "mythos_cap": MAX_MYTHOS_PER_SCOPE,
+            },
             "window": {
                 **sess_snap,
                 "max_tokens": self.config.window_max_tokens,
@@ -397,6 +467,15 @@ class RuntimeHub:
         async with self.limiter.lock, self._lifecycle_lock:
             res = await self.consolidator.consolidate_scope(self, scope_key, force=True)
             return {**res, "lifecycle": self.get_memory_lifecycle_status(scope_key)}
+
+    async def trigger_scope_tier_classification(self, scope_key: str) -> dict:
+        async with self.limiter.lock, self._lifecycle_lock:
+            res = await self.consolidator.classify_scope_memories(self, scope_key)
+            return {
+                **res,
+                "tier_counts": self.store.count_memories_by_tier(scope_key),
+                "lifecycle": self.get_memory_lifecycle_status(scope_key),
+            }
 
     def revert_consolidation(self, scope_key: str, log_id: int) -> dict:
         ok = self.store.revert_consolidation_log(scope_key, int(log_id))
@@ -1352,6 +1431,8 @@ class RuntimeHub:
                             dim=emb_dim,
                             limit=24,
                             exclude_ids=pinned_ids,
+                            sender_label=sender_label,
+                            is_owner=is_owner,
                         )
                         fts_recalled = hybrid_cands[: self.config.top_k_memories]
                     else:
@@ -1443,6 +1524,20 @@ class RuntimeHub:
                             recalled = merged[: self.config.top_k_memories]
                         if preflight_dec.used and preflight_dec.need_web_search and allow_native_search:
                             suggest_web_search = True
+
+                    # 为 Sonnet 日常细节保留独立轻巧槽位（最多 3 条，不挤占 Opus 长期记忆席位）
+                    opus_limit = max(2, int(self.config.top_k_memories) - 2)
+                    opus_recalled = [m for m in recalled if getattr(m, "tier", 2) != 3][:opus_limit]
+                    sonnet_pool = [m for m in recalled if getattr(m, "tier", 2) == 3]
+                    if len(sonnet_pool) < 3 and hybrid_cands:
+                        seen_s = {m.id for m in sonnet_pool}
+                        for cand in hybrid_cands:
+                            if getattr(cand, "tier", 2) == 3 and cand.id not in seen_s and _vec_scores.get(cand.id, 0.0) >= 0.52:
+                                sonnet_pool.append(cand)
+                                seen_s.add(cand.id)
+                                if len(sonnet_pool) >= 3:
+                                    break
+                    recalled = opus_recalled + sonnet_pool[:3]
 
                     # 表情包智能三态节奏控制：
                     # 1) 连续 2 轮已发表情包且开启了间隔限制 -> 第 3 轮硬休息（blocked），防连续刷屏
@@ -1759,6 +1854,8 @@ class RuntimeHub:
                     )
                     if today_special_days and not greeted_today and reply_mentions_special_day_greeting(final_reply, today_special_days):
                         self.store.set_kv(greet_kv_key, "1")
+                    if recalled:
+                        self.store.record_memory_recalls(scope_key, [m.id for m in recalled])
                     memory_op_label = ""
                     memory_saved = False
                     if allow_memory:
@@ -1786,10 +1883,17 @@ class RuntimeHub:
                         if dup_hit is not None:
                             memory_op_label = "语义去重跳过"
                         else:
-                            mem_id = self.store.apply_memory_op(scope_key, op)
+                            default_subj = "佐言" if is_owner else sender_label
+                            mem_id = self.store.apply_memory_op(scope_key, op, default_subject=default_subj)
                             if mem_id is not None:
                                 memory_saved = True
-                                memory_op_label = "更新记忆" if act == "update" else "新增记忆"
+                                tier_tag = str(op.get("tier") or "").strip().lower()
+                                tier_suffix = (
+                                    "(待确认Mythos)"
+                                    if tier_tag == "mythos"
+                                    else (f"({tier_tag.capitalize()})" if tier_tag in ("opus", "sonnet") else "")
+                                )
+                                memory_op_label = ("更新记忆" if act == "update" else "新增记忆") + tier_suffix
                                 if new_mem_vec is not None:
                                     self.store.upsert_memory_vector(
                                         mem_id,

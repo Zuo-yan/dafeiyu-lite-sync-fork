@@ -30,6 +30,7 @@ DEFAULT_COMPACT_MIN_NEW_TURNS = 8
 DEFAULT_CONSOLIDATE_MIN_MEMORIES = 100
 DEFAULT_CONSOLIDATE_MIN_CHARS = 8000
 DEFAULT_CONSOLIDATE_MIN_DELTA = 20
+DEFAULT_TIER_CLASSIFY_INTERVAL_HOURS = 72
 
 # 仅持久化非敏感运行选项，严禁保存任何密钥或 OpenID
 PERSISTED_FIELDS = (
@@ -79,6 +80,7 @@ PERSISTED_FIELDS = (
     "consolidate_min_chars",
     "consolidate_min_delta",
     "consolidation_model",
+    "tier_classify_interval_hours",
     "proactive_festival_enabled",
     "proactive_festival_hour",
 )
@@ -224,6 +226,7 @@ class AppConfig:
     consolidate_min_chars: int = DEFAULT_CONSOLIDATE_MIN_CHARS
     consolidate_min_delta: int = DEFAULT_CONSOLIDATE_MIN_DELTA
     consolidation_model: str = ""
+    tier_classify_interval_hours: int = DEFAULT_TIER_CLASSIFY_INTERVAL_HOURS
 
     # 表情包库筛选与防刷屏频率控制参数
     max_sticker_candidates: int = 12

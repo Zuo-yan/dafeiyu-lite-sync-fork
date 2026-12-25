@@ -9,7 +9,16 @@ from typing import TYPE_CHECKING, Mapping, Sequence
 
 from .embedding_client import content_sha1, cosine_dot
 from .persona import _extract_json_object
-from .storage import MemoryRecord, TurnRecord
+from .storage import (
+    MAX_MYTHOS_PER_SCOPE,
+    TIER_MYTHOS,
+    TIER_OPUS,
+    TIER_SONNET,
+    MemoryRecord,
+    TurnRecord,
+    default_importance_for_tier,
+    normalize_tier,
+)
 
 if TYPE_CHECKING:
     from .runtime_hub import RuntimeHub
@@ -69,9 +78,10 @@ class ContextCompactor:
             '{"rolling_summary": "350字以内的中文前情提要", "memories": []}\n\n'
             "要求：\n"
             "1. rolling_summary：结合旧摘要与新对话，精炼保留「当前讨论话题与进展 / 已达成的共识与结论 / 提到的图片或关键细节」，严控 350 字以内，客观第三人称。\n"
-            "2. memories：顺手提炼 0~3 条值得长期记住的新事实或明确变更（宁缺毋滥，普通闲聊/打招呼/临时问答返回空数组 []）。\n"
-            '   - 新增格式：{"action": "add", "target_id": null, "content": "简短自足的一句陈述"}\n'
-            '   - 仅当新对话明确更正了下方某条带 [#id] 的旧记忆时才使用更新格式：{"action": "update", "target_id": 123, "content": "更正后的完整陈述"}\n\n'
+            "2. memories：顺手提炼 0~3 条值得记住的新事实、有趣生活小细节或明确变更（普通寒暄/临时问答返回空数组 []）。\n"
+            '   - 新增格式：{"action": "add", "target_id": null, "content": "简短自足的一句陈述", "tier": "mythos|opus|sonnet", "importance": 5, "subject": "相关人名"}\n'
+            '   - 仅当新对话明确更正了下方某条带 [#id] 的旧记忆时才使用更新格式：{"action": "update", "target_id": 123, "content": "更正后的完整陈述", "tier": "opus", "importance": 6}\n'
+            "   - 分级指引：mythos(8~10分)=生日/作息/核心身份；opus(4~7分)=稳定设备/项目/常玩游戏/群梗；sonnet(1~3分)=鲜活有趣的日常细节与小情绪。\n\n"
             f"## 旧前情提要\n{prev_block}\n\n"
             f"## 本作用域相关旧记忆（仅供 update 对照，严禁编造 id）\n{mem_block}\n\n"
             f"## 新增对话片段\n{turns_block}"
@@ -92,10 +102,20 @@ class ContextCompactor:
                 tid = item.get("target_id")
                 if isinstance(tid, bool) or not isinstance(tid, int):
                     tid = None
-                if act == "add" and 4 <= len(content) <= 200:
-                    ops.append({"action": "add", "target_id": None, "content": content})
-                elif act == "update" and tid is not None and 4 <= len(content) <= 200:
-                    ops.append({"action": "update", "target_id": tid, "content": content})
+                if act in ("add", "update") and 4 <= len(content) <= 200:
+                    if act == "update" and tid is None:
+                        continue
+                    op_item: dict = {"action": act, "target_id": tid if act == "update" else None, "content": content}
+                    rt = str(item.get("tier") or "").strip().lower()
+                    if rt in ("mythos", "opus", "sonnet"):
+                        op_item["tier"] = rt
+                    ri = item.get("importance")
+                    if isinstance(ri, int) and not isinstance(ri, bool):
+                        op_item["importance"] = max(1, min(10, ri))
+                    rs = str(item.get("subject") or "").strip()[:40]
+                    if rs:
+                        op_item["subject"] = rs
+                    ops.append(op_item)
         return summary, ops
 
     async def compact_scope(
@@ -171,8 +191,31 @@ class ContextCompactor:
             if dup_hit is not None:
                 mem_deduped += 1
                 continue
+            raw_tier = normalize_tier(op.get("tier"), default=TIER_OPUS)
+            raw_imp = op.get("importance")
+            imp_val = default_importance_for_tier(raw_tier) if raw_imp is None else max(1, min(10, int(raw_imp)))
+            pending_mythos = False
+            if raw_tier == TIER_MYTHOS:
+                if hub.store.count_pinned_memories(scope_key, status="active") < MAX_MYTHOS_PER_SCOPE:
+                    raw_tier = TIER_MYTHOS
+                    imp_val = max(9, imp_val)
+                    pending_mythos = False
+                else:
+                    raw_tier = TIER_OPUS
+                    imp_val = max(8, imp_val)
+                    pending_mythos = True
+            raw_subject = str(op.get("subject") or "").strip()[:40]
             if act == "add":
-                mid = hub.store.add_memory(scope_key, content, source="learned", category="compacted")
+                mid = hub.store.add_memory(
+                    scope_key,
+                    content,
+                    source="learned",
+                    category="compacted",
+                    tier=raw_tier,
+                    importance=imp_val,
+                    subject=raw_subject,
+                    pending_mythos=pending_mythos,
+                )
                 if mid is not None:
                     mem_added += 1
                     if vec is not None:
@@ -184,7 +227,16 @@ class ContextCompactor:
                             vec=vec,
                         )
             elif act == "update" and op["target_id"] is not None:
-                new_id = hub.store.update_memory(scope_key, op["target_id"], content, source="learned")
+                new_id = hub.store.update_memory(
+                    scope_key,
+                    op["target_id"],
+                    content,
+                    source="learned",
+                    tier=raw_tier,
+                    importance=imp_val,
+                    subject=raw_subject or None,
+                    pending_mythos=True if pending_mythos else None,
+                )
                 if new_id is not None:
                     mem_updated += 1
                     if vec is not None:
@@ -261,14 +313,26 @@ class MemoryConsolidator:
                 clusters.append(group)
         clusters.sort(key=lambda g: -len(g))
         if not clusters and items:
-            # 没有高相似碎片时，抽最早的最多 15 条扫描已过期一次性事件
-            clusters.append([rec for rec, _ in items[:15]])
+            # 优先抽取沉睡超 35 天且鲜少被回忆的 Sonnet 细节，其余再按最早抽样扫描过期一次性事件
+            now_ts = time.time()
+            stale_sonnet = [
+                rec
+                for rec, _ in items
+                if rec.tier == TIER_SONNET
+                and rec.recall_count < 2
+                and (now_ts - max(rec.updated_at, rec.last_recalled_at, rec.created_at)) >= 35 * 86400
+            ]
+            if stale_sonnet:
+                clusters.append(stale_sonnet[:15])
+            else:
+                clusters.append([rec for rec, _ in items[:15]])
         return clusters
 
     @staticmethod
     def build_consolidation_prompt(cluster: Sequence[MemoryRecord], *, now_label: str) -> str:
         lines = "\n".join(
-            f"- [#{m.id} | {m.source}] {m.content}" for m in cluster
+            f"- [#{m.id} | {m.tier_name}★{m.importance} | 回忆{m.recall_count}次 | {m.source}] {m.content}"
+            for m in cluster
         )
         return (
             f"你是长期记忆整理助手（当前参考时间：{now_label}）。请审阅下面这组非置顶记忆，仅做高把握度的精炼归纳：\n"
@@ -411,6 +475,179 @@ class MemoryConsolidator:
             "merges": merges_done,
             "archives": archives_done,
             "logs_created": logs_created,
+            "model": used_model,
+            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+        }
+
+    @staticmethod
+    def build_tier_classification_prompt(memories: Sequence[MemoryRecord]) -> str:
+        lines = "\n".join(f"- [#{m.id}] {m.content}" for m in memories)
+        return (
+            "你是记忆架构分级助手，正在把现有长期记忆全自动分类到三层金字塔（绝不改写原文，只返回分级与主语）。\n"
+            "严格只输出一个合法 JSON 对象（无 markdown 围栏）：\n"
+            '{"items": [{"id": 1, "tier": "mythos|opus|sonnet", "importance": 5, "subject": "佐言"}]}\n\n'
+            "严格分级标准（请极度克制 mythos 数量）：\n"
+            "1. mythos（9~10分，极度克制，整批通常仅 0~4 条，宁缺毋滥）：仅限高价值核心锚点——生日/纪念日（带具体日期）、固定作息规律（如夜班/睡眠时间）、核心身份关系与关键称呼、绝不可违反的雷区/过敏/硬性规则。普通表白、夸奖、泛泛的「喜欢某人/某物」或普通偏好严禁标为 mythos，应归入 opus 或 sonnet。\n"
+            "2. opus（4~7分，主力稳定层）：电脑/手机/耳机/网络等主力设备配置、长期在做的项目、常玩游戏、固定消费与饮食习惯、稳定人物关系与长期群梗。\n"
+            "3. sonnet（1~3分，日常小细节与人情味）：一次性的小吐槽、某次购买小物件/皮肤、听歌/刷视频感受、临时想法/计划或有趣的生活小习惯。\n"
+            "4. subject：该记忆主要关于谁（如「佐言」「没事勿扰」「群友(5799A3)」「大肥鱼」，多人共享或不确定留空字符串 \"\"）。\n\n"
+            f"## 待分级记忆清单\n{lines}"
+        )
+
+    @staticmethod
+    def parse_tier_classification_output(raw_text: str) -> list[dict]:
+        data = _extract_json_object(raw_text)
+        raw_items = data.get("items")
+        out: list[dict] = []
+        if not isinstance(raw_items, list):
+            return out
+        for elem in raw_items:
+            if not isinstance(elem, dict):
+                continue
+            mid = elem.get("id")
+            if isinstance(mid, bool) or not isinstance(mid, int):
+                continue
+            tier = normalize_tier(elem.get("tier"), default=TIER_OPUS)
+            raw_imp = elem.get("importance")
+            if isinstance(raw_imp, int) and not isinstance(raw_imp, bool):
+                imp = max(1, min(10, raw_imp))
+            else:
+                imp = 9 if tier == TIER_MYTHOS else (2 if tier == TIER_SONNET else 5)
+            subj = str(elem.get("subject") or "").strip()[:40]
+            out.append({"id": mid, "tier": tier, "importance": imp, "subject": subj})
+        return out
+
+    async def classify_scope_memories(
+        self,
+        hub: RuntimeHub,
+        scope_key: str,
+        *,
+        max_mythos: int = MAX_MYTHOS_PER_SCOPE,
+    ) -> dict:
+        """全自动 AI 智能分级当前作用域内所有未手动锁定的记忆（Mythos 直通生效并严守 12 槽上限，绝不覆写手动锁定条目与原文）。"""
+        t0 = time.perf_counter()
+        all_active = hub.store.list_memories(scope_key, status="active")
+        locked_items = [m for m in all_active if m.tier_locked]
+        targets = [m for m in all_active if not m.tier_locked]
+        if not targets:
+            now_ts = time.time()
+            hub.store.set_tier_classified_at(scope_key, now_ts)
+            return {
+                "ok": True,
+                "skipped": True,
+                "reason": "当前作用域记忆均已手动锁定或为空",
+                "updated": 0,
+                "mythos": sum(1 for m in locked_items if m.tier == TIER_MYTHOS),
+                "mythos_overflow": 0,
+                "mythos_candidates": 0,
+                "opus": 0,
+                "sonnet": 0,
+                "skipped_locked": len(locked_items),
+                "classified_at": now_ts,
+                "latency_ms": 0.0,
+            }
+
+        primary = hub.config.agy_model if hub.config.backend == "agy_acp" else hub.current_model_label()
+        target_model = (
+            (hub.config.consolidation_model or "").strip()
+            or (pick_compaction_model(primary, hub.agy_model_catalog) if hub.config.backend == "agy_acp" else "")
+        )
+        used_model = target_model or primary
+        classified_items: list[dict] = []
+        batch_size = 35
+        for start in range(0, len(targets), batch_size):
+            batch = targets[start : start + batch_size]
+            allowed = {m.id for m in batch}
+            prompt = self.build_tier_classification_prompt(batch)
+            raw_text, ret_model, _lat, _usage = await hub.backend.complete_text(
+                scope_key=f"classify:{scope_key}",
+                prompt_text=prompt,
+                model_override=target_model,
+                reset_scope=True,
+                timeout_sec=45.0,
+            )
+            if ret_model:
+                used_model = ret_model
+            for item in self.parse_tier_classification_output(raw_text):
+                mid = item["id"]
+                if mid not in allowed:
+                    continue
+                allowed.discard(mid)
+                classified_items.append(item)
+
+        # 按重要度从高到低分配剩余 Mythos 槽位（锁定 Mythos 优先占槽，剩余名额直通生效，超 12 槽转 Opus★8+pending_mythos）
+        mythos_used = sum(1 for m in locked_items if m.tier == TIER_MYTHOS)
+        mythos_proposals = sorted(
+            [it for it in classified_items if it["tier"] == TIER_MYTHOS],
+            key=lambda x: (-x["importance"], x["id"]),
+        )
+        other_proposals = [it for it in classified_items if it["tier"] != TIER_MYTHOS]
+
+        updated = 0
+        mythos_direct = 0
+        mythos_overflow = 0
+        opus_cnt = 0
+        sonnet_cnt = 0
+
+        for item in mythos_proposals:
+            if mythos_used < max_mythos:
+                res = hub.store.set_memory_pin(
+                    scope_key,
+                    item["id"],
+                    tier=TIER_MYTHOS,
+                    importance=max(9, item["importance"]),
+                    subject=item["subject"] if item["subject"] else None,
+                    pending_mythos=False,
+                    tier_locked=False,
+                )
+                if res is not None:
+                    updated += 1
+                    mythos_used += 1
+                    mythos_direct += 1
+            else:
+                res = hub.store.set_memory_pin(
+                    scope_key,
+                    item["id"],
+                    tier=TIER_OPUS,
+                    importance=max(8, item["importance"]),
+                    subject=item["subject"] if item["subject"] else None,
+                    pending_mythos=True,
+                    tier_locked=False,
+                )
+                if res is not None:
+                    updated += 1
+                    mythos_overflow += 1
+
+        for item in other_proposals:
+            res = hub.store.set_memory_pin(
+                scope_key,
+                item["id"],
+                tier=item["tier"],
+                importance=item["importance"],
+                subject=item["subject"] if item["subject"] else None,
+                pending_mythos=False,
+                tier_locked=False,
+            )
+            if res is not None:
+                updated += 1
+                if item["tier"] == TIER_SONNET:
+                    sonnet_cnt += 1
+                else:
+                    opus_cnt += 1
+
+        now_ts = time.time()
+        hub.store.set_tier_classified_at(scope_key, now_ts)
+        return {
+            "ok": True,
+            "skipped": False,
+            "updated": updated,
+            "mythos": mythos_direct,
+            "mythos_overflow": mythos_overflow,
+            "mythos_candidates": mythos_overflow,
+            "opus": opus_cnt,
+            "sonnet": sonnet_cnt,
+            "skipped_locked": len(locked_items),
+            "classified_at": now_ts,
             "model": used_model,
             "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
         }

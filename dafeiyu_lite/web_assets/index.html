@@ -841,10 +841,11 @@
             </div>
             <div class="row">
               <input id="mem-new-content" class="input" type="text" placeholder="快速新增一条持久化记忆（回车保存）..." style="flex:1;" />
-              <label class="mem-pin-check" title="置顶后将作为核心画像每轮注入主提示词">
-                <input id="mem-new-pinned" type="checkbox" />
-                <span>常驻置顶</span>
-              </label>
+              <select id="mem-new-tier" class="select mem-new-tier-select" aria-label="新增记忆层级" title="Mythos 核心常驻 / Opus 长期记忆 / Sonnet 日常细节">
+                <option value="opus" selected>Opus 长期</option>
+                <option value="mythos">Mythos 核心</option>
+                <option value="sonnet">Sonnet 细节</option>
+              </select>
               <button id="btn-mem-add" class="btn btn-primary" type="button">新增记忆</button>
             </div>
           </div>
@@ -857,10 +858,12 @@
                 <h2 class="card-title">长窗口上下文与定期记忆整理</h2>
                 <span id="mem-window-badge" class="badge tabular">窗口：待同步</span>
                 <span id="mem-volume-badge" class="badge tabular">容量：—</span>
+                <span id="mem-classify-badge" class="badge tabular">自动分级：待同步</span>
               </div>
-              <div class="card-desc">同窗口增量瘦身发送 · 闲时/容量/48h 自动压缩提炼 · 超限向量聚类整理（严密保护置顶记忆）</div>
+              <div class="card-desc">写入即分级 · 每 72 小时后台自动巡检未锁定记忆 · 严密保护 Mythos 核心档案与手动锁定项</div>
             </div>
             <div class="row" style="gap:8px; flex-wrap:wrap;">
+              <button id="btn-mem-classify" class="btn btn-secondary btn-sm" type="button" title="系统写入时自动分级并每 72 小时后台自动巡检；点击可立即重算未手动锁定的记忆">立即重算分级</button>
               <button id="btn-mem-compact" class="btn btn-secondary btn-sm" type="button">立即压缩窗口</button>
               <button id="btn-mem-consolidate" class="btn btn-secondary btn-sm" type="button">立即整理归纳</button>
             </div>
@@ -893,7 +896,10 @@
             </div>
             <div id="mem-source-pills" class="filter-pills mem-source-pills">
               <button class="filter-pill active" data-mem-source="all" type="button">全部 <span id="mem-src-cnt-all" class="tabular">0</span></button>
-              <button class="filter-pill" data-mem-source="pinned" type="button">常驻置顶 <span id="mem-src-cnt-pinned" class="tabular">0</span></button>
+              <button class="filter-pill tier-pill-mythos" data-mem-source="mythos" type="button">Mythos 核心 <span id="mem-tier-cnt-mythos" class="tabular">0</span></button>
+              <button id="pill-mem-pending-mythos" class="filter-pill tier-pill-pending" data-mem-source="pending_mythos" type="button" hidden>待升 Mythos <span id="mem-tier-cnt-pending" class="tabular">0</span></button>
+              <button class="filter-pill tier-pill-opus" data-mem-source="opus" type="button">Opus 长期 <span id="mem-tier-cnt-opus" class="tabular">0</span></button>
+              <button class="filter-pill tier-pill-sonnet" data-mem-source="sonnet" type="button">Sonnet 细节 <span id="mem-tier-cnt-sonnet" class="tabular">0</span></button>
               <button class="filter-pill" data-mem-source="learned" type="button">自主学习 <span id="mem-src-cnt-learned" class="tabular">0</span></button>
               <button class="filter-pill" data-mem-source="manual" type="button">手动添加 <span id="mem-src-cnt-manual" class="tabular">0</span></button>
               <button class="filter-pill" data-mem-source="legacy" type="button">历史导入 <span id="mem-src-cnt-legacy" class="tabular">0</span></button>

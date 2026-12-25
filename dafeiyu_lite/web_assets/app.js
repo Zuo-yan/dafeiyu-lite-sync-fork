@@ -1332,6 +1332,22 @@ function renderMemoryLifecycle(data) {
     $('mem-volume-badge').textContent = `非置顶 ${vol.count ?? 0}/${vol.min_memories ?? 100} 条 · ${vol.total_chars ?? 0}/${vol.min_chars ?? 8000} 字`;
     $('mem-volume-badge').className = `badge tabular ${over ? 'warn' : ''}`;
   }
+  const tc = data.tier_classification || {};
+  if ($('mem-classify-badge')) {
+    const intervalH = tc.interval_hours || 72;
+    const mythosInfo = `Mythos ${tc.mythos_count ?? 0}/${tc.mythos_cap ?? 12}`;
+    if (!tc.last_classified_at) {
+      $('mem-classify-badge').textContent = `自动分级：待首次巡检 · ${mythosInfo}`;
+      $('mem-classify-badge').className = 'badge tabular warn';
+    } else if ((tc.next_due_in_sec || 0) <= 0) {
+      $('mem-classify-badge').textContent = `自动分级：即将闲时巡检 · ${mythosInfo}`;
+      $('mem-classify-badge').className = 'badge tabular gemini';
+    } else {
+      const remH = Math.max(1, Math.ceil((tc.next_due_in_sec || 0) / 3600));
+      $('mem-classify-badge').textContent = `自动分级：${intervalH}h周期 · 约${remH}h后巡检 · ${mythosInfo}`;
+      $('mem-classify-badge').className = 'badge tabular ok';
+    }
+  }
   if ($('mem-rolling-summary')) {
     if (sm.text) {
       const coolTag = sm.cooled ? '（已降温归档，新窗不再常驻注入）' : `（已压缩 ${sm.turns_compacted || 0} 轮，待压缩 ${sm.pending_turns || 0} 轮）`;
@@ -1447,13 +1463,58 @@ async function revertConsolidationLog(logId) {
   }
 }
 
-function updateMemorySourceCounts(counts, pinnedCount) {
+async function triggerClassifyScopeTiers() {
+  const scope = state.selectedScope;
+  const btn = $('btn-mem-classify');
+  if (!scope || !btn) return;
+  btn.disabled = true;
+  btn.textContent = '正在重算分级…';
+  try {
+    const res = await api('/api/memory/classify-tiers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scope_key: scope }),
+    });
+    if (res.lifecycle) renderMemoryLifecycle(res.lifecycle);
+    if (res.skipped) {
+      showToast(`已跳过重算：${res.reason || '暂无可分级记忆'}`, 'ok');
+    } else {
+      const ov = res.mythos_overflow || 0;
+      const ovHint = ov > 0 ? ` · ${ov} 条超12槽转候补` : '';
+      const lkHint = res.skipped_locked ? `（保留 ${res.skipped_locked} 条手动锁定）` : '';
+      showToast(`自动分级完成：更新 ${res.updated || 0} 条（Mythos ${res.mythos || 0} · Opus ${res.opus || 0} · Sonnet ${res.sonnet || 0}${ovHint}）${lkHint}`, 'ok');
+      await loadMemories();
+    }
+  } catch (e) {
+    showToast(`分级重算失败：${e.message}`, 'err');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '立即重算分级';
+  }
+}
+
+const MEMORY_TIER_META = {
+  1: { name: 'mythos', label: 'Mythos', badgeCls: 'tier-badge-mythos', itemCls: 'tier-mythos' },
+  2: { name: 'opus', label: 'Opus', badgeCls: 'tier-badge-opus', itemCls: 'tier-opus' },
+  3: { name: 'sonnet', label: 'Sonnet', badgeCls: 'tier-badge-sonnet', itemCls: 'tier-sonnet' },
+};
+
+function updateMemorySourceCounts(counts, pinnedCount, tierCounts) {
   if (!counts) return;
   $('mem-src-cnt-all').textContent = counts.all ?? 0;
-  if ($('mem-src-cnt-pinned')) $('mem-src-cnt-pinned').textContent = pinnedCount ?? 0;
   $('mem-src-cnt-learned').textContent = counts.learned ?? 0;
   $('mem-src-cnt-manual').textContent = counts.manual ?? 0;
   $('mem-src-cnt-legacy').textContent = counts.legacy ?? 0;
+  const tc = tierCounts || {};
+  if ($('mem-tier-cnt-mythos')) $('mem-tier-cnt-mythos').textContent = tc.mythos ?? pinnedCount ?? 0;
+  if ($('mem-tier-cnt-opus')) $('mem-tier-cnt-opus').textContent = tc.opus ?? 0;
+  if ($('mem-tier-cnt-sonnet')) $('mem-tier-cnt-sonnet').textContent = tc.sonnet ?? 0;
+  const pendingCnt = tc.pending_mythos ?? 0;
+  if ($('mem-tier-cnt-pending')) $('mem-tier-cnt-pending').textContent = pendingCnt;
+  const pendingPill = $('pill-mem-pending-mythos');
+  if (pendingPill) {
+    pendingPill.hidden = pendingCnt <= 0 && state.memorySource !== 'pending_mythos';
+  }
 }
 
 async function loadMemories() {
@@ -1466,7 +1527,7 @@ async function loadMemories() {
     if (state.selectedScope !== scope || q !== $('mem-search').value.trim() || src !== state.memorySource) return;
     const items = d.items || [];
     $('mem-count-badge').textContent = items.length;
-    updateMemorySourceCounts(d.counts, d.pinned_count);
+    updateMemorySourceCounts(d.counts, d.pinned_count, d.tier_counts);
     const box = $('memory-list');
     if (!items.length) {
       box.innerHTML = '<div class="empty-state">当前筛选条件下暂无记忆条目</div>';
@@ -1475,28 +1536,58 @@ async function loadMemories() {
     const nowSec = Date.now() / 1000;
     box.innerHTML = items.map((m) => {
       const meta = MEMORY_SOURCE_META[m.source] || { label: m.source || '其他', cls: '' };
+      const tierNum = m.tier === 1 || m.tier === 2 || m.tier === 3 ? m.tier : (m.pinned ? 1 : 2);
+      const tMeta = MEMORY_TIER_META[tierNum] || MEMORY_TIER_META[2];
+      const imp = Number.isFinite(Number(m.importance)) ? Number(m.importance) : (tierNum === 1 ? 9 : tierNum === 3 ? 2 : 5);
+      const subject = (m.subject || '').trim();
+      const recallCount = Number(m.recall_count) || 0;
+      const pendingMythos = !!m.pending_mythos && tierNum !== 1;
+      const tierLocked = !!m.tier_locked;
       const tsSec = m.updated_at || m.created_at || 0;
       const isFresh = tsSec > 0 && (nowSec - tsSec) < 86400;
       const timeStr = formatEpoch(tsSec);
-      const isPinned = !!m.pinned;
+      const isPinned = tierNum === 1 || !!m.pinned;
       const tags = (m.trigger_tags || '').trim();
-      const clsList = ['mem-item', isPinned ? 'pinned-item' : '', isFresh ? 'fresh-item' : ''].filter(Boolean).join(' ');
+      const clsList = [
+        'mem-item',
+        tMeta.itemCls,
+        isPinned ? 'pinned-item' : '',
+        pendingMythos ? 'pending-mythos-item' : '',
+        isFresh ? 'fresh-item' : '',
+      ].filter(Boolean).join(' ');
       return `
-        <div class="${clsList}" data-mid="${m.id}" data-pinned="${isPinned ? '1' : '0'}" data-tags="${esc(tags)}">
-          <div class="row-between">
-            <div class="row" style="gap:6px;">
+        <div class="${clsList}" data-mid="${m.id}" data-pinned="${isPinned ? '1' : '0'}" data-tier="${tMeta.name}" data-importance="${imp}" data-subject="${esc(subject)}" data-tags="${esc(tags)}">
+          <div class="row-between" style="gap:8px; flex-wrap:wrap;">
+            <div class="row" style="gap:6px; flex-wrap:wrap;">
               <span class="badge gemini tabular">#${m.id}</span>
-              ${isPinned ? '<span class="badge pinned">常驻置顶</span>' : ''}
+              <span class="badge ${tMeta.badgeCls} tabular">${tMeta.label} ★${imp}</span>
+              ${tierLocked ? '<span class="badge lock-badge" title="已手动调整并锁定，72小时自动巡检不会覆盖此条">手动锁定</span>' : ''}
+              ${pendingMythos ? '<span class="badge warn">候补 Mythos</span>' : ''}
+              ${subject ? `<span class="badge subject-badge">${esc(subject)}</span>` : ''}
               <span class="badge ${meta.cls}">${esc(meta.label)}</span>
+              ${recallCount > 0 ? `<span class="badge tabular" title="已被实际对话回忆并注入的次数">回忆 ${recallCount} 次</span>` : ''}
               ${isFresh ? '<span class="badge fresh">新学</span>' : ''}
               ${timeStr ? `<span class="muted mem-time tabular">${esc(timeStr)}</span>` : ''}
             </div>
             <div class="row" style="gap:6px;">
-              <button type="button" class="btn btn-secondary btn-sm" data-mem-action="pin" data-mid="${m.id}">${isPinned ? '取消置顶' : '置顶'}</button>
+              <select class="select mem-tier-inline" data-mem-tier-select="${m.id}" aria-label="切换记忆层级">
+                <option value="mythos" ${tierNum === 1 ? 'selected' : ''}>Mythos</option>
+                <option value="opus" ${tierNum === 2 ? 'selected' : ''}>Opus</option>
+                <option value="sonnet" ${tierNum === 3 ? 'selected' : ''}>Sonnet</option>
+              </select>
               <button type="button" class="btn btn-secondary btn-sm" data-mem-action="edit" data-mid="${m.id}">编辑</button>
               <button type="button" class="btn btn-danger btn-sm" data-mem-action="delete" data-mid="${m.id}">归档</button>
             </div>
           </div>
+          ${pendingMythos ? `
+            <div class="mem-pending-bar">
+              <span>Mythos 常驻槽已满 12 条，AI 推荐此条作为高优候补（可直接升入或保持 Opus）</span>
+              <div class="row" style="gap:6px;">
+                <button type="button" class="btn btn-primary btn-sm" data-mem-action="approve-mythos" data-mid="${m.id}">升为 Mythos</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-mem-action="dismiss-mythos" data-mid="${m.id}">保持 Opus</button>
+              </div>
+            </div>
+          ` : ''}
           <div class="mem-text" data-mem-content="${m.id}">${esc(m.content)}</div>
           ${tags ? `<div class="mem-tags">触发词：${esc(tags)}</div>` : ''}
         </div>
@@ -1512,11 +1603,24 @@ function startInlineMemoryEdit(mid) {
   const card = contentEl?.closest('.mem-item');
   if (!contentEl || contentEl.dataset.editing === '1') return;
   const oldText = contentEl.textContent;
+  const oldTier = card?.dataset.tier || 'opus';
+  const oldImp = card?.dataset.importance || '5';
+  const oldSubject = card?.dataset.subject || '';
   const oldTags = card?.dataset.tags || '';
   contentEl.dataset.editing = '1';
+  contentEl.dataset.oldText = oldText;
   contentEl.innerHTML = `
     <div style="display:flex; flex-direction:column; gap:8px;">
       <input class="input" id="mem-edit-input-${mid}" type="text" value="${esc(oldText)}" />
+      <div class="mem-edit-meta-row">
+        <select class="select" id="mem-edit-tier-${mid}" aria-label="记忆层级">
+          <option value="mythos" ${oldTier === 'mythos' ? 'selected' : ''}>Mythos 核心（8~10）</option>
+          <option value="opus" ${oldTier === 'opus' ? 'selected' : ''}>Opus 长期（4~7）</option>
+          <option value="sonnet" ${oldTier === 'sonnet' ? 'selected' : ''}>Sonnet 细节（1~3）</option>
+        </select>
+        <input class="input tabular" id="mem-edit-imp-${mid}" type="number" min="1" max="10" value="${esc(oldImp)}" title="重要度评分 1~10" aria-label="重要度评分" />
+        <input class="input" id="mem-edit-subject-${mid}" type="text" placeholder="主语（如：佐言 / 群友名 / 全体）" value="${esc(oldSubject)}" />
+      </div>
       <input class="input" id="mem-edit-tags-${mid}" type="text" placeholder="可选触发词（选填，逗号分隔，提高特定关键词召回率）" value="${esc(oldTags)}" />
       <div class="row" style="justify-content:flex-end;">
         <button type="button" class="btn btn-secondary btn-sm" data-mem-inline="cancel" data-mid="${mid}">取消</button>
@@ -1528,7 +1632,7 @@ function startInlineMemoryEdit(mid) {
   inp.focus();
   inp.setSelectionRange(inp.value.length, inp.value.length);
   inp.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') saveInlineMemoryEdit(mid, oldText);
+    if (e.key === 'Enter') saveInlineMemoryEdit(mid);
     if (e.key === 'Escape') {
       contentEl.dataset.editing = '0';
       contentEl.textContent = oldText;
@@ -1536,28 +1640,44 @@ function startInlineMemoryEdit(mid) {
   });
 }
 
-async function saveInlineMemoryEdit(mid, oldText) {
+async function saveInlineMemoryEdit(mid) {
   const inp = $(`mem-edit-input-${mid}`);
+  const tierSel = $(`mem-edit-tier-${mid}`);
+  const impInp = $(`mem-edit-imp-${mid}`);
+  const subjInp = $(`mem-edit-subject-${mid}`);
   const tagsInp = $(`mem-edit-tags-${mid}`);
   if (!inp) return;
-  const next = inp.value.trim();
-  const nextTags = tagsInp ? tagsInp.value.trim() : undefined;
+  const contentEl = document.querySelector(`[data-mem-content="${mid}"]`);
   const card = inp.closest('.mem-item');
+  const oldText = contentEl?.dataset.oldText ?? '';
+  const oldTier = card?.dataset.tier || 'opus';
+  const oldImp = String(card?.dataset.importance || '5');
+  const oldSubject = card?.dataset.subject || '';
   const oldTags = card?.dataset.tags || '';
-  if (!next || (next === oldText && nextTags === oldTags)) {
+  const next = inp.value.trim();
+  const nextTier = tierSel ? tierSel.value : oldTier;
+  const nextImp = impInp ? String(Math.max(1, Math.min(10, Number(impInp.value) || 5))) : oldImp;
+  const nextSubject = subjInp ? subjInp.value.trim() : oldSubject;
+  const nextTags = tagsInp ? tagsInp.value.trim() : oldTags;
+  if (!next || (next === oldText && nextTier === oldTier && nextImp === oldImp && nextSubject === oldSubject && nextTags === oldTags)) {
     loadMemories();
     return;
   }
   try {
-    const payload = { scope_key: state.selectedScope };
+    const payload = {
+      scope_key: state.selectedScope,
+      tier: nextTier,
+      importance: Number(nextImp),
+      subject: nextSubject,
+      trigger_tags: nextTags,
+    };
     if (next !== oldText) payload.content = next;
-    if (nextTags !== undefined) payload.trigger_tags = nextTags;
     await api(`/api/memories/${mid}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    showToast('记忆已更新并保留历史版本', 'ok');
+    showToast(next !== oldText ? '记忆已更新并保留历史版本' : '记忆层级与属性已更新', 'ok');
     await loadMemories();
     petReact('memory_saved', { targetEl: $('memory-list'), text: '记忆已经改好保存进海屿账本啦~' });
   } catch (e) {
@@ -1565,28 +1685,37 @@ async function saveInlineMemoryEdit(mid, oldText) {
   }
 }
 
-async function toggleMemoryPin(mid) {
-  const card = document.querySelector(`.mem-item[data-mid="${mid}"]`);
-  const nextPinned = card?.dataset.pinned !== '1';
+async function updateMemoryTierQuick(mid, nextTier, { pendingMythos } = {}) {
   try {
+    const payload = { scope_key: state.selectedScope };
+    if (nextTier) payload.tier = nextTier;
+    if (pendingMythos !== undefined) payload.pending_mythos = pendingMythos;
     await api(`/api/memories/${mid}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ scope_key: state.selectedScope, pinned: nextPinned }),
+      body: JSON.stringify(payload),
     });
-    showToast(nextPinned ? `记忆 #${mid} 已设为常驻置顶` : `已取消记忆 #${mid} 置顶`, 'ok');
+    const labelMap = { mythos: 'Mythos 核心档案', opus: 'Opus 长期记忆', sonnet: 'Sonnet 日常细节' };
+    if (pendingMythos === false && !nextTier) {
+      showToast(`记忆 #${mid} 已保持为 Opus 长期记忆`, 'ok');
+    } else {
+      showToast(`记忆 #${mid} 已调整为 ${labelMap[nextTier] || nextTier}`, 'ok');
+    }
     await loadMemories();
+    await loadMemoryLifecycle();
     petReact('memory_saved', { targetEl: $('memory-list') });
   } catch (e) {
-    showToast(`置顶操作失败：${e.message}`, 'err');
+    showToast(`层级调整失败：${e.message}`, 'err');
+    await loadMemories();
   }
 }
 
 async function addMemory() {
   const inp = $('mem-new-content');
-  const pinBox = $('mem-new-pinned');
+  const tierSel = $('mem-new-tier');
   const content = inp.value.trim();
   if (!content || !state.selectedScope) return;
+  const tier = tierSel?.value || 'opus';
   try {
     await api('/api/memories', {
       method: 'POST',
@@ -1594,11 +1723,12 @@ async function addMemory() {
       body: JSON.stringify({
         scope_key: state.selectedScope,
         content,
-        pinned: !!pinBox?.checked,
+        tier,
+        pinned: tier === 'mythos',
       }),
     });
     inp.value = '';
-    if (pinBox) pinBox.checked = false;
+    if (tierSel) tierSel.value = 'opus';
     showToast('已添加持久化记忆', 'ok');
     await loadMemories();
     await refreshAll({ silent: true });
@@ -2779,6 +2909,7 @@ function bindEvents() {
     loadMemories();
   });
   $('btn-mem-refresh').addEventListener('click', () => loadScopeData());
+  $('btn-mem-classify')?.addEventListener('click', triggerClassifyScopeTiers);
   $('btn-mem-compact')?.addEventListener('click', triggerCompactScope);
   $('btn-mem-consolidate')?.addEventListener('click', triggerConsolidateScope);
   $('consolidation-logs-list')?.addEventListener('click', (e) => {
@@ -2815,7 +2946,8 @@ function bindEvents() {
     const act = e.target.closest('[data-mem-action]');
     if (act) {
       const mid = Number(act.dataset.mid);
-      if (act.dataset.memAction === 'pin') toggleMemoryPin(mid);
+      if (act.dataset.memAction === 'approve-mythos') updateMemoryTierQuick(mid, 'mythos', { pendingMythos: false });
+      if (act.dataset.memAction === 'dismiss-mythos') updateMemoryTierQuick(mid, 'opus', { pendingMythos: false });
       if (act.dataset.memAction === 'edit') startInlineMemoryEdit(mid);
       if (act.dataset.memAction === 'delete') archiveMemory(mid);
       return;
@@ -2824,8 +2956,14 @@ function bindEvents() {
     if (inl) {
       const mid = Number(inl.dataset.mid);
       if (inl.dataset.memInline === 'cancel') loadMemories();
-      if (inl.dataset.memInline === 'save') saveInlineMemoryEdit(mid, '');
+      if (inl.dataset.memInline === 'save') saveInlineMemoryEdit(mid);
     }
+  });
+  $('memory-list').addEventListener('change', (e) => {
+    const sel = e.target.closest('[data-mem-tier-select]');
+    if (!sel) return;
+    const mid = Number(sel.dataset.memTierSelect);
+    if (mid) updateMemoryTierQuick(mid, sel.value);
   });
 
   // 合规与护栏

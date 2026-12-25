@@ -132,24 +132,39 @@ def build_turn_prompt(
         scope_line = f"{scope_line}\n{runtime_context_note}"
     sections.append("## 当前会话上下文\n" + scope_line)
 
-    # 2. 常驻置顶记忆与按需召回记忆（带 #id 供 update 纠错定位，并自动去重）
+    # 2. 三级金字塔记忆：Mythos 核心常驻 / Opus 长期记忆 / Sonnet 日常小细节（带 #id 供 update 纠错定位，自动去重）
     pinned_list = list(pinned_memories)
     pinned_ids = {m.id for m in pinned_list}
     if pinned_list:
-        pin_lines = [f"- [#{m.id}] {m.content}" for m in pinned_list]
+        pin_lines = [
+            f"- [#{m.id} | Mythos★{m.importance}] {m.content}" for m in pinned_list
+        ]
         sections.append(
-            "## 核心常驻记忆（高优先级·必须严格遵守，优先于常规常识推断）\n"
+            "## Mythos 核心常驻档案（最高优先级·必须严格遵守，优先于常规常识推断）\n"
             + "\n".join(pin_lines)
         )
 
     dedup_recalled = [m for m in recalled_memories if m.id not in pinned_ids]
-    if dedup_recalled:
+    opus_list = [m for m in dedup_recalled if getattr(m, "tier", 2) != 3]
+    sonnet_list = [m for m in dedup_recalled if getattr(m, "tier", 2) == 3]
+    if opus_list:
         mem_lines = [
-            f"- [#{m.id} | {m.source}] {m.content}" for m in dedup_recalled
+            f"- [#{m.id} | Opus★{getattr(m, 'importance', 5)}{('·' + m.subject) if getattr(m, 'subject', '') else ''}] {m.content}"
+            for m in opus_list
         ]
-        sections.append("## 相关持久化记忆（仅相关时自然参考，勿背清单）\n" + "\n".join(mem_lines))
+        sections.append("## Opus 长期记忆（稳定事实与背景 · 仅相关时自然参考，勿背清单）\n" + "\n".join(mem_lines))
     else:
-        sections.append("## 相关持久化记忆\n（无命中相关记忆）")
+        sections.append("## Opus 长期记忆\n（无命中相关长期记忆）")
+
+    if sonnet_list:
+        sonnet_lines = [
+            f"- [#{m.id} | Sonnet★{getattr(m, 'importance', 2)}{('·' + m.subject) if getattr(m, 'subject', '') else ''}] {m.content}"
+            for m in sonnet_list[:3]
+        ]
+        sections.append(
+            "## Sonnet 日常小细节（生活碎片与人情味 · 仅聊顺时像老朋友随口带一句，绝不生硬背诵）\n"
+            + "\n".join(sonnet_lines)
+        )
 
     # 2.5 L3 高相关历史情景切片（严格按需注入，控制总字符预算 <= 700）
     episode_list = list(recalled_episodes)
@@ -274,11 +289,13 @@ def build_turn_prompt(
         sticker_section = "表情包节奏规则：刚才已连续发过表情包，本轮必须纯文字自然回复休息一下，sticker 必须填为空字符串 \"\"。"
 
     mem_rule = (
-        "主动学习与记忆纠错规则："
-        "(1) 若本轮对话出现了值得长期记住的明确信息——例如：个人偏好、称呼外号、常用设备与项目、长期约定、生日/纪念日（写明阳历或农历的具体月日，例如「主人生日是阳历5月20日」）、新群梗，或对方明确说「帮我记住/以后记得」，"
-        "请主动填 action=\"add\"、target_id=null、content=简短自足的一句陈述（写清主体与核心事实）；"
-        "(2) 若对方明确更正了上方某条带 [#id] 的旧记忆（换设备、改约定、信息有误），请填 action=\"update\"、target_id=对应整数id、content=更正后的完整陈述；"
-        "(3) 其余普通一次性闲聊、打招呼、临时天气时间问答、纯情绪感叹或不确定是否长期有效时，保持 action=\"none\"、target_id=null、content=\"\"。"
+        "主动学习、三级记忆分级与纠错规则（Mythos / Opus / Sonnet）："
+        "(1) 值得记住的信息请主动填 action=\"add\"、target_id=null、content=简短自足陈述，并标注 tier（\"mythos\"|\"opus\"|\"sonnet\"）、importance（1~10）与 subject（相关人称如佐言/群友昵称）：\n"
+        "   - mythos（9~10分，极度克制，单作用域上限12条）：仅限主人或核心成员的生日/纪念日（带具体阳历或农历月日）、固定作息、核心身份称呼、雷区/过敏与重大长期约定（未满12条时自动生效；普通喜欢/夸奖勿标 mythos）；\n"
+        "   - opus（4~7分，默认层）：主力设备配置、长期项目、常玩游戏、固定消费偏好、稳定群梗与长期习惯，或对方明确说「帮我记住」；\n"
+        "   - sonnet（1~3分，真人感小细节）：鲜活有趣的生活小事、刚听的歌/买的小物件/吐槽的细节或近期小计划，适度捕捉让聊天像老朋友一样有温度；\n"
+        "(2) 若对方明确更正了上方某条带 [#id] 的旧记忆，填 action=\"update\"、target_id=对应整数id、content=更正后完整陈述；\n"
+        "(3) 纯无意义寒暄（嗯嗯/哈哈/在吗）、临时天气时间问答或毫无记忆价值的一句话，保持 action=\"none\"、target_id=null、content=\"\"。"
         if allow_memory_write
         else "当前会话禁止写入/修改长期记忆：memory_op 必须固定为 {\"action\": \"none\", \"target_id\": null, \"content\": \"\"}。"
     )
@@ -353,7 +370,12 @@ def build_delta_turn_prompt(
 
     mem_list = list(new_memories)
     if mem_list:
-        lines.append("【本轮新增相关记忆】\n" + "\n".join(f"- [#{m.id}] {m.content}" for m in mem_list))
+        opus_new = [m for m in mem_list if getattr(m, "tier", 2) != 3]
+        sonnet_new = [m for m in mem_list if getattr(m, "tier", 2) == 3]
+        if opus_new:
+            lines.append("【本轮新增 Opus 长期记忆】\n" + "\n".join(f"- [#{m.id} | ★{getattr(m, 'importance', 5)}] {m.content}" for m in opus_new))
+        if sonnet_new:
+            lines.append("【本轮新增 Sonnet 日常小细节（聊顺可随口带一句）】\n" + "\n".join(f"- [#{m.id} | ★{getattr(m, 'importance', 2)}] {m.content}" for m in sonnet_new[:3]))
 
     ep_list = list(new_episodes)
     if ep_list:
@@ -419,7 +441,11 @@ def build_delta_turn_prompt(
     else:
         lines.append("【表情包·硬休息】本轮 sticker 必须为 \"\"。")
 
-    mem_hint = "有长期价值可 add/update，否则 action=\"none\"" if allow_memory_write else "本轮禁写记忆，action 必须为 \"none\""
+    mem_hint = (
+        "可 add/update 并带 tier(mythos|opus|sonnet)、importance(1~10)、subject；无价值保持 action=\"none\""
+        if allow_memory_write
+        else "本轮禁写记忆，action 必须为 \"none\""
+    )
     lines.append(f"【当前消息（{sender_label}）】{current_text}")
     lines.append(
         "沿用人设与前文约定，仅输出合法 JSON："
@@ -555,10 +581,24 @@ def parse_model_output_bubbles(
     if isinstance(target_id, bool) or not isinstance(target_id, int):
         target_id = None
 
-    if action == "add" and content and len(content) <= max_memory_chars:
-        return reply, bubbles, sticker, {"action": "add", "target_id": None, "content": content}
-    if action == "update" and target_id is not None and content and len(content) <= max_memory_chars:
-        return reply, bubbles, sticker, {"action": "update", "target_id": target_id, "content": content}
+    if action in ("add", "update") and content and len(content) <= max_memory_chars:
+        if action == "update" and target_id is None:
+            return reply, bubbles, sticker, default_op
+        op_out: dict = {
+            "action": action,
+            "target_id": target_id if action == "update" else None,
+            "content": content,
+        }
+        raw_tier = str(raw_op.get("tier") or "").strip().lower()
+        if raw_tier in ("mythos", "opus", "sonnet"):
+            op_out["tier"] = raw_tier
+        raw_imp = raw_op.get("importance")
+        if isinstance(raw_imp, int) and not isinstance(raw_imp, bool):
+            op_out["importance"] = max(1, min(10, raw_imp))
+        raw_subj = str(raw_op.get("subject") or "").strip()[:40]
+        if raw_subj:
+            op_out["subject"] = raw_subj
+        return reply, bubbles, sticker, op_out
     return reply, bubbles, sticker, default_op
 
 

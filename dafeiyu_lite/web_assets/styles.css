@@ -2380,6 +2380,101 @@ tbody tr:hover td {
   border: 1px solid var(--border);
 }
 
+.mem-item.tier-mythos {
+  background: linear-gradient(145deg, #fffdf5, #fff7e2);
+  border-color: rgba(217, 130, 43, 0.36);
+}
+
+.mem-item.tier-sonnet {
+  background: #f5fbfa;
+  border-color: rgba(30, 168, 137, 0.24);
+}
+
+.mem-item.pending-mythos-item {
+  border-color: rgba(217, 130, 43, 0.56);
+  box-shadow: 0 0 0 2px rgba(217, 130, 43, 0.12);
+}
+
+.badge.tier-badge-mythos {
+  background: linear-gradient(135deg, #fff2cc, #ffe4a3);
+  color: #8f4e05;
+  border-color: rgba(217, 130, 43, 0.42);
+  font-weight: 700;
+}
+
+.badge.tier-badge-opus {
+  background: #eaf4ff;
+  color: var(--accent-hover);
+  border-color: rgba(46, 111, 179, 0.32);
+  font-weight: 700;
+}
+
+.badge.tier-badge-sonnet {
+  background: #e6f8f3;
+  color: #137961;
+  border-color: rgba(30, 168, 137, 0.32);
+  font-weight: 650;
+}
+
+.badge.subject-badge {
+  background: #f2f4fa;
+  color: #3a4f73;
+  border-color: rgba(65, 92, 138, 0.22);
+}
+
+.badge.lock-badge {
+  background: #f5f2ff;
+  color: #5b3ca6;
+  border-color: rgba(114, 82, 196, 0.28);
+}
+
+.mem-new-tier-select {
+  width: auto;
+  min-width: 118px;
+  flex-shrink: 0;
+}
+
+.mem-tier-inline {
+  width: auto;
+  min-width: 86px;
+  padding: 4px 8px;
+  font-size: 12px;
+  height: 30px;
+}
+
+.mem-pending-bar {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #fff6e4;
+  border: 1px dashed rgba(217, 130, 43, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: #8f4e05;
+}
+
+.mem-edit-meta-row {
+  display: grid;
+  grid-template-columns: minmax(150px, 1.1fr) 84px minmax(120px, 1fr);
+  gap: 8px;
+}
+
+.filter-pill.tier-pill-pending {
+  border-color: rgba(217, 130, 43, 0.45);
+  color: #9b5608;
+  background: #fff7e6;
+}
+
+.filter-pill.tier-pill-pending.active {
+  background: #d9822b;
+  color: #ffffff;
+  border-color: #d9822b;
+}
+
 .mem-text {
   margin-top: 8px;
   font-size: 13px;
@@ -3074,6 +3169,9 @@ tbody tr:hover td {
   }
   .history-list .turn-bubble {
     max-width: 96%;
+  }
+  .mem-edit-meta-row {
+    grid-template-columns: 1fr;
   }
 }
 

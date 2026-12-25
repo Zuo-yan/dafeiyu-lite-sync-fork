@@ -51,6 +51,14 @@ def _memory_to_dict(m: MemoryRecord) -> dict:
         "supersedes_id": m.supersedes_id,
         "pinned": m.pinned,
         "trigger_tags": m.trigger_tags,
+        "tier": m.tier,
+        "tier_name": m.tier_name,
+        "importance": m.importance,
+        "subject": m.subject,
+        "recall_count": m.recall_count,
+        "last_recalled_at": m.last_recalled_at,
+        "pending_mythos": m.pending_mythos,
+        "tier_locked": m.tier_locked,
         "created_at": m.created_at,
         "updated_at": m.updated_at,
     }
@@ -127,6 +135,7 @@ class WebUIServer:
         app.router.add_get("/api/memory/lifecycle", self._handle_get_memory_lifecycle)
         app.router.add_post("/api/memory/compact", self._handle_compact_memory)
         app.router.add_post("/api/memory/consolidate", self._handle_consolidate_memory)
+        app.router.add_post("/api/memory/classify-tiers", self._handle_classify_memory_tiers)
         app.router.add_post("/api/memory/consolidation-logs/{log_id}/revert", self._handle_revert_consolidation)
 
         app.router.add_get("/api/turns", self._handle_list_turns)
@@ -366,7 +375,8 @@ class WebUIServer:
         scope_key = request.query.get("scope", "").strip()
         q = request.query.get("q", "").strip()
         raw_source = request.query.get("source", "").strip()
-        source = raw_source if raw_source in {"learned", "manual", "legacy", "pinned"} else ""
+        valid_filters = {"learned", "manual", "legacy", "pinned", "mythos", "opus", "sonnet", "pending_mythos"}
+        source = raw_source if raw_source in valid_filters else ""
         if not scope_key:
             scopes = self.hub.store.list_scopes()
             scope_key = scopes[0]["scope_key"] if scopes else "group:guowang_fuxian"
@@ -396,18 +406,27 @@ class WebUIServer:
             else:
                 items = self.hub.store.search_memories(scope_key, q, limit=50)
                 search_mode = "fts"
-            if source == "pinned":
-                items = [m for m in items if m.pinned]
+            if source in ("pinned", "mythos"):
+                items = [m for m in items if m.tier == 1 or m.pinned]
+            elif source == "opus":
+                items = [m for m in items if m.tier == 2]
+            elif source == "sonnet":
+                items = [m for m in items if m.tier == 3]
+            elif source == "pending_mythos":
+                items = [m for m in items if m.pending_mythos and m.tier != 1]
             elif source:
                 items = [m for m in items if m.source == source]
         else:
             items = self.hub.store.list_memories(
                 scope_key,
                 status="active",
-                source="" if source == "pinned" else source,
-                only_pinned=(source == "pinned"),
+                source="" if source in ("pinned", "mythos", "opus", "sonnet", "pending_mythos") else source,
+                only_pinned=(source in ("pinned", "mythos")),
+                tier=(1 if source == "mythos" else 2 if source == "opus" else 3 if source == "sonnet" else None),
+                only_pending_mythos=(source == "pending_mythos"),
             )
         counts = self.hub.store.count_memories_by_source(scope_key, status="active")
+        tier_counts = self.hub.store.count_memories_by_tier(scope_key, status="active")
         pinned_count = self.hub.store.count_pinned_memories(scope_key, status="active")
         return web.json_response(
             {
@@ -415,6 +434,7 @@ class WebUIServer:
                 "search_mode": search_mode,
                 "items": [_memory_to_dict(m) for m in items],
                 "counts": counts,
+                "tier_counts": tier_counts,
                 "pinned_count": pinned_count,
             }
         )
@@ -425,8 +445,22 @@ class WebUIServer:
         content = str(body.get("content") or "").strip()
         pinned = bool(body.get("pinned", False))
         trigger_tags = str(body.get("trigger_tags") or "").strip()
+        tier_arg = body.get("tier")
+        subject = str(body.get("subject") or "").strip()
+        imp_raw = body.get("importance")
+        importance: int | None = None
+        if imp_raw not in (None, ""):
+            try:
+                importance = max(1, min(10, int(imp_raw)))
+            except (TypeError, ValueError):
+                importance = None
         if not scope_key or not content:
             return web.json_response({"ok": False, "error": "scope_key 和 content 不能为空"}, status=400)
+        explicit_lock = bool(
+            body.get("tier_locked")
+            if "tier_locked" in body
+            else (pinned or str(tier_arg or "").strip().lower() in ("mythos", "sonnet", "1", "3"))
+        )
         mid = self.hub.store.add_memory(
             scope_key,
             content,
@@ -434,6 +468,10 @@ class WebUIServer:
             category="webui_note",
             pinned=pinned,
             trigger_tags=trigger_tags,
+            tier=tier_arg,
+            importance=importance,
+            subject=subject,
+            tier_locked=explicit_lock,
         )
         if mid is not None:
             self.hub.schedule_vector_sync(delay_sec=0.5)
@@ -446,17 +484,60 @@ class WebUIServer:
         has_content = "content" in body and str(body.get("content") or "").strip() != ""
         has_pinned = "pinned" in body
         has_tags = "trigger_tags" in body
-        if not scope_key or (not has_content and not has_pinned and not has_tags):
+        has_tier = "tier" in body and body.get("tier") not in (None, "")
+        has_importance = "importance" in body and body.get("importance") not in (None, "")
+        has_subject = "subject" in body
+        has_pending = "pending_mythos" in body
+        if not scope_key or not (
+            has_content or has_pinned or has_tags or has_tier or has_importance or has_subject or has_pending
+        ):
             return web.json_response({"ok": False, "error": "scope_key 和更新字段不能为空"}, status=400)
 
         pinned_arg = bool(body["pinned"]) if has_pinned else None
         tags_arg = str(body["trigger_tags"] or "").strip() if has_tags else None
+        tier_arg = body["tier"] if has_tier else None
+        imp_arg: int | None = None
+        if has_importance:
+            try:
+                imp_arg = max(1, min(10, int(body["importance"])))
+            except (TypeError, ValueError):
+                imp_arg = None
+        subject_arg = str(body["subject"] or "").strip() if has_subject else None
+        pending_arg = bool(body["pending_mythos"]) if has_pending else None
+        has_locked = "tier_locked" in body
+        if has_locked:
+            locked_arg: bool | None = bool(body["tier_locked"])
+        elif has_tier or has_pinned or has_importance or has_pending:
+            locked_arg = True
+        else:
+            locked_arg = None
+
         if not has_content:
-            rec = self.hub.store.set_memory_pin(scope_key, mid, pinned=pinned_arg, trigger_tags=tags_arg)
-            if rec is not None and has_tags:
+            rec = self.hub.store.set_memory_pin(
+                scope_key,
+                mid,
+                pinned=pinned_arg,
+                trigger_tags=tags_arg,
+                tier=tier_arg,
+                importance=imp_arg,
+                subject=subject_arg,
+                pending_mythos=pending_arg,
+                tier_locked=locked_arg,
+            )
+            if rec is not None and (has_tags or has_subject):
                 self.hub.schedule_vector_sync(delay_sec=0.5)
             return web.json_response(
-                {"ok": rec is not None, "id": rec.id if rec else None, "pinned": rec.pinned if rec else False}
+                {
+                    "ok": rec is not None,
+                    "id": rec.id if rec else None,
+                    "pinned": rec.pinned if rec else False,
+                    "tier": rec.tier if rec else None,
+                    "tier_name": rec.tier_name if rec else None,
+                    "importance": rec.importance if rec else None,
+                    "subject": rec.subject if rec else "",
+                    "pending_mythos": rec.pending_mythos if rec else False,
+                    "tier_locked": rec.tier_locked if rec else False,
+                }
             )
         content = str(body.get("content") or "").strip()
         new_id = self.hub.store.update_memory(
@@ -466,6 +547,11 @@ class WebUIServer:
             source="manual",
             pinned=pinned_arg,
             trigger_tags=tags_arg,
+            tier=tier_arg,
+            importance=imp_arg,
+            subject=subject_arg,
+            pending_mythos=pending_arg,
+            tier_locked=locked_arg,
         )
         if new_id is not None:
             self.hub.schedule_vector_sync(delay_sec=0.5)
@@ -502,6 +588,17 @@ class WebUIServer:
             return web.json_response({"ok": False, "error": "缺少 scope_key"}, status=400)
         try:
             res = await self.hub.trigger_scope_consolidation(scope_key)
+            return web.json_response(res)
+        except Exception as err:
+            return web.json_response({"ok": False, "error": str(err)}, status=500)
+
+    async def _handle_classify_memory_tiers(self, request: web.Request) -> web.Response:
+        body = await request.json() if request.can_read_body else {}
+        scope_key = str((body or {}).get("scope_key") or "").strip()
+        if not scope_key:
+            return web.json_response({"ok": False, "error": "缺少 scope_key"}, status=400)
+        try:
+            res = await self.hub.trigger_scope_tier_classification(scope_key)
             return web.json_response(res)
         except Exception as err:
             return web.json_response({"ok": False, "error": str(err)}, status=500)
