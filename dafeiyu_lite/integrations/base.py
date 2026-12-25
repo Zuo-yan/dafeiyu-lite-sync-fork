@@ -160,3 +160,7 @@ class BaseIntegration(ABC):
     ) -> dict[str, Any]:
         """可选：轮询扫码状态（waiting / scanned / confirmed / expired / error），确认后通过 save_secrets 安全落盘。"""
         raise NotImplementedError("该插件不支持扫码登录")
+
+    def get_public_data(self, key: str) -> Any:
+        """可选：返回供控制台按需拉取的只读静态/结构化数据（如全球行政区划树）。"""
+        raise KeyError(f"拓展 {self.service_id} 不存在数据项：{key}")

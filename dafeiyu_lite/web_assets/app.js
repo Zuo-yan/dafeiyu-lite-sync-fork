@@ -11,7 +11,7 @@ const TAB_TITLES = {
   persona: '极简人设工坊',
   stickers: '表情包库',
   memories: '记忆与上下文',
-  integrations: '插件与第三方连接',
+  integrations: '拓展功能与连接',
   guardrails: '合规与护栏',
   sandbox: '网页试聊沙箱',
   changelog: '版本更新记录',
@@ -49,6 +49,10 @@ const state = {
   intCatalog: null,
   intCatalogFilter: 'all',
   intHostLocation: '',
+  intRegionDefs: {},
+  cascaderCache: {},
+  intItems: [],
+  activeIntDrawerId: null,
   qrPollTimers: {},
 };
 
@@ -628,7 +632,11 @@ async function refreshAll({ silent = false } = {}) {
     $('side-model-name').title = displayModel;
     $('nav-stk-cnt').textContent = `${s.stickers_enabled}/${s.stickers_total}`;
     if ($('nav-integrations-cnt') && typeof s.integrations_enabled === 'number') {
-      $('nav-integrations-cnt').textContent = String(s.integrations_enabled);
+      if (typeof s.integrations_installed === 'number') {
+        $('nav-integrations-cnt').textContent = s.integrations_installed ? `${s.integrations_enabled}/${s.integrations_installed}` : '0';
+      } else {
+        $('nav-integrations-cnt').textContent = String(s.integrations_enabled);
+      }
     }
 
     // KPI 卡片
@@ -912,16 +920,49 @@ function renderRoutingHealth(metrics) {
     const cls = !m.ok ? 'err' : isRouted ? 'routed' : 'ok';
     const stateText = !m.ok ? `异常（${m.note || '失败'}）` : isRouted ? `接管（${m.note}）` : '直出成功';
     const msText = Number(m.latency_ms) > 0 ? `${Math.round(Number(m.latency_ms))}ms` : '-';
-    const tip = `${m.ts || ''} · ${m.model || ''} · ${msText} · ${stateText}`;
+    const activePlugins = (Array.isArray(m.integrations_trace) ? m.integrations_trace : [])
+      .filter((t) => t && (t.kind === 'action' || t.kind === 'enriched'))
+      .map((t) => `${t.short_name || t.service}${t.label ? `·${t.label}` : ''}`);
+    const pluginTip = activePlugins.length ? ` · 插件：${activePlugins.join('、')}` : '';
+    const tip = `${m.ts || ''} · ${m.model || ''} · ${msText} · ${stateText}${pluginTip}`;
     parts.push(`<span class="hb-slot ${cls}" role="listitem" title="${esc(tip)}"></span>`);
   }
   stripEl.innerHTML = parts.join('');
 }
 
+function renderPluginTraceBadges(trace, { showUnused = true } = {}) {
+  const list = Array.isArray(trace) ? trace.filter(Boolean) : [];
+  if (!list.length) {
+    return showUnused
+      ? '<span class="muted" title="本轮仅由模型或原生联网完成，未触发拓展插件">未使用</span>'
+      : '';
+  }
+  const active = list.filter((t) => t.kind === 'action' || t.kind === 'enriched');
+  const ambient = list.filter((t) => t.kind === 'ambient');
+  const badges = [];
+  for (const t of active) {
+    const ok = t.ok !== false;
+    const cls = ok ? 'plugin-active' : 'danger';
+    const baseName = t.short_name || t.display_name || t.service || '插件';
+    const actLbl = t.label || (t.kind === 'enriched' ? '链接预解析' : '调用');
+    const mediaPart = t.has_media ? '+配图' : '';
+    const failPart = ok ? '' : '· 未执行';
+    const text = `${baseName} · ${actLbl}${mediaPart}${failPart}`;
+    const tipParts = [t.display_name || baseName, t.detail || '', t.error ? `原因: ${t.error}` : ''].filter(Boolean);
+    badges.push(`<span class="badge ${cls}" title="${esc(tipParts.join(' — '))}">${esc(text)}</span>`);
+  }
+  for (const t of ambient) {
+    const baseName = t.short_name || t.display_name || t.service || '环境';
+    const tipParts = [`静默环境背景注入（未主动调用动作）`, t.display_name || baseName, t.detail || ''].filter(Boolean);
+    badges.push(`<span class="badge plugin-ambient" title="${esc(tipParts.join(' · '))}">背景：${esc(baseName)}</span>`);
+  }
+  return badges.join('');
+}
+
 function renderMetrics(list) {
   const tbody = $('metrics-body');
   if (!list.length) {
-    tbody.innerHTML = '<tr><td colspan="7" class="empty-state">暂无推理调用记录</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="8" class="empty-state">暂无推理调用记录</td></tr>';
     return;
   }
   tbody.innerHTML = list.map((m) => {
@@ -957,6 +998,7 @@ function renderMetrics(list) {
     const pct = ms > 0 ? Math.max(8, Math.min(100, Math.round((ms / 30000) * 100))) : 8;
     const barCls = !m.ok ? 'fail' : ms > 15000 ? 'slow' : '';
     const mBrand = getModelBrand(m.model, m.backend);
+    const pluginsHtml = renderPluginTraceBadges(m.integrations_trace, { showUnused: true });
     return `
       <tr>
         <td class="tabular">${esc(m.ts)}</td>
@@ -970,6 +1012,7 @@ function renderMetrics(list) {
           </div>
         </td>
         <td>${m.sticker ? `<span class="badge gemini">${esc(m.sticker)}</span>` : '<span class="muted">-</span>'}</td>
+        <td><div class="metric-plugins-cell">${pluginsHtml}</div></td>
         <td>${statusHtml}</td>
       </tr>
     `;
@@ -2735,7 +2778,22 @@ async function sendSandbox() {
     const winNote = win ? (win.mode === 'delta' ? ` · 增量窗#${win.turns_in_window || 2}` : ' · 新窗首轮') : '';
     const intAct = res.integration_action;
     const intNote = intAct ? ` · 连接:${intAct.service}.${intAct.action}${intAct.ok ? '' : '(拦截)'}` : '';
-    const metaHtml = `<div class="chat-meta tabular">${esc(res.model)}${esc(routeNote)} · ${res.latency_ms} ms · 召回 ${res.recalled_memories} 条记忆${esc(winNote)}${esc(bubbleNote)}${esc(vecNote)}${esc(intNote)}${esc(revNote)}${esc(memNote)}</div>`;
+    const traceList = Array.isArray(res.integrations_trace) ? res.integrations_trace : [];
+    const hasActivePlugin = traceList.some((t) => t && (t.kind === 'action' || t.kind === 'enriched'));
+    const hasWebSearch = !!(res.web_search && res.web_search.ok);
+    const capParts = [];
+    const traceBadgesHtml = renderPluginTraceBadges(traceList, { showUnused: false });
+    if (traceBadgesHtml) capParts.push(traceBadgesHtml);
+    if (hasWebSearch) {
+      const qList = Array.isArray(res.web_search.queries) ? res.web_search.queries : [];
+      const qTip = qList.length ? `搜索词：${qList.join(' / ')}` : '本轮调用了模型内置只读 search_web';
+      capParts.push(`<span class="badge gemini" title="${esc(qTip)}">原生联网 · ${qList.length || 1}次</span>`);
+    }
+    if (!hasActivePlugin && !hasWebSearch) {
+      capParts.push('<span class="badge" title="本轮未调用拓展插件与原生联网">纯模型推理</span>');
+    }
+    const capStripHtml = `<div class="sb-cap-strip">${capParts.join('')}</div>`;
+    const metaHtml = `${capStripHtml}<div class="chat-meta tabular">${esc(res.model)}${esc(routeNote)} · ${res.latency_ms} ms · 召回 ${res.recalled_memories} 条记忆${esc(winNote)}${esc(bubbleNote)}${esc(vecNote)}${esc(intNote)}${esc(revNote)}${esc(memNote)}</div>`;
     if (bubbles.length > 1) {
       thinking.innerHTML = `<div>${esc(bubbles[0])}</div>`;
       bubbles.slice(1).forEach((textItem, idx) => {
@@ -3035,25 +3093,62 @@ function bindEvents() {
   });
   $('int-np-allow-group')?.addEventListener('change', (e) => saveNowPlayingPrivacy(e.target.checked));
   $('integrations-list')?.addEventListener('click', (e) => {
-    const saveBtn = e.target.closest('[data-int-save]');
-    if (saveBtn) { saveIntegrationCard(saveBtn.dataset.intSave); return; }
-    const testBtn = e.target.closest('[data-int-test]');
-    if (testBtn) { testIntegrationCard(testBtn.dataset.intTest); return; }
-    const clearBtn = e.target.closest('[data-int-clear]');
-    if (clearBtn) { clearIntegrationSecrets(clearBtn.dataset.intClear); return; }
+    const openBtn = e.target.closest('[data-int-open]');
+    if (openBtn) { openIntegrationDrawer(openBtn.dataset.intOpen); return; }
     const updBtn = e.target.closest('[data-int-install]');
     if (updBtn) { installCatalogPlugin(updBtn.dataset.intInstall); return; }
-    const qrStartBtn = e.target.closest('[data-int-qr-start]');
-    if (qrStartBtn) { startIntegrationQrLogin(qrStartBtn.dataset.intQrStart); return; }
-    const qrCancelBtn = e.target.closest('[data-int-qr-cancel]');
-    if (qrCancelBtn) { stopIntegrationQrPoll(qrCancelBtn.dataset.intQrCancel, true); return; }
     const rmBtn = e.target.closest('[data-int-uninstall]');
     if (rmBtn) { uninstallIntegrationPlugin(rmBtn.dataset.intUninstall); }
   });
   $('integrations-list')?.addEventListener('change', (e) => {
+    const toggle = e.target.closest('input[data-int-quick-toggle]');
+    if (toggle) {
+      quickToggleIntegration(toggle.dataset.intQuickToggle, toggle.checked);
+    }
+  });
+  $('btn-close-int-drawer')?.addEventListener('click', closeIntegrationDrawer);
+  $('btn-int-drawer-cancel')?.addEventListener('click', closeIntegrationDrawer);
+  $('btn-int-drawer-save')?.addEventListener('click', () => {
+    if (state.activeIntDrawerId) saveIntegrationCard(state.activeIntDrawerId);
+  });
+  $('btn-int-drawer-test')?.addEventListener('click', () => {
+    if (state.activeIntDrawerId) testIntegrationCard(state.activeIntDrawerId);
+  });
+  $('btn-int-drawer-uninstall')?.addEventListener('click', () => {
+    if (state.activeIntDrawerId) uninstallIntegrationPlugin(state.activeIntDrawerId);
+  });
+  $('int-drawer-body')?.addEventListener('click', (e) => {
+    const clearBtn = e.target.closest('[data-int-clear]');
+    if (clearBtn) { clearIntegrationSecrets(clearBtn.dataset.intClear); return; }
+    const qrStartBtn = e.target.closest('[data-int-qr-start]');
+    if (qrStartBtn) { startIntegrationQrLogin(qrStartBtn.dataset.intQrStart); return; }
+    const qrCancelBtn = e.target.closest('[data-int-qr-cancel]');
+    if (qrCancelBtn) { stopIntegrationQrPoll(qrCancelBtn.dataset.intQrCancel, true); }
+  });
+  $('int-drawer-body')?.addEventListener('change', (e) => {
+    const wcSel = e.target.closest('select[data-wc-level]');
+    if (wcSel) {
+      const wrap = wcSel.closest('.world-cascader');
+      if (wrap) handleWorldCascaderChange(wrap, wcSel.dataset.wcLevel || '');
+      return;
+    }
+    const provSel = e.target.closest('select[data-int-region-prov]');
+    if (provSel) {
+      const ref = provSel.dataset.intRegionProv || '';
+      const regions = state.intRegionDefs?.[ref] || [];
+      const target = regions.find((r) => String(r.province) === provSel.value) || regions[0];
+      const citySel = provSel.closest('.region-select-row')?.querySelector('select[data-int-cfg-key]');
+      if (citySel && target) {
+        citySel.innerHTML = buildRegionCityOptionsHtml(target.cities || [], '');
+        const hintEl = provSel.closest('.region-field-wrap')?.querySelector('[data-int-sync-hint]');
+        if (hintEl) hintEl.hidden = citySel.value !== '__sync_spacetime__';
+      }
+      return;
+    }
     const sel = e.target.closest('select[data-int-cfg-key]');
     if (!sel) return;
-    const hintEl = sel.closest('div')?.querySelector('[data-int-sync-hint]');
+    const hintEl = sel.closest('div')?.closest('.region-field-wrap')?.querySelector('[data-int-sync-hint]')
+      || sel.closest('div')?.querySelector('[data-int-sync-hint]');
     if (hintEl) {
       hintEl.hidden = sel.value !== '__sync_spacetime__';
     }
@@ -3104,6 +3199,7 @@ function bindEvents() {
   // 遮罩与全局快捷键
   $('backdrop').addEventListener('click', () => {
     if ($('confirm-modal').classList.contains('open')) closeConfirm(false);
+    else if ($('integration-drawer')?.classList.contains('open')) closeIntegrationDrawer();
     else if ($('sticker-drawer').classList.contains('open')) closeStickerDrawer();
     else setMobileSidebar(false);
   });
@@ -3112,7 +3208,7 @@ function bindEvents() {
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Tab') {
-      const layer = [$('confirm-modal'), $('sticker-drawer'), $('sidebar')].find((el) => el.classList.contains('open'));
+      const layer = [$('confirm-modal'), $('integration-drawer'), $('sticker-drawer'), $('sidebar')].find((el) => el?.classList.contains('open'));
       if (layer) {
         const controls = [...layer.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled)')].filter((el) => el.getClientRects().length);
         const first = controls[0], last = controls[controls.length - 1];
@@ -3124,6 +3220,7 @@ function bindEvents() {
       if ($('media-lightbox')?.classList.contains('open')) closeMediaLightbox();
       else if ($('confirm-modal').classList.contains('open')) closeConfirm(false);
       else if ($('history-modal')?.classList.contains('open')) closeHistoryModal();
+      else if ($('integration-drawer')?.classList.contains('open')) closeIntegrationDrawer();
       else if ($('sticker-drawer').classList.contains('open')) closeStickerDrawer();
       else setMobileSidebar(false);
     }
@@ -3150,10 +3247,85 @@ const INT_CAT_LABEL = {
   social: '跨平台社交',
 };
 
+function normalizeRegionOption(item) {
+  if (item && typeof item === 'object') {
+    return { value: String(item.value ?? ''), label: String(item.label ?? item.value ?? '') };
+  }
+  const s = String(item ?? '');
+  return { value: s, label: s };
+}
+
+function buildRegionCityOptionsHtml(cities, selectedVal) {
+  return (cities || []).map((raw) => {
+    const o = normalizeRegionOption(raw);
+    const sel = o.value === selectedVal ? ' selected' : '';
+    return `<option value="${esc(o.value)}"${sel}>${esc(o.label)}</option>`;
+  }).join('');
+}
+
 function renderConfigField(sid, f, currentVal, hostLocation) {
   const key = esc(f.key);
   const id = `int-cfg-${sid}-${key}`;
   const valStr = String(currentVal ?? f.default ?? '');
+  if (f.type === 'world_cascader') {
+    const dataUrl = String(f.data_url || `/api/integrations/${sid}/data/regions`);
+    const showSyncHint = valStr === '__sync_spacetime__';
+    const locLabel = hostLocation || '未填写（可在「合规与护栏 → 时空自知」设置）';
+    return `
+      <div class="world-cascader" data-wc-url="${esc(dataUrl)}" data-wc-value="${esc(valStr)}">
+        <label class="field-label" for="${id}-country">${esc(f.label)}</label>
+        <input id="${id}" type="hidden" data-int-cfg-key="${key}" value="${esc(valStr)}" />
+        <div class="world-cascader-grid">
+          <select id="${id}-country" class="select" aria-label="选择国家或地区" data-wc-level="country">
+            <option value="">加载全球行政区划中…</option>
+          </select>
+          <select class="select" aria-label="选择省或州" data-wc-level="prov" hidden></select>
+          <select class="select" aria-label="选择城市" data-wc-level="city" hidden></select>
+          <select class="select" aria-label="选择区或县" data-wc-level="area" hidden></select>
+        </div>
+        <div class="field-hint" data-int-sync-hint${showSyncHint ? '' : ' hidden'}>当前「时空自知」地点：${esc(locLabel)}</div>
+      </div>
+    `;
+  }
+  if (f.type === 'region_select') {
+    const regions = Array.isArray(f.regions) ? f.regions : [];
+    const refKey = `${sid}:${f.key}`;
+    state.intRegionDefs[refKey] = regions;
+    let matchedProv = regions[0]?.province || '';
+    let foundCity = false;
+    for (const r of regions) {
+      for (const raw of (r.cities || [])) {
+        const o = normalizeRegionOption(raw);
+        if (o.value === valStr) {
+          matchedProv = r.province;
+          foundCity = true;
+          break;
+        }
+      }
+      if (foundCity) break;
+    }
+    const provOptsHtml = regions.map((r) => {
+      const p = String(r.province || '');
+      return `<option value="${esc(p)}"${p === matchedProv ? ' selected' : ''}>${esc(p)}</option>`;
+    }).join('');
+    const curRegion = regions.find((r) => r.province === matchedProv) || regions[0] || { cities: [] };
+    let cityOptsHtml = buildRegionCityOptionsHtml(curRegion.cities || [], valStr);
+    if (valStr && !foundCity) {
+      cityOptsHtml = `<option value="${esc(valStr)}" selected>当前：${esc(valStr)}</option>` + cityOptsHtml;
+    }
+    const showSyncHint = valStr === '__sync_spacetime__';
+    const locLabel = hostLocation || '未填写（可在「合规与护栏 → 时空自知」设置）';
+    return `
+      <div class="region-field-wrap">
+        <label class="field-label" for="${id}">${esc(f.label)}</label>
+        <div class="region-select-row">
+          <select class="select" aria-label="选择省或大区" data-int-region-prov="${esc(refKey)}">${provOptsHtml}</select>
+          <select id="${id}" class="select" aria-label="选择城市" data-int-cfg-key="${key}">${cityOptsHtml}</select>
+        </div>
+        <div class="field-hint" data-int-sync-hint${showSyncHint ? '' : ' hidden'}>当前「时空自知」地点：${esc(locLabel)}</div>
+      </div>
+    `;
+  }
   if (f.type === 'select') {
     const allOpts = [];
     let bodyHtml = '';
@@ -3197,8 +3369,29 @@ function renderConfigField(sid, f, currentVal, hostLocation) {
   `;
 }
 
+function formatIntegrationSummary(it) {
+  if (it.last_error) return { text: `异常：${it.last_error}`, cls: 'is-error' };
+  if (it.cached_ambient) return { text: it.cached_ambient, cls: 'is-live' };
+  if (it.service_id === 'weather' && it.config?.city) {
+    const raw = String(it.config.city).trim();
+    if (raw === '__sync_spacetime__') {
+      return { text: '当前关注：自动跟随「时空自知」主人地点', cls: 'is-live' };
+    }
+    return { text: `当前关注：${raw.replace(/^CN\|/, '').replace(/\|/g, '·')}`, cls: '' };
+  }
+  if (it.auth_mode === 'qr_cookie') {
+    const hasSecrets = Object.keys(it.secrets_masked || {}).length > 0;
+    return {
+      text: hasSecrets ? '已绑定账号凭据 · 点「详细设置」管理或测试' : '免登录基础能力可用 · 点「详细设置」扫码绑定账号',
+      cls: '',
+    };
+  }
+  return { text: it.description || '', cls: '' };
+}
+
 function renderIntegrations(data) {
   const items = Array.isArray(data?.items) ? data.items : [];
+  state.intItems = items;
   const installedCount = data?.installed_count ?? items.length;
   const enabledCount = data?.enabled_count ?? 0;
   state.intHostLocation = String(data?.host_user_location || '');
@@ -3211,7 +3404,7 @@ function renderIntegrations(data) {
   const listEl = $('integrations-list');
   if (listEl) {
     if (!items.length) {
-      listEl.innerHTML = '<div class="empty-state">暂未安装任何扩展插件，可在下方「插件市场 · 按需下载」一键获取。</div>';
+      listEl.innerHTML = '<div class="empty-state">暂未安装任何拓展功能，可在下方「可选拓展功能」按需点击安装。</div>';
     } else {
       listEl.innerHTML = items.map((it) => {
         const sid = esc(it.service_id);
@@ -3220,74 +3413,57 @@ function renderIntegrations(data) {
         const authTag = INT_AUTH_LABEL[it.auth_mode] || it.auth_mode || '标准';
         const statusCls = it.last_error ? 'warn' : (it.enabled ? 'ok' : '');
         const statusTxt = it.last_error ? '异常' : (it.enabled ? '已启用' : '未启用');
-        const cfgInputs = (it.config_schema || []).map((f) =>
-          renderConfigField(sid, f, it.config?.[f.key], state.intHostLocation)
-        ).join('');
-        const secInputs = (it.secret_fields || []).map((f) => {
-          const masked = it.secrets_masked?.[f.key] || '';
-          return `
-            <div>
-              <label class="field-label" for="int-sec-${sid}-${esc(f.key)}">${esc(f.label)}${masked ? `（已保存：${esc(masked)}）` : ''}</label>
-              <input id="int-sec-${sid}-${esc(f.key)}" class="input tabular" type="password" autocomplete="off" spellcheck="false" data-int-sec-key="${esc(f.key)}" placeholder="${esc(f.placeholder || '留空保存不覆盖已有密钥')}" />
-            </div>
-          `;
-        }).join('');
-        const actsHtml = (it.actions || []).map((a) => {
-          const pLabel = a.permission === 'owner_write' ? '主人写' : (a.permission === 'personal_read' ? '个人读' : '公共查');
-          const pCls = a.permission === 'owner_write' ? 'warn' : (a.permission === 'personal_read' ? 'gemini' : 'ok');
-          return `<span class="badge ${pCls}" title="${esc(a.description)}">${esc(a.name)} · ${pLabel}</span>`;
-        }).join('');
-        const cacheLine = it.cached_ambient || (it.last_error ? `最近错误：${it.last_error}` : '启用并保存后将自动后台刷新缓存（可点击下方「测试连通」立即查看）');
-        const hasSecrets = Object.keys(it.secrets_masked || {}).length > 0;
+        const summaryInfo = formatIntegrationSummary(it);
+        const usage = it.usage || {};
+        const totalActive = Number(usage.total_active) || 0;
+        const ambientHits = Number(usage.ambient_hits) || 0;
+        const usageBadgeHtml = totalActive > 0
+          ? `<span class="badge plugin-active tabular" title="主动调用 ${usage.action_calls || 0} 次 · 链接预解析 ${usage.enrich_hits || 0} 次">命中 ${totalActive} 次</span>`
+          : (ambientHits > 0
+            ? `<span class="badge plugin-ambient tabular" title="静默环境背景注入次数">背景 ${ambientHits} 次</span>`
+            : (it.enabled ? '<span class="badge" title="本次运行以来尚未在对话中触发">暂未触发</span>' : ''));
         const updateBtn = it.update_available
-          ? `<button type="button" class="btn btn-secondary btn-sm" data-int-install="${sid}">更新到 v${esc(it.latest_version)}</button>`
-          : '';
-        const qrBtn = it.auth_mode === 'qr_cookie'
-          ? `<button type="button" class="btn btn-secondary btn-sm" data-int-qr-start="${sid}">扫码登录</button>`
+          ? `<button type="button" class="btn btn-secondary btn-sm" data-int-install="${sid}">更新</button>`
           : '';
         return `
           <article class="integration-card" data-int-card="${sid}">
             <div class="integration-card-head">
-              <div>
+              <div style="min-width:0;">
                 <div class="row" style="gap:6px; flex-wrap:wrap;">
                   <strong>${esc(it.display_name)}</strong>
                   <span class="badge tabular">v${ver}</span>
                   <span class="badge ${statusCls}">${statusTxt}</span>
+                </div>
+                <div class="row" style="gap:6px; flex-wrap:wrap; margin-top:6px;">
                   <span class="badge gemini">${regionTag}</span>
                   <span class="badge">${esc(authTag)}</span>
+                  ${usageBadgeHtml}
                 </div>
-                <div class="integration-desc">${esc(it.description)}</div>
               </div>
-              <label class="toggle-switch" title="启用或停用 ${esc(it.display_name)}">
-                <input id="int-enabled-${sid}" type="checkbox" ${it.enabled ? 'checked' : ''} />
+              <label class="toggle-switch" title="快捷启用或停用 ${esc(it.display_name)}">
+                <input type="checkbox" aria-label="快捷启用 ${esc(it.display_name)}" data-int-quick-toggle="${sid}" ${it.enabled ? 'checked' : ''} />
                 <span class="toggle-slider"></span>
               </label>
             </div>
-            <div class="integration-form-body">
-              ${cfgInputs}
-              ${secInputs}
-              ${it.is_personal_ambient ? `
-                <label class="mem-pin-check" style="align-self:flex-start;">
-                  <input id="int-group-${sid}" type="checkbox" ${it.allow_in_group ? 'checked' : ''} />
-                  <span>允许群聊感知状态（关闭时仅主人私聊可见）</span>
-                </label>
-              ` : ''}
-            </div>
-            <div class="int-cache-preview">${esc(cacheLine)}</div>
-            ${actsHtml ? `<div class="row" style="gap:6px; flex-wrap:wrap;">${actsHtml}</div>` : ''}
-            <div class="cred-actions-row">
-              <button type="button" class="btn btn-primary btn-sm" data-int-save="${sid}">保存配置</button>
-              <button type="button" class="btn btn-secondary btn-sm" data-int-test="${sid}">测试连通</button>
-              ${qrBtn}
+            <div class="int-summary-line ${summaryInfo.cls}">${esc(summaryInfo.text)}</div>
+            <div class="int-card-foot">
+              <button type="button" class="btn btn-primary btn-sm" data-int-open="${sid}">详细设置</button>
               ${updateBtn}
-              ${(it.secret_fields || []).length && hasSecrets ? `<button type="button" class="btn btn-danger btn-sm" data-int-clear="${sid}">清除凭据</button>` : ''}
-              <button type="button" class="btn btn-danger btn-sm" data-int-uninstall="${sid}" style="margin-left:auto;">卸载插件</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-int-uninstall="${sid}" style="margin-left:auto;">卸载</button>
             </div>
-            ${it.auth_mode === 'qr_cookie' ? `<div id="int-qr-box-${sid}" class="int-qr-box" hidden></div>` : ''}
-            <div id="int-test-result-${sid}" class="cred-test-result" hidden></div>
           </article>
         `;
       }).join('');
+    }
+  }
+
+  // 若详细设置抽屉正打开，同步更新头部徽章与实时缓存预览（不覆盖未保存输入）
+  if (state.activeIntDrawerId) {
+    const activeItem = items.find((x) => x.service_id === state.activeIntDrawerId);
+    if (!activeItem) {
+      closeIntegrationDrawer();
+    } else {
+      updateIntegrationDrawerMeta(activeItem);
     }
   }
 
@@ -3308,21 +3484,353 @@ function renderIntegrations(data) {
   }
 }
 
-function renderIntegrationCatalog(cat) {
-  const gridEl = $('integrations-catalog-grid');
-  const srcBadge = $('int-catalog-source');
-  if (srcBadge) {
-    if (!cat) {
-      srcBadge.textContent = '待同步';
-      srcBadge.className = 'badge';
-    } else if (cat.source === 'remote') {
-      srcBadge.textContent = 'GitHub 在线源';
-      srcBadge.className = 'badge ok';
-    } else {
-      srcBadge.textContent = '本地兜底源';
-      srcBadge.className = 'badge warn';
+function formatIntegrationUsageText(usage) {
+  const u = usage || {};
+  const act = Number(u.action_calls) || 0;
+  const enr = Number(u.enrich_hits) || 0;
+  const amb = Number(u.ambient_hits) || 0;
+  let line = `运行期统计：主动调用 ${act} 次 · 链接预解析 ${enr} 次 · 背景注入 ${amb} 次`;
+  if (u.last_used_at) {
+    const dt = new Date(Number(u.last_used_at) * 1000);
+    const tStr = Number.isNaN(dt.getTime()) ? '' : dt.toLocaleTimeString('zh-CN', { hour12: false });
+    const lbl = u.last_used_label || u.last_used_kind || '调用';
+    const stTag = u.last_used_ok === false ? '（未执行）' : '';
+    if (tStr) line += ` · 最近：${tStr} · ${lbl}${stTag}`;
+  }
+  return line;
+}
+
+function updateIntegrationDrawerMeta(it) {
+  const verEl = $('int-drawer-ver');
+  const stEl = $('int-drawer-status');
+  if ($('int-drawer-title')) $('int-drawer-title').textContent = it.display_name || it.service_id;
+  if (verEl) verEl.textContent = `v${it.plugin_version || '1.0.0'}`;
+  if (stEl) {
+    stEl.textContent = it.last_error ? '异常' : (it.enabled ? '已启用' : '未启用');
+    stEl.className = `badge ${it.last_error ? 'warn' : (it.enabled ? 'ok' : '')}`;
+  }
+  const cacheEl = $('int-drawer-cache-preview');
+  if (cacheEl) {
+    cacheEl.textContent = it.cached_ambient || (it.last_error ? `最近错误：${it.last_error}` : '保存并启用后将自动刷新缓存（也可点左下角「测试连通」立即查看）');
+  }
+  const usageEl = $('int-drawer-usage');
+  if (usageEl) {
+    usageEl.textContent = formatIntegrationUsageText(it.usage);
+  }
+}
+
+function renderIntegrationDrawer(it) {
+  const body = $('int-drawer-body');
+  if (!body || !it) return;
+  const sid = esc(it.service_id);
+  updateIntegrationDrawerMeta(it);
+
+  const cfgInputs = (it.config_schema || []).map((f) =>
+    renderConfigField(sid, f, it.config?.[f.key], state.intHostLocation)
+  ).join('');
+  const secInputs = (it.secret_fields || []).map((f) => {
+    const masked = it.secrets_masked?.[f.key] || '';
+    return `
+      <div>
+        <label class="field-label" for="int-sec-${sid}-${esc(f.key)}">${esc(f.label)}${masked ? `（已保存：${esc(masked)}）` : ''}</label>
+        <input id="int-sec-${sid}-${esc(f.key)}" class="input tabular" type="password" autocomplete="off" spellcheck="false" data-int-sec-key="${esc(f.key)}" placeholder="${esc(f.placeholder || '留空保存不覆盖已有密钥')}" />
+      </div>
+    `;
+  }).join('');
+  const hasSecrets = Object.keys(it.secrets_masked || {}).length > 0;
+  const actsHtml = (it.actions || []).map((a) => {
+    const pLabel = a.permission === 'owner_write' ? '主人写' : (a.permission === 'personal_read' ? '个人读' : '公共查');
+    const pCls = a.permission === 'owner_write' ? 'warn' : (a.permission === 'personal_read' ? 'gemini' : 'ok');
+    return `<span class="badge ${pCls}" title="${esc(a.description)}">${esc(a.name)} · ${pLabel}</span>`;
+  }).join('');
+  const cacheLine = it.cached_ambient || (it.last_error ? `最近错误：${it.last_error}` : '保存并启用后将自动刷新缓存（也可点左下角「测试连通」立即查看）');
+  const showAuthSection = it.auth_mode === 'qr_cookie' || (it.secret_fields || []).length > 0;
+
+  body.innerHTML = `
+    <div class="int-drawer-section">
+      <div class="row-between" style="gap:10px;">
+        <h4 class="int-drawer-section-title">基础状态与隐私</h4>
+        <label class="toggle-switch" title="启用或停用 ${esc(it.display_name)}">
+          <input id="int-enabled-${sid}" type="checkbox" ${it.enabled ? 'checked' : ''} />
+          <span class="toggle-slider"></span>
+        </label>
+      </div>
+      <div class="integration-desc" style="margin-top:0;">${esc(it.description)}</div>
+      ${it.is_personal_ambient ? `
+        <label class="mem-pin-check" style="align-self:flex-start;">
+          <input id="int-group-${sid}" type="checkbox" ${it.allow_in_group ? 'checked' : ''} />
+          <span>允许群聊感知状态（关闭时仅主人私聊可见）</span>
+        </label>
+      ` : ''}
+    </div>
+
+    ${cfgInputs ? `
+      <div class="int-drawer-section">
+        <h4 class="int-drawer-section-title">参数配置</h4>
+        <div class="integration-form-body">${cfgInputs}</div>
+      </div>
+    ` : ''}
+
+    ${showAuthSection ? `
+      <div class="int-drawer-section">
+        <div class="row-between" style="gap:8px; flex-wrap:wrap;">
+          <h4 class="int-drawer-section-title">账号授权与凭据</h4>
+          <div class="row" style="gap:6px;">
+            ${it.auth_mode === 'qr_cookie' ? `<button type="button" class="btn btn-secondary btn-sm" data-int-qr-start="${sid}">扫码登录</button>` : ''}
+            ${hasSecrets ? `<button type="button" class="btn btn-danger btn-sm" data-int-clear="${sid}">清除凭据</button>` : ''}
+          </div>
+        </div>
+        ${it.auth_mode === 'qr_cookie' ? `<div id="int-qr-box-${sid}" class="int-qr-box" hidden></div>` : ''}
+        ${secInputs ? `
+          <details class="advanced-fold">
+            <summary class="advanced-fold-summary">
+              <span>手动录入凭据 / 查看脱敏状态</span>
+              <span class="badge ${hasSecrets ? 'ok' : ''}">${hasSecrets ? '已保存' : '未录入'}</span>
+            </summary>
+            <div class="advanced-fold-body" style="display:flex; flex-direction:column; gap:10px;">
+              ${secInputs}
+            </div>
+          </details>
+        ` : ''}
+      </div>
+    ` : ''}
+
+    <div class="int-drawer-section">
+      <h4 class="int-drawer-section-title">实时状态与开放能力</h4>
+      <div id="int-drawer-usage" class="int-usage-box tabular">${esc(formatIntegrationUsageText(it.usage))}</div>
+      <div id="int-drawer-cache-preview" class="int-cache-preview">${esc(cacheLine)}</div>
+      ${actsHtml ? `<div class="row" style="gap:6px; flex-wrap:wrap;">${actsHtml}</div>` : ''}
+      <div id="int-test-result-${sid}" class="cred-test-result" hidden></div>
+    </div>
+  `;
+  hydrateWorldCascaders();
+}
+
+function openIntegrationDrawer(serviceId) {
+  const it = (state.intItems || []).find((x) => x.service_id === serviceId);
+  if (!it) return;
+  stopAllQrPolls();
+  state.activeIntDrawerId = serviceId;
+  renderIntegrationDrawer(it);
+  const drawer = $('integration-drawer');
+  if (drawer) {
+    drawer.inert = false;
+    drawer.setAttribute('aria-hidden', 'false');
+    drawer.classList.add('open');
+  }
+  $('backdrop')?.classList.add('open');
+  setTimeout(() => $('btn-close-int-drawer')?.focus(), 50);
+}
+
+function closeIntegrationDrawer() {
+  stopAllQrPolls();
+  state.activeIntDrawerId = null;
+  const drawer = $('integration-drawer');
+  if (drawer) {
+    drawer.classList.remove('open');
+    drawer.setAttribute('aria-hidden', 'true');
+    drawer.inert = true;
+  }
+  if (
+    !$('sticker-drawer')?.classList.contains('open')
+    && !$('confirm-modal')?.classList.contains('open')
+    && !$('sidebar')?.classList.contains('open')
+  ) {
+    $('backdrop')?.classList.remove('open');
+  }
+}
+
+async function quickToggleIntegration(serviceId, enabled) {
+  try {
+    const res = await api(`/api/integrations/${encodeURIComponent(serviceId)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ config: { enabled: !!enabled } }),
+    });
+    if (res.summary) renderIntegrations(res.summary);
+    showToast(`${enabled ? '已启用' : '已停用'}「${res.item?.display_name || serviceId}」`, 'ok');
+  } catch (e) {
+    showToast(`切换失败：${e.message}`, 'err');
+    await loadIntegrations();
+  }
+}
+
+function parseWcValue(raw, data) {
+  const s = String(raw || '').trim();
+  const cnPca = data?.cn_pca || {};
+  if (!s || s === '__sync_spacetime__') {
+    return { country: s === '__sync_spacetime__' ? '__sync_spacetime__' : 'CN', prov: '北京市', city: '市辖区', area: '' };
+  }
+  if (s.includes('|')) {
+    const parts = s.split('|').map((p) => p.trim());
+    const cc = (parts[0] || '').toUpperCase();
+    if (cc === 'CN') {
+      const prov = parts[1] || '';
+      let city = parts[2] || '';
+      let area = parts[3] || '';
+      const citiesMap = cnPca[prov] || {};
+      if (city && !citiesMap[city] && citiesMap['市辖区'] && (citiesMap['市辖区'] || []).includes(city)) {
+        area = city;
+        city = '市辖区';
+      }
+      return { country: 'CN', prov, city, area };
+    }
+    return { country: cc, prov: parts[1] || '', city: '', area: '' };
+  }
+  // 兼容旧纯文本值（如 "常州"、"北京"、"杭州"）
+  for (const [prov, citiesMap] of Object.entries(cnPca)) {
+    const bareProv = prov.replace(/(省|市|特别行政区|自治区)$/, '');
+    if (s === prov || s === bareProv) {
+      const keys = Object.keys(citiesMap || {});
+      return { country: 'CN', prov, city: keys.includes('市辖区') ? '市辖区' : (keys[0] || ''), area: '' };
+    }
+    for (const [city, areas] of Object.entries(citiesMap || {})) {
+      const bareCity = city.replace(/(市|盟|州|地区)$/, '');
+      if (s === city || s === bareCity) {
+        return { country: 'CN', prov, city, area: '' };
+      }
+      for (const a of (areas || [])) {
+        if (s === a) return { country: 'CN', prov, city, area: a };
+      }
     }
   }
+  return { country: 'CN', prov: '北京市', city: '市辖区', area: '', legacyLabel: s };
+}
+
+function fillSelectOptions(sel, items, selected) {
+  sel.innerHTML = items.map((it) => {
+    const v = String(it.value ?? '');
+    const l = String(it.label ?? v);
+    return `<option value="${esc(v)}"${v === selected ? ' selected' : ''}>${esc(l)}</option>`;
+  }).join('');
+}
+
+function applyWorldCascaderUI(wrap, data, selState) {
+  const cSel = wrap.querySelector('[data-wc-level="country"]');
+  const pSel = wrap.querySelector('[data-wc-level="prov"]');
+  const mSel = wrap.querySelector('[data-wc-level="city"]');
+  const aSel = wrap.querySelector('[data-wc-level="area"]');
+  const hiddenInp = wrap.querySelector('input[data-int-cfg-key]');
+  const syncHint = wrap.querySelector('[data-int-sync-hint]');
+  if (!cSel || !pSel || !mSel || !aSel || !hiddenInp) return;
+
+  const countries = Array.isArray(data?.countries) ? data.countries : [];
+  const cnPca = data?.cn_pca || {};
+  const country = selState.country || 'CN';
+  fillSelectOptions(
+    cSel,
+    countries.map((c) => ({ value: c.c, label: c.n })),
+    country,
+  );
+  if (syncHint) syncHint.hidden = country !== '__sync_spacetime__';
+
+  if (country === '__sync_spacetime__') {
+    pSel.hidden = true;
+    mSel.hidden = true;
+    aSel.hidden = true;
+    hiddenInp.value = '__sync_spacetime__';
+    wrap.dataset.wcValue = hiddenInp.value;
+    return;
+  }
+
+  if (country === 'CN') {
+    const provNames = Object.keys(cnPca);
+    const prov = provNames.includes(selState.prov) ? selState.prov : (provNames[0] || '');
+    fillSelectOptions(pSel, provNames.map((p) => ({ value: p, label: p })), prov);
+    pSel.hidden = false;
+
+    const citiesMap = cnPca[prov] || {};
+    const cityKeys = Object.keys(citiesMap);
+    const isDirectMunicipality = cityKeys.length === 1 && cityKeys[0] === '市辖区';
+    if (isDirectMunicipality) {
+      mSel.hidden = true;
+      const areas = citiesMap['市辖区'] || [];
+      const area = areas.includes(selState.area) ? selState.area : '';
+      fillSelectOptions(
+        aSel,
+        [{ value: '', label: '全市（默认）' }, ...areas.map((a) => ({ value: a, label: a }))],
+        area,
+      );
+      aSel.hidden = !areas.length;
+      hiddenInp.value = area ? `CN|${prov}|${area}` : `CN|${prov}`;
+    } else {
+      const city = cityKeys.includes(selState.city) ? selState.city : (cityKeys[0] || '');
+      fillSelectOptions(mSel, cityKeys.map((c) => ({ value: c, label: c })), city);
+      mSel.hidden = !cityKeys.length;
+      const areas = citiesMap[city] || [];
+      const area = areas.includes(selState.area) ? selState.area : '';
+      if (areas.length) {
+        fillSelectOptions(
+          aSel,
+          [{ value: '', label: '全市（默认）' }, ...areas.map((a) => ({ value: a, label: a }))],
+          area,
+        );
+        aSel.hidden = false;
+      } else {
+        aSel.hidden = true;
+      }
+      hiddenInp.value = area ? `CN|${prov}|${city}|${area}` : `CN|${prov}|${city}`;
+    }
+    wrap.dataset.wcValue = hiddenInp.value;
+    return;
+  }
+
+  // 其他国家：展示州/省（若该国有）
+  const cObj = countries.find((c) => c.c === country);
+  const states = Array.isArray(cObj?.s) ? cObj.s : [];
+  mSel.hidden = true;
+  aSel.hidden = true;
+  if (states.length) {
+    const stateNames = states.map((s) => String(s[0] || '')).filter(Boolean);
+    const prov = stateNames.includes(selState.prov) ? selState.prov : stateNames[0];
+    fillSelectOptions(pSel, stateNames.map((n) => ({ value: n, label: n })), prov);
+    pSel.hidden = false;
+    hiddenInp.value = `${country}|${prov}`;
+  } else {
+    pSel.hidden = true;
+    hiddenInp.value = country;
+  }
+  wrap.dataset.wcValue = hiddenInp.value;
+}
+
+function handleWorldCascaderChange(wrap, level) {
+  const url = wrap.dataset.wcUrl || '';
+  const data = state.cascaderCache?.[url];
+  if (!data) return;
+  const cSel = wrap.querySelector('[data-wc-level="country"]');
+  const pSel = wrap.querySelector('[data-wc-level="prov"]');
+  const mSel = wrap.querySelector('[data-wc-level="city"]');
+  const aSel = wrap.querySelector('[data-wc-level="area"]');
+  const next = {
+    country: cSel?.value || 'CN',
+    prov: level === 'country' ? '' : (pSel?.value || ''),
+    city: (level === 'country' || level === 'prov') ? '' : (mSel?.value || ''),
+    area: (level === 'area') ? (aSel?.value || '') : '',
+  };
+  applyWorldCascaderUI(wrap, data, next);
+}
+
+async function hydrateWorldCascaders() {
+  const wraps = [...document.querySelectorAll('.world-cascader')];
+  for (const wrap of wraps) {
+    const url = wrap.dataset.wcUrl || '';
+    if (!url) continue;
+    try {
+      if (!state.cascaderCache[url]) {
+        state.cascaderCache[url] = await api(url);
+      }
+      const data = state.cascaderCache[url];
+      const parsed = parseWcValue(wrap.dataset.wcValue || '', data);
+      applyWorldCascaderUI(wrap, data, parsed);
+    } catch (e) {
+      const cSel = wrap.querySelector('[data-wc-level="country"]');
+      if (cSel) cSel.innerHTML = `<option value="">加载地区数据失败：${esc(e.message)}</option>`;
+    }
+  }
+}
+
+function renderIntegrationCatalog(cat) {
+  const gridEl = $('integrations-catalog-grid');
   if (!gridEl) return;
   const all = Array.isArray(cat?.plugins) ? cat.plugins : [];
   const flt = state.intCatalogFilter || 'all';
@@ -3333,13 +3841,13 @@ function renderIntegrationCatalog(cat) {
     return true;
   });
   if (!list.length) {
-    gridEl.innerHTML = '<div class="empty-state">当前筛选下暂无插件</div>';
+    gridEl.innerHTML = '<div class="empty-state">当前筛选下暂无拓展功能</div>';
     return;
   }
   gridEl.innerHTML = list.map((p) => {
     const pid = esc(p.plugin_id);
     const isAvail = p.status === 'available';
-    const catLabel = INT_CAT_LABEL[p.category] || '扩展';
+    const catLabel = INT_CAT_LABEL[p.category] || '拓展';
     const authLabel = INT_AUTH_LABEL[p.auth_mode] || p.auth_mode || '标准';
     let statusBadge = '<span class="badge">规划中</span>';
     let actionHtml = '<button type="button" class="btn btn-secondary btn-sm" disabled>即将推出</button>';
@@ -3354,7 +3862,7 @@ function renderIntegrationCatalog(cat) {
       actionHtml = `<button type="button" class="btn btn-danger btn-sm" data-cat-uninstall="${pid}">卸载</button>`;
     } else if (isAvail) {
       statusBadge = `<span class="badge ok tabular">可安装 v${esc(p.version)}</span>`;
-      actionHtml = `<button type="button" class="btn btn-primary btn-sm" data-cat-install="${pid}">下载安装</button>`;
+      actionHtml = `<button type="button" class="btn btn-primary btn-sm" data-cat-install="${pid}">安装功能</button>`;
     }
     return `
       <article class="catalog-card ${isAvail ? 'is-available' : ''}">
@@ -3391,7 +3899,7 @@ async function loadIntegrationCatalog(forceRemote = false) {
     state.intCatalog = data;
     renderIntegrationCatalog(data);
     if (forceRemote) {
-      showToast(data.source === 'remote' ? '已刷新 GitHub 在线插件市场' : '已回退读取本地插件目录', data.source === 'remote' ? 'ok' : 'info');
+      showToast(data.source === 'remote' ? '已检查到最新远端拓展目录' : '远端暂不可达，已继续使用随仓库内置目录', data.source === 'remote' ? 'ok' : 'info');
     }
   } catch (e) {
     showToast(`加载插件市场失败：${e.message}`, 'err');
@@ -3413,7 +3921,7 @@ async function installCatalogPlugin(pluginId) {
       state.intCatalog = res.catalog;
       renderIntegrationCatalog(res.catalog);
     }
-    showToast(`已安装「${res.item?.display_name || pluginId}」v${res.item?.plugin_version || ''}（可在上方启用）`, 'ok');
+    showToast(`已安装并启用「${res.item?.display_name || pluginId}」v${res.item?.plugin_version || ''}`, 'ok');
   } catch (e) {
     showToast(`安装插件失败：${e.message}`, 'err');
   }
@@ -3459,7 +3967,7 @@ async function uploadPluginZip() {
       state.intCatalog = res.catalog;
       renderIntegrationCatalog(res.catalog);
     }
-    showToast(`已导入并加载插件「${res.item?.display_name || ''}」`, 'ok');
+    showToast(`已导入并启用「${res.item?.display_name || ''}」`, 'ok');
   } catch (e) {
     showToast(`上传安装失败：${e.message}`, 'err');
   } finally {
@@ -3488,7 +3996,7 @@ async function installPluginFromUrl() {
       state.intCatalog = res.catalog;
       renderIntegrationCatalog(res.catalog);
     }
-    showToast(`已从链接安装插件「${res.item?.display_name || ''}」`, 'ok');
+    showToast(`已从链接安装并启用「${res.item?.display_name || ''}」`, 'ok');
   } catch (e) {
     showToast(`链接安装失败：${e.message}`, 'err');
   } finally {
@@ -3497,18 +4005,20 @@ async function installPluginFromUrl() {
 }
 
 async function saveIntegrationCard(serviceId) {
-  const card = document.querySelector(`[data-int-card="${serviceId}"]`);
-  if (!card) return;
+  const scopeEl = state.activeIntDrawerId === serviceId
+    ? $('int-drawer-body')
+    : document.querySelector(`[data-int-card="${serviceId}"]`);
+  if (!scopeEl) return;
   const cfg = {
     enabled: !!$(`int-enabled-${serviceId}`)?.checked,
   };
   const grpEl = $(`int-group-${serviceId}`);
   if (grpEl) cfg.allow_in_group = !!grpEl.checked;
-  card.querySelectorAll('[data-int-cfg-key]').forEach((inp) => {
+  scopeEl.querySelectorAll('[data-int-cfg-key]').forEach((inp) => {
     cfg[inp.dataset.intCfgKey] = inp.value.trim();
   });
   const secrets = {};
-  card.querySelectorAll('[data-int-sec-key]').forEach((inp) => {
+  scopeEl.querySelectorAll('[data-int-sec-key]').forEach((inp) => {
     const val = inp.value.trim();
     if (val) secrets[inp.dataset.intSecKey] = val;
   });
@@ -3521,6 +4031,9 @@ async function saveIntegrationCard(serviceId) {
       body: JSON.stringify(payload),
     });
     if (res.summary) renderIntegrations(res.summary);
+    if (state.activeIntDrawerId === serviceId && res.item) {
+      renderIntegrationDrawer(res.item);
+    }
     showToast(`已保存「${res.item?.display_name || serviceId}」配置`, 'ok');
   } catch (e) {
     showToast(`保存失败：${e.message}`, 'err');
@@ -3637,6 +4150,9 @@ async function clearIntegrationSecrets(serviceId) {
   try {
     const res = await api(`/api/integrations/${encodeURIComponent(serviceId)}/secrets`, { method: 'DELETE' });
     if (res.summary) renderIntegrations(res.summary);
+    if (state.activeIntDrawerId === serviceId && res.item) {
+      renderIntegrationDrawer(res.item);
+    }
     showToast('已清除该连接的凭据', 'ok');
   } catch (e) {
     showToast(`清除失败：${e.message}`, 'err');

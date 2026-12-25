@@ -1,10 +1,12 @@
-"""零申请实时天气与空气质量插件（Open-Meteo，固定省/市下拉选择 + 支持跟随「时空自知」地点）。"""
+"""实时天气与空气质量拓展（Open-Meteo）：全球「国家 → 省/州 → 市 → 区/县」四级联动行政区划。"""
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
+from pathlib import Path
 from typing import Any, Callable
 
 import aiohttp
@@ -22,137 +24,155 @@ logger = logging.getLogger(__name__)
 
 SYNC_SPACETIME_VALUE = "__sync_spacetime__"
 
-# 固定城市坐标库（57 个常用国内各大区、港澳台与海外城市，零地理编码瞬时命中）
+# 常用城市瞬时坐标表（跳过地理编码，零延迟命中）
 _FIXED_CITY_COORDS: dict[str, tuple[float, float, str]] = {
-    # 直辖市
     "北京": (39.9042, 116.4074, "北京市"),
     "上海": (31.2304, 121.4737, "上海市"),
     "天津": (39.3434, 117.3616, "天津市"),
     "重庆": (29.5630, 106.5516, "重庆市"),
-    # 华东
-    "杭州": (30.2741, 120.1551, "杭州市"),
-    "南京": (32.0603, 118.7969, "南京市"),
-    "苏州": (31.2989, 120.5853, "苏州市"),
-    "无锡": (31.4912, 120.3119, "无锡市"),
-    "宁波": (29.8683, 121.5440, "宁波市"),
-    "温州": (27.9943, 120.6994, "温州市"),
-    "合肥": (31.8206, 117.2272, "合肥市"),
-    "福州": (26.0745, 119.2965, "福州市"),
-    "厦门": (24.4798, 118.0894, "厦门市"),
-    "济南": (36.6512, 117.1201, "济南市"),
-    "青岛": (36.0671, 120.3826, "青岛市"),
-    "南昌": (28.6829, 115.8582, "南昌市"),
-    # 华南
-    "广州": (23.1291, 113.2644, "广州市"),
-    "深圳": (22.5431, 114.0579, "深圳市"),
-    "东莞": (23.0207, 113.7518, "东莞市"),
-    "佛山": (23.0215, 113.1214, "佛山市"),
-    "珠海": (22.2710, 113.5767, "珠海市"),
-    "南宁": (22.8170, 108.3665, "南宁市"),
-    "海口": (20.0440, 110.1983, "海口市"),
-    "三亚": (18.2528, 109.5120, "三亚市"),
-    # 华北与东北
-    "石家庄": (38.0428, 114.5149, "石家庄市"),
-    "太原": (37.8706, 112.5489, "太原市"),
-    "呼和浩特": (40.8424, 111.7492, "呼和浩特市"),
-    "沈阳": (41.8057, 123.4315, "沈阳市"),
-    "大连": (38.9140, 121.6147, "大连市"),
-    "长春": (43.8171, 125.3235, "长春市"),
-    "哈尔滨": (45.8038, 126.5349, "哈尔滨市"),
-    # 华中
-    "武汉": (30.5928, 114.3055, "武汉市"),
-    "长沙": (28.2282, 112.9388, "长沙市"),
-    "郑州": (34.7466, 113.6253, "郑州市"),
-    # 西南与西北
-    "成都": (30.5728, 104.0668, "成都市"),
-    "昆明": (24.8801, 102.8329, "昆明市"),
-    "贵阳": (26.6470, 106.6302, "贵阳市"),
-    "拉萨": (29.6525, 91.1721, "拉萨市"),
-    "西安": (34.3416, 108.9398, "西安市"),
-    "兰州": (36.0611, 103.8343, "兰州市"),
-    "西宁": (36.6171, 101.7782, "西宁市"),
-    "银川": (38.4872, 106.2309, "银川市"),
-    "乌鲁木齐": (43.8256, 87.6168, "乌鲁木齐市"),
-    # 港澳台
+    "杭州": (30.2741, 120.1551, "浙江省·杭州市"),
+    "南京": (32.0603, 118.7969, "江苏省·南京市"),
+    "苏州": (31.2989, 120.5853, "江苏省·苏州市"),
+    "无锡": (31.4912, 120.3119, "江苏省·无锡市"),
+    "常州": (31.7736, 119.9540, "江苏省·常州市"),
+    "徐州": (34.2044, 117.2839, "江苏省·徐州市"),
+    "南通": (32.0303, 120.8747, "江苏省·南通市"),
+    "宁波": (29.8683, 121.5440, "浙江省·宁波市"),
+    "温州": (27.9943, 120.6994, "浙江省·温州市"),
+    "合肥": (31.8206, 117.2272, "安徽省·合肥市"),
+    "福州": (26.0745, 119.2965, "福建省·福州市"),
+    "厦门": (24.4798, 118.0894, "福建省·厦门市"),
+    "济南": (36.6512, 117.1201, "山东省·济南市"),
+    "青岛": (36.0671, 120.3826, "山东省·青岛市"),
+    "南昌": (28.6829, 115.8582, "江西省·南昌市"),
+    "广州": (23.1291, 113.2644, "广东省·广州市"),
+    "深圳": (22.5431, 114.0579, "广东省·深圳市"),
+    "东莞": (23.0207, 113.7518, "广东省·东莞市"),
+    "佛山": (23.0215, 113.1214, "广东省·佛山市"),
+    "珠海": (22.2710, 113.5767, "广东省·珠海市"),
+    "南宁": (22.8170, 108.3665, "广西·南宁市"),
+    "海口": (20.0440, 110.1983, "海南省·海口市"),
+    "三亚": (18.2528, 109.5120, "海南省·三亚市"),
+    "石家庄": (38.0428, 114.5149, "河北省·石家庄市"),
+    "太原": (37.8706, 112.5489, "山西省·太原市"),
+    "呼和浩特": (40.8424, 111.7492, "内蒙古·呼和浩特市"),
+    "沈阳": (41.8057, 123.4315, "辽宁省·沈阳市"),
+    "大连": (38.9140, 121.6147, "辽宁省·大连市"),
+    "长春": (43.8171, 125.3235, "吉林省·长春市"),
+    "哈尔滨": (45.8038, 126.5349, "黑龙江·哈尔滨市"),
+    "武汉": (30.5928, 114.3055, "湖北省·武汉市"),
+    "长沙": (28.2282, 112.9388, "湖南省·长沙市"),
+    "郑州": (34.7466, 113.6253, "河南省·郑州市"),
+    "成都": (30.5728, 104.0668, "四川省·成都市"),
+    "昆明": (24.8801, 102.8329, "云南省·昆明市"),
+    "贵阳": (26.6470, 106.6302, "贵州省·贵阳市"),
+    "拉萨": (29.6525, 91.1721, "西藏·拉萨市"),
+    "西安": (34.3416, 108.9398, "陕西省·西安市"),
+    "兰州": (36.0611, 103.8343, "甘肃省·兰州市"),
+    "西宁": (36.6171, 101.7782, "青海省·西宁市"),
+    "银川": (38.4872, 106.2309, "宁夏·银川市"),
+    "乌鲁木齐": (43.8256, 87.6168, "新疆·乌鲁木齐市"),
     "香港": (22.3193, 114.1694, "香港"),
     "澳门": (22.1987, 113.5439, "澳门"),
-    "台北": (25.0330, 121.5654, "台北"),
-    "高雄": (22.6273, 120.3014, "高雄"),
-    # 常用海外
-    "东京": (35.6762, 139.6503, "东京"),
-    "大阪": (34.6937, 135.5023, "大阪"),
-    "首尔": (37.5665, 126.9780, "首尔"),
-    "新加坡": (1.3521, 103.8198, "新加坡"),
-    "吉隆坡": (3.1390, 101.6869, "吉隆坡"),
-    "曼谷": (13.7563, 100.5018, "曼谷"),
-    "悉尼": (-33.8688, 151.2093, "悉尼"),
-    "伦敦": (51.5072, -0.1276, "伦敦"),
-    "纽约": (40.7128, -74.0060, "纽约"),
-    "洛杉矶": (34.0522, -118.2437, "洛杉矶"),
-    "西雅图": (47.6062, -122.3321, "西雅图"),
+    "台北": (25.0330, 121.5654, "台湾省·台北市"),
+    "高雄": (22.6273, 120.3014, "台湾省·高雄市"),
 }
 
-CITY_GROUPS: list[dict[str, Any]] = [
-    {
-        "label": "智能联动",
-        "options": [
-            {"value": SYNC_SPACETIME_VALUE, "label": "自动跟随「时空自知」主人地点"},
-        ],
+_FALLBACK_DATA: dict[str, Any] = {
+    "countries": [
+        {"c": "__sync_spacetime__", "n": "自动跟随「时空自知」主人地点"},
+        {"c": "CN", "n": "中国", "g": [35.0, 105.0]},
+    ],
+    "cn_pca": {
+        "北京市": {"市辖区": ["东城区", "西城区", "海淀区"]},
+        "江苏省": {"常州市": ["天宁区", "钟楼区", "新北区", "武进区", "金坛区", "溧阳市"]},
     },
-    {
-        "label": "直辖市",
-        "options": [
-            {"value": c, "label": c} for c in ("北京", "上海", "天津", "重庆")
-        ],
-    },
-    {
-        "label": "华东",
-        "options": [
-            {"value": c, "label": c}
-            for c in ("杭州", "南京", "苏州", "无锡", "宁波", "温州", "合肥", "福州", "厦门", "济南", "青岛", "南昌")
-        ],
-    },
-    {
-        "label": "华南",
-        "options": [
-            {"value": c, "label": c}
-            for c in ("广州", "深圳", "东莞", "佛山", "珠海", "南宁", "海口", "三亚")
-        ],
-    },
-    {
-        "label": "华北与东北",
-        "options": [
-            {"value": c, "label": c}
-            for c in ("石家庄", "太原", "呼和浩特", "沈阳", "大连", "长春", "哈尔滨")
-        ],
-    },
-    {
-        "label": "华中",
-        "options": [
-            {"value": c, "label": c} for c in ("武汉", "长沙", "郑州")
-        ],
-    },
-    {
-        "label": "西南与西北",
-        "options": [
-            {"value": c, "label": c}
-            for c in ("成都", "昆明", "贵阳", "拉萨", "西安", "兰州", "西宁", "银川", "乌鲁木齐")
-        ],
-    },
-    {
-        "label": "港澳台",
-        "options": [
-            {"value": c, "label": c} for c in ("香港", "澳门", "台北", "高雄")
-        ],
-    },
-    {
-        "label": "常用海外",
-        "options": [
-            {"value": c, "label": c}
-            for c in ("东京", "大阪", "首尔", "新加坡", "吉隆坡", "曼谷", "悉尼", "伦敦", "纽约", "洛杉矶", "西雅图")
-        ],
-    },
-]
+}
+
+
+def _short_province_token(prov: str) -> str:
+    p = (prov or "").strip()
+    for suffix in ("壮族自治区", "回族自治区", "维吾尔自治区", "自治区", "特别行政区", "省", "市"):
+        if p.endswith(suffix):
+            return p[: -len(suffix)]
+    return p
+
+
+def _clean_city_name(raw: str) -> str:
+    s = (raw or "").strip()
+    if len(s) >= 3 and re.fullmatch(r"[\u4e00-\u9fff]+", s):
+        s = re.sub(r"[省市县区]$", "", s)
+    return s.strip()[:40]
+
+
+def _load_regions_data() -> tuple[
+    dict[str, Any],
+    dict[str, dict[str, Any]],
+    dict[tuple[str, str], tuple[float, float, str]],
+    dict[str, str],
+    tuple[str, ...],
+]:
+    path = Path(__file__).with_name("regions_data.json")
+    data = _FALLBACK_DATA
+    if path.is_file():
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and isinstance(loaded.get("countries"), list) and isinstance(loaded.get("cn_pca"), dict):
+                data = loaded
+        except (OSError, json.JSONDecodeError) as err:
+            logger.warning("读取 regions_data.json 失败，使用内置兜底表: %s", err)
+
+    countries_by_code: dict[str, dict[str, Any]] = {}
+    states_by_key: dict[tuple[str, str], tuple[float, float, str]] = {}
+    for entry in data.get("countries") or []:
+        if not isinstance(entry, dict):
+            continue
+        cc = str(entry.get("c") or "").strip().upper()
+        cname = str(entry.get("n") or cc).strip()
+        if not cc or cc == SYNC_SPACETIME_VALUE.upper():
+            continue
+        countries_by_code[cc] = entry
+        for st in entry.get("s") or []:
+            if isinstance(st, list) and len(st) >= 3 and st[1] is not None and st[2] is not None:
+                sname = str(st[0]).strip()
+                if sname:
+                    states_by_key[(cc, sname)] = (float(st[1]), float(st[2]), f"{cname}·{sname}")
+
+    cn_city_to_prov: dict[str, str] = {}
+    known_cities: set[str] = set(_FIXED_CITY_COORDS.keys())
+    for prov, cities_map in (data.get("cn_pca") or {}).items():
+        if not isinstance(cities_map, dict):
+            continue
+        short_prov = _short_province_token(prov)
+        if short_prov and prov.endswith("市"):
+            cn_city_to_prov[prov] = prov
+            cn_city_to_prov[short_prov] = prov
+            known_cities.add(short_prov)
+        for city_name in cities_map:
+            if city_name in ("市辖区", "县", "省直辖县级行政区划", "自治区直辖县级行政区划"):
+                continue
+            cn_city_to_prov[city_name] = prov
+            bare = _clean_city_name(city_name)
+            if bare and len(bare) >= 2:
+                cn_city_to_prov.setdefault(bare, prov)
+                known_cities.add(bare)
+
+    return (
+        data,
+        countries_by_code,
+        states_by_key,
+        cn_city_to_prov,
+        tuple(sorted(known_cities, key=len, reverse=True)),
+    )
+
+
+(
+    _REGIONS_DATA,
+    _WORLD_COUNTRIES_BY_CODE,
+    _WORLD_STATES_BY_KEY,
+    _CN_CITY_TO_PROV,
+    _ALL_KNOWN_CN_CITIES,
+) = _load_regions_data()
 
 _WMO_ZH: dict[int, str] = {
     0: "晴朗",
@@ -204,35 +224,51 @@ def describe_aqi(aqi: int | None) -> str:
     return f"AQI {aqi}(重度污染)"
 
 
-def _clean_city_name(raw: str) -> str:
-    s = (raw or "").strip()
-    s = re.sub(r"[省市县区]$", "", s) if len(s) >= 3 and re.fullmatch(r"[\u4e00-\u9fff]+", s) else s
-    return s.strip()[:40]
-
-
-def _match_fixed_city_from_location(location_text: str) -> str:
+def _match_city_from_location(location_text: str) -> str:
     text = (location_text or "").strip()
     if not text:
         return ""
-    # 按城市名长度倒序匹配，避免短名误命中
-    for city in sorted(_FIXED_CITY_COORDS.keys(), key=len, reverse=True):
+    for city in _ALL_KNOWN_CN_CITIES:
         if city in text:
             return city
     return ""
 
 
+def _parse_region_value(raw: str) -> dict[str, str]:
+    """解析结构化级联值（如 CN|江苏省|常州市|武进区、US|俄勒冈州、SG）或兼容旧纯文本城市名。"""
+    s = (raw or "").strip()
+    if not s:
+        return {"mode": "text", "text": "北京"}
+    if s == SYNC_SPACETIME_VALUE:
+        return {"mode": "sync"}
+    if "|" in s:
+        parts = [p.strip() for p in s.split("|")]
+        cc = parts[0].upper()
+        if cc == "CN":
+            prov = parts[1] if len(parts) >= 2 else ""
+            city = parts[2] if len(parts) >= 3 else ""
+            area = parts[3] if len(parts) >= 4 else ""
+            return {"mode": "cn", "country": "CN", "province": prov, "city": city, "area": area}
+        if cc in _WORLD_COUNTRIES_BY_CODE:
+            state = parts[1] if len(parts) >= 2 else ""
+            area = parts[2] if len(parts) >= 3 else ""
+            return {"mode": "world", "country": cc, "state": state, "area": area}
+    return {"mode": "text", "text": s}
+
+
 class WeatherIntegration(BaseIntegration):
-    """零申请免 Key 实时天气与空气质量感知（Open-Meteo，固定下拉 + 跟随「时空自知」）。"""
+    """实时天气与空气质量感知（Open-Meteo，全球国家-省州-市-区四级联动）。"""
 
     service_id = "weather"
     display_name = "实时天气与空气质量"
-    plugin_version = "1.1.0"
+    plugin_version = "1.3.0"
     region = "cn"
     auth_mode = "none"
     category = "companion"
     description = (
-        "零申请免 Key（Open-Meteo），通过固定省/市下拉列表或自动跟随「时空自知」主人地点，"
-        "感知实时气温、降雨概率、空气质量与穿衣带伞提醒；聊天内仍支持查询全球任意城市。"
+        "自动感知所在城市的实时气温、体感温度、今日高低温、降雨概率与空气质量（AQI），"
+        "天冷下雨或雾霾时在聊天中自然提醒穿衣带伞；支持全球「国家 → 省/州 → 市 → 区/县」级联选择，"
+        "也能随时查询任意城市或一句话切换关注地区。"
     )
     is_personal_ambient = True
 
@@ -246,34 +282,38 @@ class WeatherIntegration(BaseIntegration):
         return {
             "enabled": False,
             "allow_in_group": False,
-            "city": "北京",
+            "city": "CN|北京市|东城区",
         }
 
     def config_schema(self) -> list[dict[str, Any]]:
         return [
             {
                 "key": "city",
-                "label": "默认关注城市（固定列表选择，免手打出错）",
-                "type": "select",
-                "default": "北京",
-                "groups": CITY_GROUPS,
+                "label": "默认关注地区（国家 → 省/州 → 市 → 区/县 级联选择）",
+                "type": "world_cascader",
+                "default": "CN|北京市|东城区",
+                "data_url": "/api/integrations/weather/data/regions",
             }
         ]
+
+    def get_public_data(self, key: str) -> Any:
+        if key == "regions":
+            return _REGIONS_DATA
+        raise KeyError(f"天气拓展不存在数据项：{key}")
 
     def is_configured(self, config: dict[str, Any], secrets: dict[str, str]) -> bool:
         return bool(str(config.get("city") or "").strip())
 
     def _effective_city(self, config: dict[str, Any]) -> tuple[str, str]:
-        """解析最终查询的城市名，并返回可选的同步说明。"""
-        selected = str(config.get("city") or "北京").strip() or "北京"
+        selected = str(config.get("city") or "CN|北京市|东城区").strip() or "CN|北京市|东城区"
         if selected == SYNC_SPACETIME_VALUE:
             host_loc = self.host_user_location()
-            matched = _match_fixed_city_from_location(host_loc)
+            matched = _match_city_from_location(host_loc)
             if matched:
                 return matched, f"已从「时空自知」地点「{host_loc}」自动识别为「{matched}」"
             return (
                 "北京",
-                f"当前「时空自知」地点「{host_loc or '未填写'}」未包含具体城市，暂按「北京」兜底（建议在下拉框直接选定城市或细化时空地点）",
+                f"当前「时空自知」地点「{host_loc or '未填写'}」未包含具体城市，暂按「北京」兜底（建议在上方直接选定地区或细化时空地点）",
             )
         return selected, ""
 
@@ -281,64 +321,181 @@ class WeatherIntegration(BaseIntegration):
         return (
             ActionSpec(
                 name="query_city",
-                description="实时查询任意指定城市的当前天气、今日高低温、降雨概率与空气质量",
+                description="实时查询任意指定城市/地区的当前天气、今日高低温、降雨概率与空气质量",
                 permission=PERMISSION_PUBLIC_QUERY,
-                params_hint='{"city": "城市名，如 上海/东京"}',
+                params_hint='{"city": "城市名，如 常州/上海/Portland"}',
                 needs_followup=True,
             ),
             ActionSpec(
                 name="set_city",
                 description="将主人默认关注的天气城市切换为新城市并立即刷新状态",
                 permission=PERMISSION_OWNER_WRITE,
-                params_hint='{"city": "新城市名，如 杭州"}',
+                params_hint='{"city": "新城市名，如 常州/杭州"}',
                 needs_followup=False,
             ),
         )
+
+    async def _geocode_open_meteo(
+        self,
+        queries: list[str],
+        *,
+        cn_prov_hint: str = "",
+        prefer_cn: bool = False,
+    ) -> tuple[float, float, str] | None:
+        timeout = aiohttp.ClientTimeout(total=6.0)
+        url = "https://geocoding-api.open-meteo.com/v1/search"
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            for q_name in queries:
+                if not q_name:
+                    continue
+                params = {"name": q_name, "count": "8", "language": "zh", "format": "json"}
+                async with session.get(url, params=params) as resp:
+                    if resp.status != 200:
+                        continue
+                    payload = await resp.json()
+                hits = payload.get("results") or []
+                if not hits:
+                    continue
+                if prefer_cn:
+                    cn_hits = [
+                        r for r in hits
+                        if str(r.get("country_code") or "").upper() in ("CN", "HK", "MO", "TW")
+                    ]
+                    if not cn_hits:
+                        continue
+                    if cn_prov_hint:
+                        prov_hit = next(
+                            (r for r in cn_hits if cn_prov_hint in str(r.get("admin1") or "")),
+                            None,
+                        )
+                        if prov_hit is not None:
+                            return (
+                                float(prov_hit["latitude"]),
+                                float(prov_hit["longitude"]),
+                                str(prov_hit.get("name") or q_name).strip(),
+                            )
+                        # 当指定了省份但结果省份不匹配时跳过，防止同名异省乡镇抢答
+                        continue
+                    picked = cn_hits[0]
+                    name = str(picked.get("name") or q_name).strip()
+                    admin1 = str(picked.get("admin1") or "").strip()
+                    label = name if (not admin1 or admin1 == name) else f"{admin1}·{name}"
+                    return float(picked["latitude"]), float(picked["longitude"]), label
+
+                picked = hits[0]
+                name = str(picked.get("name") or q_name).strip()
+                admin1 = str(picked.get("admin1") or "").strip()
+                label = name if (not admin1 or admin1 == name) else f"{admin1}·{name}"
+                return float(picked["latitude"]), float(picked["longitude"]), label
+        return None
 
     async def _resolve_city(self, city_raw: str) -> tuple[float, float, str]:
         raw = (city_raw or "").strip()
         if not raw:
             raise ValueError("城市名称不能为空")
+        if raw in self._geo_cache:
+            return self._geo_cache[raw]
+
+        parsed = _parse_region_value(raw)
+        mode = parsed["mode"]
+
+        # 1) 海外国家/州级结构化值：直接命中开源内置经纬度（0ms 无需网络地理编码）
+        if mode == "world":
+            cc = parsed["country"]
+            state = parsed.get("state", "")
+            c_entry = _WORLD_COUNTRIES_BY_CODE.get(cc)
+            if c_entry is None:
+                raise ValueError(f"未识别的国家代码：{cc}")
+            cname = str(c_entry.get("n") or cc).strip()
+            if state:
+                st_hit = _WORLD_STATES_BY_KEY.get((cc, state))
+                if st_hit is not None:
+                    self._geo_cache[raw] = st_hit
+                    return st_hit
+                geo = await self._geocode_open_meteo([state, f"{state} {cname}"])
+                if geo is not None:
+                    resolved = (geo[0], geo[1], f"{cname}·{state}")
+                    self._geo_cache[raw] = resolved
+                    return resolved
+            g = c_entry.get("g")
+            if isinstance(g, list) and len(g) >= 2:
+                resolved = (float(g[0]), float(g[1]), cname)
+                self._geo_cache[raw] = resolved
+                return resolved
+            raise ValueError(f"未找到地区「{cname}」的坐标信息")
+
+        # 2) 中国省/市/区结构化值：先查区/县（严格校验同省），未收录或同名异省时回退所属地级市坐标
+        if mode == "cn":
+            prov = parsed.get("province", "")
+            city = parsed.get("city", "")
+            area = parsed.get("area", "")
+            short_prov = _short_province_token(prov)
+            label_parts = [p for p in (prov, city, area) if p and p != "市辖区"]
+            display_label = "·".join(label_parts) or prov or "中国"
+
+            # 若用户选了具体区/县，尝试精确区/县地理编码（仅接受同省匹配）
+            if area and area not in ("市辖区", "县"):
+                area_bare = _clean_city_name(area)
+                area_hit = await self._geocode_open_meteo(
+                    [area, area_bare],
+                    cn_prov_hint=short_prov,
+                    prefer_cn=True,
+                )
+                if area_hit is not None:
+                    resolved = (area_hit[0], area_hit[1], display_label)
+                    self._geo_cache[raw] = resolved
+                    return resolved
+
+            # 回退所属地级市（或直辖市本体）
+            city_target = prov if (not city or city == "市辖区") else city
+            city_bare = _clean_city_name(city_target)
+            if city_bare in _FIXED_CITY_COORDS:
+                lat, lon, _base_lbl = _FIXED_CITY_COORDS[city_bare]
+                resolved = (lat, lon, display_label)
+                self._geo_cache[raw] = resolved
+                return resolved
+            city_hit = await self._geocode_open_meteo(
+                [city_target, f"{city_bare}市" if city_bare else "", city_bare],
+                cn_prov_hint=short_prov,
+                prefer_cn=True,
+            )
+            if city_hit is not None:
+                resolved = (city_hit[0], city_hit[1], display_label)
+                self._geo_cache[raw] = resolved
+                return resolved
+            raise ValueError(f"未找到中国地区「{display_label}」的天气坐标")
+
+        # 3) 兼容旧纯文本城市名与聊天中自由提问任意城市
         key = _clean_city_name(raw)
-        if key in self._geo_cache:
-            return self._geo_cache[key]
         if key in _FIXED_CITY_COORDS:
-            self._geo_cache[key] = _FIXED_CITY_COORDS[key]
+            self._geo_cache[raw] = _FIXED_CITY_COORDS[key]
             return _FIXED_CITY_COORDS[key]
 
         has_cjk = bool(re.search(r"[\u4e00-\u9fff]", raw))
-        timeout = aiohttp.ClientTimeout(total=6.0)
-        url = "https://geocoding-api.open-meteo.com/v1/search"
-        params = {"name": key or raw, "count": "5", "language": "zh", "format": "json"}
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(url, params=params) as resp:
-                if resp.status != 200:
-                    raise RuntimeError(f"城市地理编码 HTTP {resp.status}")
-                payload = await resp.json()
-        results = payload.get("results") or []
-        if not results:
-            raise ValueError(f"未找到城市「{raw}」，请尝试更常见的地级市名称")
-        picked = results[0]
-        if has_cjk:
-            cn_hit = next(
-                (r for r in results if str(r.get("country_code") or "").upper() in ("CN", "HK", "MO", "TW")),
-                None,
-            )
-            if cn_hit is not None:
-                picked = cn_hit
-        lat = float(picked["latitude"])
-        lon = float(picked["longitude"])
-        name = str(picked.get("name") or raw).strip()
-        admin1 = str(picked.get("admin1") or "").strip()
-        label = f"{name}" if (not admin1 or admin1 == name) else f"{admin1}·{name}"
-        resolved = (lat, lon, label)
-        self._geo_cache[key] = resolved
-        return resolved
+        prov_hint = _short_province_token(_CN_CITY_TO_PROV.get(raw) or _CN_CITY_TO_PROV.get(key, ""))
+        queries: list[str] = []
+        if has_cjk and not raw.endswith(("市", "县", "区", "盟", "州")):
+            queries.append(f"{key}市")
+        if raw not in queries:
+            queries.append(raw)
+        if key and key not in queries:
+            queries.append(key)
+
+        geo = await self._geocode_open_meteo(queries, cn_prov_hint=prov_hint, prefer_cn=has_cjk)
+        if geo is None and has_cjk and prov_hint:
+            # 省份过滤未命中时再放宽到纯中文搜索兜底
+            geo = await self._geocode_open_meteo(queries, cn_prov_hint="", prefer_cn=True)
+        if geo is None and has_cjk:
+            geo = await self._geocode_open_meteo(queries, cn_prov_hint="", prefer_cn=False)
+        if geo is None:
+            raise ValueError(f"未找到城市「{raw}」，请尝试使用完整名称（如常州市）")
+        self._geo_cache[raw] = geo
+        return geo
 
     async def fetch_city_weather(self, city_raw: str, *, force: bool = False) -> tuple[dict[str, Any], str]:
-        key = _clean_city_name(city_raw)
+        cache_key = (city_raw or "").strip()
         now = time.time()
-        cached = self._weather_cache.get(key)
+        cached = self._weather_cache.get(cache_key)
         if not force and cached and (now - cached[0]) < self.CACHE_TTL_SEC:
             return cached[1], cached[2]
 
@@ -432,7 +589,7 @@ class WeatherIntegration(BaseIntegration):
             "us_aqi": aqi_val,
             "updated_at": now,
         }
-        self._weather_cache[key] = (now, data, summary)
+        self._weather_cache[cache_key] = (now, data, summary)
         return data, summary
 
     async def refresh_cache(self, config: dict[str, Any], secrets: dict[str, str]) -> str | None:
@@ -446,8 +603,7 @@ class WeatherIntegration(BaseIntegration):
         city, note = self._effective_city(config)
         if not city:
             return None
-        key = _clean_city_name(city)
-        cached = self._weather_cache.get(key)
+        cached = self._weather_cache.get(city.strip())
         if not cached:
             return None
         if (time.time() - cached[0]) > 5400.0:

@@ -65,7 +65,7 @@
           <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
           <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
         </svg>
-        <span>插件与连接</span>
+        <span>拓展与连接</span>
         <span id="nav-integrations-cnt" class="nav-count tabular">0</span>
       </button>
       <button class="nav-item" data-tab="sandbox" type="button">
@@ -410,11 +410,12 @@
                   <th>模型</th>
                   <th>耗时</th>
                   <th>表情包</th>
+                  <th>拓展插件</th>
                   <th>状态</th>
                 </tr>
               </thead>
               <tbody id="metrics-body">
-                <tr><td colspan="7" class="empty-state">暂无调用记录</td></tr>
+                <tr><td colspan="8" class="empty-state">暂无调用记录</td></tr>
               </tbody>
             </table>
           </div>
@@ -1187,34 +1188,33 @@
         </div>
       </section>
 
-      <!-- ==================== 6.5 插件与第三方连接 ==================== -->
+      <!-- ==================== 6.5 拓展功能与连接 ==================== -->
       <section id="tab-integrations" class="tab-panel">
         <div class="card">
           <div class="card-header">
             <div>
-              <h2 class="card-title">已安装插件与连接 <span id="int-installed-summary" class="badge tabular">已装 0</span></h2>
-              <div class="card-desc">核心默认零预装，需要哪些功能再从下方插件市场按需下载安装；三级隐私保护（公共查全员 / 个人读默认仅私聊 / 写操作硬性仅限主人）</div>
+              <h2 class="card-title">已安装的拓展功能 <span id="int-installed-summary" class="badge tabular">已装 0</span></h2>
+              <div class="card-desc">核心默认精简零预装，需要哪些额外能力再从下方按需安装；公共查询全员可用，个人状态默认仅主人私聊可见，写操作硬性仅限主人触发</div>
             </div>
             <button id="btn-int-refresh" class="btn btn-secondary btn-sm" type="button">刷新状态</button>
           </div>
           <div class="integration-safety-strip">
-            <span class="badge ok">核心零预装 · 按需下载</span>
-            <span class="badge gemini">SHA-256 校验安装</span>
-            <span class="badge ok">独立密钥存储 0600</span>
+            <span class="badge ok">随仓库内置 · 按需安装</span>
+            <span class="badge gemini">独立密钥存储 0600</span>
             <span class="badge">QQ 出站外链自动防拦截</span>
           </div>
           <div id="integrations-list" class="integrations-grid">
-            <div class="empty-state">暂未安装任何扩展插件，可在下方「插件市场 · 按需下载」一键获取。</div>
+            <div class="empty-state">暂未安装任何拓展功能，可在下方「可选拓展功能」按需点击安装。</div>
           </div>
         </div>
 
         <div class="card">
           <div class="card-header">
             <div>
-              <h2 class="card-title">插件市场 · 按需下载 <span id="int-catalog-source" class="badge">待同步</span></h2>
-              <div class="card-desc">默认从仓库 <code>extensions/catalog.json</code> 拉取最新索引并逐文件校验 SHA-256，安装至 <code>runtime/plugins/</code> 热生效，随时可一键卸载</div>
+              <h2 class="card-title">可选拓展功能 · 按需安装</h2>
+              <div class="card-desc">随开源仓库内置，需要哪项点一下即可安装启用，不用时不占资源；卸载时会同步清理对应配置与凭据</div>
             </div>
-            <button id="btn-int-catalog-refresh" class="btn btn-secondary btn-sm" type="button">刷新市场</button>
+            <button id="btn-int-catalog-refresh" class="btn btn-secondary btn-sm" type="button">检查远端更新</button>
           </div>
           <div class="row-between" style="margin-bottom:12px; gap:10px; flex-wrap:wrap;">
             <div id="int-catalog-filters" class="filter-pills">
@@ -1223,15 +1223,15 @@
               <button class="filter-pill" data-int-filter="cn" type="button">国内可用</button>
               <button class="filter-pill" data-int-filter="global" type="button">海外</button>
             </div>
-            <span id="int-catalog-hint" class="muted" style="font-size:12px;">按需下载 · 卸载同时清理独立凭据</span>
+            <span id="int-catalog-hint" class="muted" style="font-size:12px;">SHA-256 校验安装 · 卸载自动清理凭据</span>
           </div>
           <div id="integrations-catalog-grid" class="integrations-catalog-grid">
-            <div class="empty-state">正在同步插件市场目录…</div>
+            <div class="empty-state">正在读取拓展功能清单…</div>
           </div>
 
           <details class="advanced-fold" style="margin-top:16px;">
             <summary class="advanced-fold-summary">
-              <span>导入自定义 / 社区插件（.zip 压缩包或 HTTPS URL）</span>
+              <span>导入自定义 / 社区拓展包（.zip 压缩包或 HTTPS URL）</span>
               <span class="badge">≤ 2 MiB</span>
             </summary>
             <div class="advanced-fold-body">
@@ -1334,6 +1334,29 @@
     <div class="row" style="margin-left:auto;">
       <button id="btn-drawer-cancel" class="btn btn-secondary" type="button">取消</button>
       <button id="btn-drawer-submit" class="btn btn-primary" type="button">保存</button>
+    </div>
+  </div>
+</aside>
+
+<!-- 拓展功能详细设置抽屉 -->
+<aside id="integration-drawer" class="drawer drawer-wide" role="dialog" aria-modal="true" aria-labelledby="int-drawer-title" inert aria-hidden="true">
+  <div class="drawer-head">
+    <div class="row" style="gap:8px; flex-wrap:wrap; min-width:0;">
+      <h3 id="int-drawer-title">拓展详细设置</h3>
+      <span id="int-drawer-ver" class="badge tabular"></span>
+      <span id="int-drawer-status" class="badge"></span>
+    </div>
+    <button id="btn-close-int-drawer" class="btn btn-ghost btn-sm" type="button" aria-label="关闭">关闭</button>
+  </div>
+  <div id="int-drawer-body" class="drawer-body"></div>
+  <div class="drawer-foot">
+    <div class="row" style="gap:8px;">
+      <button id="btn-int-drawer-test" class="btn btn-secondary btn-sm" type="button">测试连通</button>
+      <button id="btn-int-drawer-uninstall" class="btn btn-danger btn-sm" type="button">卸载</button>
+    </div>
+    <div class="row" style="margin-left:auto; gap:8px;">
+      <button id="btn-int-drawer-cancel" class="btn btn-secondary" type="button">关闭</button>
+      <button id="btn-int-drawer-save" class="btn btn-primary" type="button">保存配置</button>
     </div>
   </div>
 </aside>

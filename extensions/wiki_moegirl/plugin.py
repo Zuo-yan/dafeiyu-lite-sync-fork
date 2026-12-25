@@ -158,13 +158,13 @@ class WikiMoegirlIntegration(BaseIntegration):
 
     service_id = "wiki_moegirl"
     display_name = "萌娘百科 & 维基百科"
-    plugin_version = "1.0.0"
+    plugin_version = "1.0.1"
     region = "cn"
     auth_mode = "none"
     category = "knowledge"
     description = (
-        "零申请免 Key 知识库工具：支持查询萌娘百科（自动 moegirl.uk → moegirl.icu 镜像切换）的二次元/ACG/网络梗"
-        "与中文维基百科的通用科普摘要，单源未命中自动跨源兜底，并支持按需通过 QQ 富媒体直发清晰词条配图。"
+        "聊天中随时查阅二次元角色、动画、游戏、网络热梗与通用百科词条摘要；"
+        "萌娘百科与中文维基双源互补，问到不熟的梗或科普时直接讲清楚，想看角色/词条配图也能直接发进聊天。"
     )
     is_personal_ambient = False
 

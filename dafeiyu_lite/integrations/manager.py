@@ -31,6 +31,58 @@ logger = logging.getLogger(__name__)
 
 _URL_PATTERN = re.compile(r"https?://([^\s<>\"'）】\]，。！？]+)", re.IGNORECASE)
 
+_SHORT_SERVICE_NAMES: dict[str, str] = {
+    "weather": "天气",
+    "wiki_moegirl": "萌娘百科",
+    "bilibili": "B站",
+    "now_playing": "正在播放",
+}
+
+_ACTION_LABELS: dict[str, str] = {
+    "lookup_wiki": "查词条",
+    "query_city": "查天气",
+    "set_city": "改城市",
+    "get_video": "查视频",
+    "get_popular": "查热门",
+    "get_history": "查历史",
+    "get_toview": "稍后再看",
+    "like_video": "点赞",
+    "watch_later": "加稍后再看",
+}
+
+
+def _short_service_name(sid: str, display_name: str = "") -> str:
+    if sid in _SHORT_SERVICE_NAMES:
+        return _SHORT_SERVICE_NAMES[sid]
+    raw = str(display_name or sid).strip()
+    for sep in ("（", "(", "&", "·", " "):
+        if sep in raw:
+            head = raw.split(sep, 1)[0].strip()
+            if head:
+                raw = head
+                break
+    return raw[:8] or sid[:8]
+
+
+def _format_action_label(action: str) -> str:
+    clean = str(action or "").strip()
+    return _ACTION_LABELS.get(clean, clean[:12] or "调用")
+
+
+def _summarize_action_params(params: dict[str, Any] | None) -> str:
+    if not isinstance(params, dict):
+        return ""
+    for key in ("query", "city", "bvid", "keyword", "url", "title", "name"):
+        val = params.get(key)
+        if val is None:
+            continue
+        txt = str(val).strip()
+        if not txt:
+            continue
+        txt = re.sub(r"^https?://", "", txt, flags=re.IGNORECASE)
+        return txt[:24]
+    return ""
+
 
 def sanitize_qq_outbound_urls(text: str) -> str:
     """当 QQ 官方接口因包含未加白外链（40034005）拒发时，自动脱敏 URL 协议头并保留可读短提示。"""
@@ -75,6 +127,7 @@ class IntegrationManager:
         self._configs: dict[str, dict[str, Any]] = {}
         self._now_playing: dict[str, Any] = {}
         self._last_error: dict[str, str] = {}
+        self._usage_stats: dict[str, dict[str, Any]] = {}
 
         # 核心零预装：仅发现并加载用户已按需安装在 runtime/plugins/ 下的扩展插件
         self.reload_installed_plugins()
@@ -142,7 +195,11 @@ class IntegrationManager:
         sid = svc.service_id
         self.register(svc, meta={**info.get("meta", {}), "manifest": info.get("manifest", {})})
         existing_cfg = self._configs.get(sid)
-        self._configs[sid] = self._merge_service_config(svc, existing_cfg)
+        merged = self._merge_service_config(svc, existing_cfg)
+        # 全新安装默认自动开启；原地升级已装拓展则保留用户原有的启停开关
+        if existing_cfg is None:
+            merged["enabled"] = True
+        self._configs[sid] = merged
         self._last_error.pop(sid, None)
         self._save_configs()
         return self.get_service_summary(sid)
@@ -221,6 +278,7 @@ class IntegrationManager:
         self._services.pop(pid, None)
         self._plugin_meta.pop(pid, None)
         self._last_error.pop(pid, None)
+        self._usage_stats.pop(pid, None)
         self._configs.pop(pid, None)
         self._save_configs()
         self.secret_store.clear_service(pid)
@@ -357,15 +415,96 @@ class IntegrationManager:
                 logger.warning("刷新第三方集成 %s 缓存失败: %s", sid, err)
         return refreshed
 
+    def _record_usage(self, service_id: str, kind: str, label: str, *, ok: bool = True) -> None:
+        st = self._usage_stats.setdefault(
+            service_id,
+            {
+                "action_calls": 0,
+                "enrich_hits": 0,
+                "ambient_hits": 0,
+                "last_used_at": None,
+                "last_used_kind": "",
+                "last_used_label": "",
+                "last_used_ok": True,
+            },
+        )
+        if kind == "action":
+            st["action_calls"] = int(st.get("action_calls") or 0) + 1
+        elif kind == "enriched":
+            st["enrich_hits"] = int(st.get("enrich_hits") or 0) + 1
+        elif kind == "ambient":
+            st["ambient_hits"] = int(st.get("ambient_hits") or 0) + 1
+        st["last_used_at"] = time.time()
+        st["last_used_kind"] = kind
+        st["last_used_label"] = str(label or "")[:60]
+        st["last_used_ok"] = bool(ok)
+
+    def build_action_trace(
+        self,
+        op: dict[str, Any],
+        res: ActionResult,
+        *,
+        has_media: bool = False,
+    ) -> dict[str, Any]:
+        sid = str(op.get("service") or "").strip()
+        action = str(op.get("action") or "").strip()
+        params = op.get("params") if isinstance(op.get("params"), dict) else {}
+        svc = self._services.get(sid)
+        display_name = svc.display_name if svc is not None else sid
+        short_name = _short_service_name(sid, display_name)
+        label = _format_action_label(action)
+        param_brief = _summarize_action_params(params)
+        summary_brief = re.sub(r"\s+", " ", str(res.summary or "")).strip()
+        if param_brief and summary_brief:
+            detail_str = f"{param_brief} · {summary_brief}"[:90]
+        else:
+            detail_str = (param_brief or summary_brief)[:90]
+        return {
+            "service": sid,
+            "display_name": display_name,
+            "short_name": short_name,
+            "kind": "action",
+            "action": action,
+            "label": label,
+            "detail": detail_str,
+            "ok": bool(res.ok),
+            "has_media": bool(has_media),
+            "error": str(res.error or ""),
+        }
+
     async def build_prompt_context(self, ctx: IntegrationContext, user_text: str) -> tuple[str, str]:
         """返回 `(ambient_and_enrichment_text, available_actions_guide)` 供本轮主提示词注入。"""
+        ctx_text, actions_guide, _trace = await self.build_prompt_context_with_trace(ctx, user_text)
+        return ctx_text, actions_guide
+
+    async def build_prompt_context_with_trace(
+        self,
+        ctx: IntegrationContext,
+        user_text: str,
+    ) -> tuple[str, str, list[dict[str, Any]]]:
+        """返回 `(ambient_and_enrichment_text, available_actions_guide, trace_items)`。"""
         ambient_lines: list[str] = []
         enriched_lines: list[str] = []
         action_lines: list[str] = []
+        trace: list[dict[str, Any]] = []
 
         np_line = self.get_now_playing_line(ctx)
         if np_line:
             ambient_lines.append(f"- {np_line}")
+            trace.append(
+                {
+                    "service": "now_playing",
+                    "display_name": "实时播放状态",
+                    "short_name": _short_service_name("now_playing", "实时播放状态"),
+                    "kind": "ambient",
+                    "action": "",
+                    "label": "实时播放",
+                    "detail": np_line[:60],
+                    "ok": True,
+                    "has_media": False,
+                    "error": "",
+                }
+            )
 
         for sid, svc in self._services.items():
             cfg = self.get_config(sid)
@@ -375,15 +514,46 @@ class IntegrationManager:
             if not svc.is_configured(cfg, secrets):
                 continue
 
+            short_name = _short_service_name(sid, svc.display_name)
             if self._can_read_ambient(svc, cfg, ctx):
                 cached = svc.get_cached_ambient(cfg)
                 if cached:
                     ambient_lines.append(f"- [{svc.display_name}] {cached}")
+                    trace.append(
+                        {
+                            "service": sid,
+                            "display_name": svc.display_name,
+                            "short_name": short_name,
+                            "kind": "ambient",
+                            "action": "",
+                            "label": "环境背景",
+                            "detail": cached[:60],
+                            "ok": True,
+                            "has_media": False,
+                            "error": "",
+                        }
+                    )
+                    self._record_usage(sid, "ambient", "环境背景", ok=True)
 
             try:
                 enriched = await svc.enrich_message(user_text, ctx, cfg, secrets)
                 if enriched:
                     enriched_lines.append(f"- [{svc.display_name}预解析] {enriched}")
+                    trace.append(
+                        {
+                            "service": sid,
+                            "display_name": svc.display_name,
+                            "short_name": short_name,
+                            "kind": "enriched",
+                            "action": "",
+                            "label": "链接预解析",
+                            "detail": enriched[:80],
+                            "ok": True,
+                            "has_media": False,
+                            "error": "",
+                        }
+                    )
+                    self._record_usage(sid, "enriched", "链接预解析", ok=True)
             except Exception as err:
                 logger.warning("第三方链接预解析失败 (%s): %s", sid, err)
 
@@ -407,11 +577,11 @@ class IntegrationManager:
         if action_lines:
             actions_guide = (
                 "可选第三方连接动作（integration_op，平时不需要调用时省略或填 null）：\n"
-                "当用户明确要求查询实时外部数据（如问另一个城市的天气）或主人明确要求执行遥控操作时，可返回可选字段：\n"
+                "当用户问到可借助已启用拓展插件解答的内容（如查别处天气、查萌娘百科/维基词条或配图、查 B站视频/热门/历史）或主人明确要求执行遥控操作时，优先返回可选字段调用对应插件：\n"
                 '"integration_op": {"service": "...", "action": "...", "params": {...}}\n'
                 "当前可用动作：\n" + "\n".join(action_lines)
             )
-        return "\n\n".join(context_parts), actions_guide
+        return "\n\n".join(context_parts), actions_guide, trace
 
     async def execute_op(self, op: dict[str, Any] | None, ctx: IntegrationContext) -> ActionResult | None:
         """严格校验三级隐私与主人写权限后执行模型请求的第三方动作。"""
@@ -425,17 +595,27 @@ class IntegrationManager:
         svc = self._services.get(sid)
         if svc is None:
             return ActionResult(ok=False, summary=f"未安装或未注册的扩展插件：{sid}", error="unknown_service")
+        label = _format_action_label(action)
+        param_brief = _summarize_action_params(params)
+        usage_label = f"{label}({param_brief})" if param_brief else label
         cfg = self.get_config(sid)
         if not cfg.get("enabled", False):
-            return ActionResult(ok=False, summary=f"扩展插件「{svc.display_name}」尚未启用", error="disabled")
+            res = ActionResult(ok=False, summary=f"扩展插件「{svc.display_name}」尚未启用", error="disabled")
+            self._record_usage(sid, "action", usage_label, ok=False)
+            return res
         spec = next((a for a in svc.list_actions() if a.name == action), None)
         if spec is None:
-            return ActionResult(ok=False, summary=f"插件「{svc.display_name}」不支持动作 {action}", error="unknown_action")
+            res = ActionResult(ok=False, summary=f"插件「{svc.display_name}」不支持动作 {action}", error="unknown_action")
+            self._record_usage(sid, "action", usage_label, ok=False)
+            return res
 
         if not self._can_use_action(spec, cfg, ctx):
             if spec.permission == PERMISSION_OWNER_WRITE:
-                return ActionResult(ok=False, summary="该遥控操作仅限主人本人触发哦", error="owner_only")
-            return ActionResult(ok=False, summary="当前会话未开放此个人账号查询权限", error="scope_forbidden")
+                res = ActionResult(ok=False, summary="该遥控操作仅限主人本人触发哦", error="owner_only")
+            else:
+                res = ActionResult(ok=False, summary="当前会话未开放此个人账号查询权限", error="scope_forbidden")
+            self._record_usage(sid, "action", usage_label, ok=False)
+            return res
 
         secrets = self.secret_store.get_service(sid)
         try:
@@ -448,11 +628,14 @@ class IntegrationManager:
                 lambda upd: self.update_service(sid, config_updates=upd),
             )
             self._last_error.pop(sid, None)
+            self._record_usage(sid, "action", usage_label, ok=res.ok)
             return res
         except Exception as err:
             self._last_error[sid] = f"{type(err).__name__}: {err}"
             logger.warning("执行第三方动作失败 (%s.%s): %s", sid, action, err)
-            return ActionResult(ok=False, summary=f"{svc.display_name}调用失败：{err}", error=str(err))
+            res = ActionResult(ok=False, summary=f"{svc.display_name}调用失败：{err}", error=str(err))
+            self._record_usage(sid, "action", usage_label, ok=False)
+            return res
 
     async def test_service(self, service_id: str) -> dict[str, Any]:
         svc = self._services.get(service_id)
@@ -467,6 +650,12 @@ class IntegrationManager:
         except Exception as err:
             self._last_error[service_id] = f"{type(err).__name__}: {err}"
             return {"ok": False, "detail": f"{type(err).__name__}: {err}"}
+
+    def get_service_public_data(self, service_id: str, key: str) -> Any:
+        svc = self._services.get(service_id)
+        if svc is None:
+            raise ValueError(f"未知或未安装的拓展功能: {service_id}")
+        return svc.get_public_data(key)
 
     async def start_qr_login(self, service_id: str) -> dict[str, Any]:
         svc = self._services.get(service_id)
@@ -501,6 +690,10 @@ class IntegrationManager:
         secrets = self.secret_store.get_service(service_id)
         meta = self._plugin_meta.get(service_id, {})
         latest_ver = self._latest_versions.get(service_id, "")
+        st = self._usage_stats.get(service_id, {})
+        action_calls = int(st.get("action_calls") or 0)
+        enrich_hits = int(st.get("enrich_hits") or 0)
+        ambient_hits = int(st.get("ambient_hits") or 0)
         return {
             "service_id": svc.service_id,
             "display_name": svc.display_name,
@@ -523,6 +716,16 @@ class IntegrationManager:
             "secrets_masked": self.secret_store.masked_summary(service_id),
             "cached_ambient": svc.get_cached_ambient(cfg) or "",
             "last_error": self._last_error.get(service_id, ""),
+            "usage": {
+                "action_calls": action_calls,
+                "enrich_hits": enrich_hits,
+                "ambient_hits": ambient_hits,
+                "total_active": action_calls + enrich_hits,
+                "last_used_at": st.get("last_used_at"),
+                "last_used_kind": str(st.get("last_used_kind") or ""),
+                "last_used_label": str(st.get("last_used_label") or ""),
+                "last_used_ok": bool(st.get("last_used_ok", True)),
+            },
             "actions": [
                 {
                     "name": a.name,

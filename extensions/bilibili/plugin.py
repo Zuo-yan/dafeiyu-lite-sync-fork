@@ -86,13 +86,13 @@ class BilibiliIntegration(BaseIntegration):
 
     service_id = "bilibili"
     display_name = "Bilibili（B站）"
-    plugin_version = "1.0.0"
+    plugin_version = "1.0.1"
     region = "cn"
     auth_mode = "qr_cookie"
     category = "media"
     description = (
-        "免登录自动预解析消息中的 BV/av 号与 b23.tv 短链（播放/三连/简介/封面），支持查询全站热门；"
-        "控制台扫码登录后可感知最近观看（默认仅私聊可见），并支持主人聊天遥控点赞与加入稍后再看。"
+        "聊天发来 B站链接、b23.tv 短链或 BV/av 号时，自动读懂视频标题、UP主、播放三连和简介陪你一起吐槽，"
+        "也能查全站热门或发视频封面；扫码绑定账号后，还能感知你最近看了什么视频，并支持聊天一句话遥控点赞或加入稍后再看。"
     )
     is_personal_ambient = True
 

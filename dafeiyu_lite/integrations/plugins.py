@@ -365,6 +365,14 @@ class PluginStore:
         if not force_remote and self._catalog_cache and (now - self._catalog_cache[0]) < self.CATALOG_CACHE_TTL_SEC:
             return dict(self._catalog_cache[1])
 
+        # 默认优先读取随开源仓库内置的本地 extensions/ 目录（零外网延迟、离线秒装）
+        if not force_remote:
+            local = self._read_local_catalog()
+            if local is not None:
+                local["fetched_at"] = now
+                self._catalog_cache = (now, local)
+                return dict(local)
+
         last_err = ""
         if self.catalog_url:
             try:
@@ -382,7 +390,7 @@ class PluginStore:
                 return dict(data)
             except Exception as err:
                 last_err = f"{type(err).__name__}: {err}"
-                logger.info("远程插件市场拉取失败，尝试回退本地 catalog.json：%s", last_err)
+                logger.info("远程拓展目录拉取失败，尝试回退本地 catalog.json：%s", last_err)
 
         local = self._read_local_catalog()
         if local is not None:
@@ -391,7 +399,7 @@ class PluginStore:
             self._catalog_cache = (now, local)
             return dict(local)
 
-        raise PluginError(f"无法获取插件市场索引（{last_err or '未配置有效目录源'}）")
+        raise PluginError(f"无法获取拓展功能目录（{last_err or '未配置有效目录源'}）")
 
     async def install_from_catalog(self, plugin_id: str) -> tuple[BaseIntegration, dict[str, Any]]:
         pid = validate_plugin_id(plugin_id)
@@ -431,14 +439,20 @@ class PluginStore:
 
                     content: bytes | None = None
                     download_err = ""
-                    if base_raw_url:
+                    prefer_local = (catalog.get("source") == "local")
+                    if prefer_local and self.extensions_local_dir:
+                        local_file = self.extensions_local_dir / pid / rel
+                        if local_file.is_file():
+                            content = local_file.read_bytes()
+
+                    if content is None and base_raw_url:
                         file_url = f"{base_raw_url}/{pid}/{rel}"
                         try:
                             content = await _download_bytes_limited(session, file_url)
                         except Exception as err:
                             download_err = str(err)
 
-                    if content is None and self.extensions_local_dir:
+                    if content is None and not prefer_local and self.extensions_local_dir:
                         local_file = self.extensions_local_dir / pid / rel
                         if local_file.is_file():
                             content = local_file.read_bytes()

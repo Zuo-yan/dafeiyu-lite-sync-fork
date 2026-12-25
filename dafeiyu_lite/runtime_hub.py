@@ -63,6 +63,7 @@ class TurnMetric:
     note: str = ""
     memory_op: str = ""
     review_status: str = ""
+    integrations_trace: tuple[dict, ...] = ()
 
 
 class RuntimeHub:
@@ -1630,7 +1631,9 @@ class RuntimeHub:
                         is_owner=is_owner,
                         sender_label=sender_label,
                     )
-                    int_ctx_text, int_actions_guide = await self.integrations.build_prompt_context(int_ctx, text)
+                    int_ctx_text, int_actions_guide, int_trace = await self.integrations.build_prompt_context_with_trace(
+                        int_ctx, text
+                    )
                     persona_hash = content_sha1(persona_text)
                     summary_rec = self.store.get_session_summary(scope_key)
                     latest_turn_ts = self.store.latest_turn_time(scope_key)
@@ -1796,6 +1799,15 @@ class RuntimeHub:
                                     "caption": (act_res.media_caption or "")[:80],
                                 }
                                 integration_action_info["has_media"] = True
+                        act_trace = self.integrations.build_action_trace(
+                            res.integration_op,
+                            act_res,
+                            has_media=bool(integration_media_info),
+                        )
+                        integration_action_info["display_name"] = act_trace["display_name"]
+                        integration_action_info["short_name"] = act_trace["short_name"]
+                        integration_action_info["label"] = act_trace["label"]
+                        int_trace.append(act_trace)
                         if act_res.ok and act_res.needs_followup:
                             try:
                                 fu_runtime_note = self._format_runtime_note(
@@ -2075,6 +2087,7 @@ class RuntimeHub:
                         note=metric_note,
                         memory_op=memory_op_label,
                         review_status=review_badge,
+                        integrations_trace=tuple(int_trace),
                     )
                 )
                 return {
@@ -2096,6 +2109,7 @@ class RuntimeHub:
                     "decision": preflight_dec.to_dict(),
                     "integration_action": integration_action_info,
                     "integration_media": integration_media_info,
+                    "integrations_trace": list(int_trace),
                     "vector_search": {
                         "used": query_vec is not None,
                         "latency_ms": round(vec_latency_ms, 1),
@@ -2155,6 +2169,7 @@ class RuntimeHub:
         cur_backend_info = backends.get(self.config.backend) or {}
         cur_model_id = self.current_model_label()
         cur_model_display = (cur_backend_info.get("model_labels") or {}).get(cur_model_id, cur_model_id)
+        int_summary = self.integrations.list_summary()
         return {
             "version": __version__,
             "qq_ready": self.qq_ready,
@@ -2177,7 +2192,8 @@ class RuntimeHub:
             },
             "vectors": self.get_vector_status(),
             "spacetime": self.get_spacetime_snapshot(),
-            "integrations_enabled": self.integrations.list_summary()["enabled_count"],
+            "integrations_enabled": int_summary["enabled_count"],
+            "integrations_installed": int_summary["installed_count"],
             "strict_tos_mode": self.config.strict_tos_mode,
             "quota": quota_dict,
             "stickers_total": len(stickers_all),
@@ -2197,6 +2213,7 @@ class RuntimeHub:
                     "note": m.note,
                     "memory_op": m.memory_op,
                     "review_status": m.review_status,
+                    "integrations_trace": list(m.integrations_trace),
                 }
                 for m in reversed(self.metrics)
             ],
