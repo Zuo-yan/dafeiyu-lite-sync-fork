@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import os
 import re
@@ -19,7 +20,7 @@ from .persona import sanitize_qq_plain_text
 from .qq_media import download_images, extract_media_and_ref
 from .runtime_hub import RuntimeHub
 from .special_days import resolve_today_special_days
-from .stickers import STICKERS, send_sticker
+from .stickers import STICKERS, send_image_bytes, send_sticker
 from .webui import WebUIServer
 
 logging.disable(logging.INFO)
@@ -523,9 +524,11 @@ class DafeiyuLiteClient(botpy.Client):
                 )
                 return
 
+        int_media = res.get("integration_media")
+        has_int_media = bool(isinstance(int_media, dict) and int_media.get("b64"))
         has_sticker = bool(res["sticker"] and res["sticker_file"])
         raw_bubbles = res.get("reply_bubbles") or ([res["reply"]] if res["reply"] else [])
-        chunks = prepare_qq_bubbles(raw_bubbles, scope_type=scope_type, has_sticker=has_sticker)
+        chunks = prepare_qq_bubbles(raw_bubbles, scope_type=scope_type, has_sticker=(has_int_media or has_sticker))
         sent_parts: list[tuple[str, str]] = []
         delivered = True
         for seq_idx, chunk in enumerate(chunks, start=1):
@@ -564,7 +567,17 @@ class DafeiyuLiteClient(botpy.Client):
                     sender_label="大肥鱼",
                     content=chunk_text,
                 )
-        if has_sticker:
+        if has_int_media:
+            if sent_parts:
+                await asyncio.sleep(0.55)
+            await self._try_send_media_bytes(
+                message,
+                str(int_media.get("b64") or ""),
+                caption=str(int_media.get("caption") or ""),
+                private=private,
+                sequence=(len(sent_parts) + 1) if sent_parts else 1,
+            )
+        elif has_sticker:
             if sent_parts:
                 await asyncio.sleep(0.55)
             await self._try_send_sticker(
@@ -633,6 +646,23 @@ class DafeiyuLiteClient(botpy.Client):
             if attempt < max_attempts:
                 await asyncio.sleep(1.2 * attempt)
         return False, ""
+
+    async def _try_send_media_bytes(
+        self,
+        message: object,
+        b64_data: str,
+        *,
+        caption: str = "",
+        private: bool,
+        sequence: int = 1,
+    ) -> bool:
+        try:
+            raw = base64.b64decode(b64_data, validate=True)
+            await send_image_bytes(self.http, message, raw, private=private, sequence=sequence)
+            return True
+        except Exception as err:
+            print(f"Plugin media send failed ({caption or 'image'}): {type(err).__name__}", flush=True)
+            return False
 
     async def _try_send_sticker(
         self,

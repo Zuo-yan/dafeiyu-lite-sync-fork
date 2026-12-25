@@ -1,10 +1,21 @@
 {
-  "current_version": "0.17.0",
+  "current_version": "0.18.0",
   "releases": [
+    {
+      "version": "0.18.0",
+      "date": "2026-12-25",
+      "tag": "最新",
+      "title": "上线「萌娘百科 & 中文维基百科」按需下载插件，并补齐通用富媒体配图直发通道",
+      "highlights": [
+        "新增零申请知识库插件 extensions/wiki_moegirl（v1.0.0，已加入插件市场 SHA-256 清单）：基于公开可用的萌娘百科镜像（moegirl.uk → moegirl.icu 自动故障切换）与中文维基百科官方 API，按需查二次元/ACG/网络梗与通用科普，单源未命中自动跨源兜底",
+        "插件配置全采用固定下拉选项：默认查询策略（智能分流/萌娘优先/维基优先）、萌娘镜像源与词条配图发送策略（按需/自动/关闭）；自带 15 分钟轻量 LRU 内存缓存",
+        "补齐通用插件富媒体配图直发底座（ActionResult.media_bytes + stickers.send_image_bytes）：自动过滤 SVG/小图标并校验魔数，QQ 侧走 file_type=1 富媒体上传直发（不发裸外链），网页试聊沙箱走 CSP 合规 data: 图片预览"
+      ]
+    },
     {
       "version": "0.17.0",
       "date": "2026-12-25",
-      "tag": "最新",
+      "tag": "架构",
       "title": "升级为核心零预装插件市场（按需下载热插拔）+ 天气固定省/市下拉选择",
       "highlights": [
         "彻底移除核心内置的 weather.py，改建独立官方扩展目录 extensions/（含 catalog.json 市场索引与 SHA-256 校验清单）；核心默认零预装，需要的功能均可在控制台按需下载安装至 runtime/plugins/ 热生效或一键卸载",

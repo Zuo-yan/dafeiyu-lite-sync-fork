@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import datetime
 import logging
 import secrets
@@ -1769,6 +1770,7 @@ class RuntimeHub:
 
                 # 第三方连接受控读写动作执行（含权限校验 + 最多 1 次查询汇总 Followup 闭环）
                 integration_action_info: dict | None = None
+                integration_media_info: dict | None = None
                 if res.integration_op:
                     act_res = await self.integrations.execute_op(res.integration_op, int_ctx)
                     if act_res is not None:
@@ -1779,6 +1781,21 @@ class RuntimeHub:
                             "summary": act_res.summary,
                             "error": act_res.error,
                         }
+                        if act_res.ok and act_res.media_bytes and len(act_res.media_bytes) <= 4 * 1024 * 1024:
+                            ext = image_extension(act_res.media_bytes)
+                            if ext in (".jpg", ".png", ".webp", ".gif"):
+                                mime_map = {
+                                    ".jpg": "image/jpeg",
+                                    ".png": "image/png",
+                                    ".webp": "image/webp",
+                                    ".gif": "image/gif",
+                                }
+                                integration_media_info = {
+                                    "mime": mime_map[ext],
+                                    "b64": base64.b64encode(act_res.media_bytes).decode("ascii"),
+                                    "caption": (act_res.media_caption or "")[:80],
+                                }
+                                integration_action_info["has_media"] = True
                         if act_res.ok and act_res.needs_followup:
                             try:
                                 fu_runtime_note = self._format_runtime_note(
@@ -2078,6 +2095,7 @@ class RuntimeHub:
                     "review": review_res.to_dict(),
                     "decision": preflight_dec.to_dict(),
                     "integration_action": integration_action_info,
+                    "integration_media": integration_media_info,
                     "vector_search": {
                         "used": query_vec is not None,
                         "latency_ms": round(vec_latency_ms, 1),

@@ -1,0 +1,13 @@
+{
+  "plugin_id": "wiki_moegirl",
+  "display_name": "萌娘百科 & 维基百科",
+  "version": "1.0.0",
+  "entry": "plugin.py",
+  "class_name": "WikiMoegirlIntegration",
+  "region": "cn",
+  "category": "knowledge",
+  "auth_mode": "none",
+  "min_core_version": "0.18.0",
+  "author": "dafeiyu-lite",
+  "description": "零申请免 Key 知识库插件：萌娘百科（自动镜像故障切换）查二次元/ACG/网络梗与配图，中文维基百科查通用科普摘要，单源未命中自动跨源兜底。"
+}

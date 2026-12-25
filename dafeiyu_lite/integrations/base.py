@@ -31,6 +31,9 @@ class ActionResult:
     data: dict[str, Any] = field(default_factory=dict)
     needs_followup: bool = False
     error: str = ""
+    media_bytes: bytes | None = None
+    media_mime: str = ""
+    media_caption: str = ""
 
 
 @dataclass(slots=True, frozen=True)

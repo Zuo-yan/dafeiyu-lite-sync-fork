@@ -3627,6 +3627,260 @@ class CoreTests(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_wiki_moegirl_extension_lookup_fallback_and_rich_media_delivery(self) -> None:
+        import base64
+        import hashlib
+        import json as _json
+        from aiohttp import web
+        from aiohttp.test_utils import TestServer
+        from dafeiyu_lite.bot import DafeiyuLiteClient
+        from dafeiyu_lite.config import PACKAGE_ROOT
+        from dafeiyu_lite.integrations import IntegrationContext
+
+        ext_dir = PACKAGE_ROOT / "extensions"
+        disk_catalog = _json.loads((ext_dir / "catalog.json").read_text(encoding="utf-8"))
+        wm = next(p for p in disk_catalog["plugins"] if p["plugin_id"] == "wiki_moegirl")
+        self.assertEqual(wm["status"], "available")
+        self.assertEqual(wm["version"], "1.0.0")
+        for f in wm["files"]:
+            raw = (ext_dir / "wiki_moegirl" / f["path"]).read_bytes()
+            self.assertEqual(hashlib.sha256(raw).hexdigest(), f["sha256"])
+
+        # 合法 1x1 PNG 测试图（魔数有效）
+        tiny_png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        )
+
+        async def _mock_catalog(request: web.Request) -> web.Response:
+            cat = _json.loads((ext_dir / "catalog.json").read_text(encoding="utf-8"))
+            cat["base_raw_url"] = str(request.url.origin()) + "/ext"
+            return web.json_response(cat)
+
+        async def _mock_ext_file(request: web.Request) -> web.Response:
+            fpath = ext_dir / request.match_info["pid"] / request.match_info["rel"]
+            if not fpath.is_file():
+                raise web.HTTPNotFound()
+            return web.Response(body=fpath.read_bytes(), content_type="application/octet-stream")
+
+        # 模拟 moegirl.uk 故障 -> 自动切换 moegirl.icu
+        async def _mock_moe_fail(_request: web.Request) -> web.Response:
+            return web.Response(status=503, text="unavailable")
+
+        async def _mock_moe_ok(request: web.Request) -> web.Response:
+            q = request.query
+            if q.get("list") == "search":
+                sr = q.get("srsearch", "")
+                if "初音未来" in sr:
+                    return web.json_response({
+                        "query": {"search": [{"title": "初音未来", "snippet": "虚拟歌手<span>初音未来</span>"}]}
+                    })
+                return web.json_response({"query": {"search": []}})
+            if q.get("prop") == "extracts":
+                return web.json_response({
+                    "query": {"pages": {"7434": {"title": "初音未来", "extract": "初音未来是 Crypton 推出的虚拟歌手角色。"}}}
+                })
+            if q.get("generator") == "images":
+                img_url = str(request.url.origin()) + "/img/miku.png"
+                return web.json_response({
+                    "query": {
+                        "pages": {
+                            "1": {
+                                "title": "File:Ambox_currentevent.svg",
+                                "imageinfo": [{"mime": "image/svg+xml", "width": 64, "height": 64, "url": img_url}],
+                            },
+                            "2": {
+                                "title": "File:Miku_v6.png",
+                                "imageinfo": [{"mime": "image/png", "width": 800, "height": 900, "thumburl": img_url}],
+                            },
+                        }
+                    }
+                })
+            raise web.HTTPBadRequest()
+
+        async def _mock_wiki_search(request: web.Request) -> web.Response:
+            sr = request.query.get("srsearch", "")
+            if "黑洞" in sr:
+                return web.json_response({"query": {"search": [{"title": "黑洞", "snippet": "时空曲率极强的天体"}]}})
+            return web.json_response({"query": {"search": []}})
+
+        async def _mock_wiki_summary(request: web.Request) -> web.Response:
+            return web.json_response({
+                "type": "standard",
+                "title": "黑洞",
+                "extract": "黑洞是引力极强导致光也无法逃逸的天体。",
+            })
+
+        async def _mock_img(_request: web.Request) -> web.Response:
+            return web.Response(body=tiny_png, content_type="image/png")
+
+        mock_app = web.Application()
+        mock_app.router.add_get("/catalog.json", _mock_catalog)
+        mock_app.router.add_get("/ext/{pid}/{rel:.+}", _mock_ext_file)
+        mock_app.router.add_get("/moe_fail/api.php", _mock_moe_fail)
+        mock_app.router.add_get("/moe_ok/api.php", _mock_moe_ok)
+        mock_app.router.add_get("/wiki/api.php", _mock_wiki_search)
+        mock_app.router.add_get("/wiki/summary/{title}", _mock_wiki_summary)
+        mock_app.router.add_get("/img/miku.png", _mock_img)
+
+        async def _run() -> None:
+            async with TestServer(mock_app) as mock_srv:
+                origin = str(mock_srv.make_url("/")).rstrip("/")
+                with tempfile.TemporaryDirectory() as tmp:
+                    rt = Path(tmp) / "rt"
+                    cfg = AppConfig(
+                        runtime_dir=rt,
+                        db_path=rt / "wm.sqlite3",
+                        settings_path=rt / "settings.json",
+                        extensions_catalog_url=f"{origin}/catalog.json",
+                    )
+                    hub = RuntimeHub(cfg, load_persisted=False)
+                    hub.integrations.plugin_store.allow_local_urls = True
+
+                    # 从模拟市场安装 wiki_moegirl
+                    await hub.integrations.fetch_catalog(force_remote=True)
+                    inst = await hub.integrations.install_catalog_plugin("wiki_moegirl")
+                    self.assertEqual(inst["item"]["service_id"], "wiki_moegirl")
+                    schema = inst["item"]["config_schema"]
+                    self.assertEqual(len(schema), 3)
+                    self.assertTrue(all(f["type"] == "select" for f in schema))
+
+                    svc = hub.integrations._services["wiki_moegirl"]
+                    svc._moegirl_mirrors_override = [f"{origin}/moe_fail/api.php", f"{origin}/moe_ok/api.php"]  # type: ignore[attr-defined]
+                    svc._wikipedia_search_url = f"{origin}/wiki/api.php"  # type: ignore[attr-defined]
+                    svc._wikipedia_summary_base = f"{origin}/wiki/summary/"  # type: ignore[attr-defined]
+                    svc._allow_local_urls = True  # type: ignore[attr-defined]
+                    hub.integrations.update_service("wiki_moegirl", config_updates={"enabled": True, "send_image": "on_request"})
+
+                    # 1) 验证萌娘百科镜像切换 + 过滤 SVG 图标选出 PNG 配图
+                    ctx = IntegrationContext(scope_type="group", scope_key="group:g1", is_owner=False, sender_label="群友")
+                    res_moe = await hub.integrations.execute_op(
+                        {"service": "wiki_moegirl", "action": "lookup_wiki", "params": {"query": "初音未来", "with_image": True}},
+                        ctx,
+                    )
+                    self.assertIsNotNone(res_moe)
+                    assert res_moe is not None
+                    self.assertTrue(res_moe.ok)
+                    self.assertIn("初音未来", res_moe.summary)
+                    self.assertEqual(res_moe.media_mime, "image/png")
+                    self.assertEqual(res_moe.media_bytes, tiny_png)
+
+                    # 2) 验证萌娘未命中自动跨源兜底中文维基百科
+                    res_wiki = await hub.integrations.execute_op(
+                        {"service": "wiki_moegirl", "action": "lookup_wiki", "params": {"query": "黑洞"}},
+                        ctx,
+                    )
+                    self.assertIsNotNone(res_wiki)
+                    assert res_wiki is not None
+                    self.assertTrue(res_wiki.ok)
+                    self.assertEqual(res_wiki.data["source"], "wikipedia")
+                    self.assertIn("引力极强", res_wiki.summary)
+
+                    # 3) 验证 chat_turn 触发 lookup_wiki(with_image=True) -> Followup + integration_media 返回
+                    class _WikiBackend(LLMBackend):
+                        backend_name = "agy_acp"
+
+                        def __init__(self) -> None:
+                            self.calls = 0
+
+                        async def start(self) -> None:
+                            return None
+
+                        async def close(self) -> None:
+                            return None
+
+                        async def check_quota(self, *, force: bool = False):
+                            return True, QuotaSnapshot(90.0, 90.0, 0.0, "ok")
+
+                        async def reset_scope(self, scope_key: str) -> None:
+                            return None
+
+                        async def generate(self, req: ReplyRequest) -> ReplyResult:
+                            self.calls += 1
+                            if self.calls == 1:
+                                return ReplyResult(
+                                    reply="我去查一下初音未来~",
+                                    sticker="",
+                                    memory_op={"action": "none", "target_id": None, "content": ""},
+                                    latency_ms=10.0,
+                                    backend_name="agy_acp",
+                                    model_name="m",
+                                    raw_text="{}",
+                                    integration_op={
+                                        "service": "wiki_moegirl",
+                                        "action": "lookup_wiki",
+                                        "params": {"query": "初音未来", "with_image": True},
+                                    },
+                                )
+                            return ReplyResult(
+                                reply="初音未来是 Crypton 推出的超人气虚拟歌手，配图发你啦！",
+                                sticker="",
+                                memory_op={"action": "none", "target_id": None, "content": ""},
+                                latency_ms=12.0,
+                                backend_name="agy_acp",
+                                model_name="m",
+                                raw_text="{}",
+                            )
+
+                    hub.backend = _WikiBackend()
+                    turn_res = await hub.chat_turn(
+                        channel="webui_sandbox",
+                        scope_key="group:g1",
+                        scope_type="group",
+                        scope_name="测试群",
+                        sender_id="u2",
+                        sender_label="群友",
+                        is_owner=False,
+                        text="初音未来是谁？顺便给我看张图",
+                        allow_memory=False,
+                        persist_turns=False,
+                    )
+                    self.assertTrue(turn_res["integration_action"]["ok"])
+                    self.assertTrue(turn_res["integration_action"]["has_media"])
+                    self.assertIsNotNone(turn_res["integration_media"])
+                    self.assertEqual(turn_res["integration_media"]["mime"], "image/png")
+                    self.assertEqual(base64.b64decode(turn_res["integration_media"]["b64"]), tiny_png)
+
+                    # 4) 验证 QQ 发送层通过 file_type=1 富媒体上传发送插件配图（无裸 URL）
+                    uploaded_calls: list[dict] = []
+
+                    class _FakeHttp:
+                        async def request(self, route, json=None):
+                            uploaded_calls.append({"path": route.path, "json": json})
+                            return {"file_info": "FI_WIKI_1"}
+
+                    class _FakeMsg:
+                        group_openid = "GRP_1"
+
+                        def __init__(self) -> None:
+                            self.replies: list[dict] = []
+
+                        async def reply(self, **kwargs):
+                            self.replies.append(kwargs)
+                            return {"id": "m1"}
+
+                    bot_cli = object.__new__(DafeiyuLiteClient)
+                    bot_cli.hub = hub
+                    bot_cli.http = _FakeHttp()
+                    fmsg = _FakeMsg()
+                    sent_ok = await bot_cli._try_send_media_bytes(
+                        fmsg,
+                        turn_res["integration_media"]["b64"],
+                        caption="初音未来",
+                        private=False,
+                        sequence=2,
+                    )
+                    self.assertTrue(sent_ok)
+                    self.assertEqual(len(uploaded_calls), 1)
+                    self.assertEqual(uploaded_calls[0]["json"]["file_type"], 1)
+                    self.assertEqual(fmsg.replies[0]["msg_type"], 7)
+                    self.assertEqual(fmsg.replies[0]["media"]["file_info"], "FI_WIKI_1")
+
+                    # 5) 卸载清理验证
+                    await hub.integrations.uninstall_plugin("wiki_moegirl")
+                    self.assertFalse((rt / "plugins" / "wiki_moegirl").exists())
+
+        asyncio.run(_run())
+
 
     def test_sanitize_qq_plain_text_markdown_stripping(self) -> None:
         from dafeiyu_lite.bot import prepare_qq_bubbles

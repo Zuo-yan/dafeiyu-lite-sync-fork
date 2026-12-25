@@ -2688,9 +2688,14 @@ async function sendSandbox() {
     }
 
     const res = await api('/api/sandbox/chat', { method: 'POST', body: fd });
-    const stkHtml = res.sticker_file
+    const intMedia = res.integration_media;
+    const intMediaHtml = (intMedia && intMedia.b64 && intMedia.mime)
+      ? `<div style="margin-top:8px;"><img src="data:${esc(intMedia.mime)};base64,${esc(intMedia.b64)}" style="max-height:220px; max-width:100%; border-radius:10px;" alt="${esc(intMedia.caption || '插件配图')}" />${intMedia.caption ? `<div class="muted" style="font-size:11.5px; margin-top:4px;">${esc(intMedia.caption)}</div>` : ''}</div>`
+      : '';
+    const stkHtml = (!intMediaHtml && res.sticker_file)
       ? `<div style="margin-top:8px;"><img src="/stickers/${encodeURIComponent(res.sticker_file)}" style="max-height:140px; border-radius:10px;" alt="${esc(res.sticker)}" /></div>`
       : '';
+    const mediaHtml = intMediaHtml || stkHtml;
     const memNote = res.memory_saved
       ? ` · 已自主写入记忆(${res.memory_op?.action || 'add'})`
       : res.memory_op && res.memory_op.action !== 'none'
@@ -2735,13 +2740,13 @@ async function sendSandbox() {
         const bMsg = document.createElement('div');
         bMsg.className = 'chat-msg bot';
         const isLast = idx === bubbles.length - 2;
-        bMsg.innerHTML = `<div>${esc(textItem)}</div>${isLast ? `${stkHtml}${metaHtml}` : ''}`;
+        bMsg.innerHTML = `<div>${esc(textItem)}</div>${isLast ? `${mediaHtml}${metaHtml}` : ''}`;
         box.appendChild(bMsg);
       });
     } else {
       thinking.innerHTML = `
         <div>${esc(bubbles[0] || (res.sticker ? `[发送了表情包：${res.sticker}]` : '（空回复）'))}</div>
-        ${stkHtml}
+        ${mediaHtml}
         ${metaHtml}
       `;
     }
