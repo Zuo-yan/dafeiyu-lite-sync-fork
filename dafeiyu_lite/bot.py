@@ -14,6 +14,7 @@ import botpy
 from botpy.message import C2CMessage, GroupMessage
 
 from .config import AppConfig
+from .integrations import sanitize_qq_outbound_urls
 from .persona import sanitize_qq_plain_text
 from .qq_media import download_images, extract_media_and_ref
 from .runtime_hub import RuntimeHub
@@ -589,10 +590,12 @@ class DafeiyuLiteClient(botpy.Client):
         sequence: int = 1,
         max_attempts: int = 3,
     ) -> tuple[bool, str]:
-        """可靠发送 QQ 文本回复：检测 botpy 静默超时返回 None 的情况并自动重试。"""
+        """可靠发送 QQ 文本回复：检测 botpy 静默超时返回 None 的情况并自动重试；遇未加白外链拦截自动脱敏重发。"""
+        send_text = content
+        sanitized_once = False
         for attempt in range(1, max_attempts + 1):
             try:
-                resp = await message.reply(content=content, msg_seq=sequence)
+                resp = await message.reply(content=send_text, msg_seq=sequence)
                 if isinstance(resp, dict) and (resp.get("id") or resp.get("timestamp")):
                     return True, str(resp.get("id") or "")
                 print(
@@ -608,6 +611,21 @@ class DafeiyuLiteClient(botpy.Client):
                         flush=True,
                     )
                     return True, ""
+                # QQ 官方接口拒绝未加白外部 URL（40034005 / 非法链接）：自动脱敏协议头和点号后重试，避免整句回复丢失
+                if not sanitized_once and (
+                    "40034005" in err_text
+                    or "非法链接" in err_text
+                    or ("不允许发送" in err_text and "url" in err_text.lower())
+                ):
+                    cleaned = sanitize_qq_outbound_urls(send_text)
+                    if cleaned != send_text:
+                        send_text = cleaned
+                        sanitized_once = True
+                        print(
+                            f"QQ {scope_type} outbound URL blocked, auto-sanitized and retrying (attempt {attempt}/{max_attempts})",
+                            flush=True,
+                        )
+                        continue
                 print(
                     f"QQ {scope_type} send error (attempt {attempt}/{max_attempts}): {type(err).__name__}: {err}",
                     flush=True,

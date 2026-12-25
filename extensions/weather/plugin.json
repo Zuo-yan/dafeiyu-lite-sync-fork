@@ -1,0 +1,13 @@
+{
+  "plugin_id": "weather",
+  "display_name": "实时天气与空气质量",
+  "version": "1.1.0",
+  "entry": "plugin.py",
+  "class_name": "WeatherIntegration",
+  "region": "cn",
+  "category": "companion",
+  "auth_mode": "none",
+  "min_core_version": "0.17.0",
+  "author": "dafeiyu-lite",
+  "description": "零申请免 Key（Open-Meteo），固定省/市下拉选择或自动跟随「时空自知」主人地点，感知实时气温、降雨概率与空气质量。"
+}

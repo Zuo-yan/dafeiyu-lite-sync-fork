@@ -158,6 +158,16 @@ class AppConfig:
     persona_backup_dir: Path = field(default_factory=lambda: PACKAGE_ROOT / "runtime" / "persona_backups")
     settings_path: Path = field(default_factory=lambda: PACKAGE_ROOT / "runtime" / "settings.json")
     api_secrets_path: Path = field(default_factory=lambda: PACKAGE_ROOT / "runtime" / "api_secrets.json")
+    integrations_config_path: Path = field(default_factory=lambda: PACKAGE_ROOT / "runtime" / "integrations.json")
+    integrations_secrets_path: Path = field(default_factory=lambda: PACKAGE_ROOT / "runtime" / "integration_secrets.json")
+    plugins_dir: Path = field(default_factory=lambda: PACKAGE_ROOT / "runtime" / "plugins")
+    extensions_local_dir: Path = field(default_factory=lambda: PACKAGE_ROOT / "extensions")
+    extensions_catalog_url: str = field(
+        default_factory=lambda: os.environ.get(
+            "DAFEIYU_EXTENSIONS_CATALOG_URL",
+            "https://raw.githubusercontent.com/Zuo-yan/dafeiyu-lite/main/extensions/catalog.json",
+        )
+    )
     schema_path: Path = field(default_factory=lambda: PACKAGE_ROOT / "data" / "group_reply_schema.json")
     stickers_dir: Path = field(default_factory=lambda: PACKAGE_ROOT / "data" / "stickers")
     stickers_manifest_path: Path = field(default_factory=lambda: PACKAGE_ROOT / "data" / "stickers_manifest.json")
@@ -249,18 +259,28 @@ class AppConfig:
     proactive_festival_hour: int = 9
 
     def __post_init__(self) -> None:
-        """当调用方自定义 runtime_dir 且未显式覆盖 api_secrets_path 时，自动隔离到该 runtime_dir 内。"""
+        """当调用方自定义 runtime_dir 且未显式覆盖密钥/配置路径时，自动隔离到该 runtime_dir 内。"""
         default_runtime = PACKAGE_ROOT / "runtime"
         default_secrets = default_runtime / "api_secrets.json"
+        default_int_cfg = default_runtime / "integrations.json"
+        default_int_secrets = default_runtime / "integration_secrets.json"
+        default_plugins_dir = default_runtime / "plugins"
         default_turn_media = default_runtime / "turn_media"
         if self.runtime_dir != default_runtime and self.api_secrets_path == default_secrets:
             self.api_secrets_path = self.runtime_dir / "api_secrets.json"
+        if self.runtime_dir != default_runtime and self.integrations_config_path == default_int_cfg:
+            self.integrations_config_path = self.runtime_dir / "integrations.json"
+        if self.runtime_dir != default_runtime and self.integrations_secrets_path == default_int_secrets:
+            self.integrations_secrets_path = self.runtime_dir / "integration_secrets.json"
+        if self.runtime_dir != default_runtime and self.plugins_dir == default_plugins_dir:
+            self.plugins_dir = self.runtime_dir / "plugins"
         if self.runtime_dir != default_runtime and self.turn_media_dir == default_turn_media:
             self.turn_media_dir = self.runtime_dir / "turn_media"
 
     def ensure_dirs(self) -> None:
         """确保运行时、备份目录与持久化沙箱目录存在（Windows 下避免临时目录被占用）。"""
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
+        self.plugins_dir.mkdir(parents=True, exist_ok=True)
         self.persona_backup_dir.mkdir(parents=True, exist_ok=True)
         self.stickers_dir.mkdir(parents=True, exist_ok=True)
         self.turn_media_dir.mkdir(parents=True, exist_ok=True)

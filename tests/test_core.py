@@ -3289,6 +3289,344 @@ class CoreTests(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_plugin_marketplace_weather_select_permissions_and_qq_url_guard(self) -> None:
+        import hashlib
+        import io
+        import json as _json
+        import zipfile
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+        from dafeiyu_lite.bot import DafeiyuLiteClient
+        from dafeiyu_lite.config import PACKAGE_ROOT
+        from dafeiyu_lite.integrations import (
+            IntegrationContext,
+            IntegrationSecretStore,
+            PluginError,
+            sanitize_qq_outbound_urls,
+        )
+        from dafeiyu_lite.webui import WebUIServer
+
+        # 0) 确认核心目录已移除内置 weather.py，且官方 catalog.json SHA-256 精确匹配磁盘文件
+        self.assertFalse((PACKAGE_ROOT / "dafeiyu_lite" / "integrations" / "weather.py").exists())
+        ext_dir = PACKAGE_ROOT / "extensions"
+        disk_catalog = _json.loads((ext_dir / "catalog.json").read_text(encoding="utf-8"))
+        avail_entries = [p for p in disk_catalog["plugins"] if p.get("status") == "available"]
+        self.assertTrue(any(p["plugin_id"] == "weather" for p in avail_entries))
+        for p in avail_entries:
+            pid = p["plugin_id"]
+            for f in p["files"]:
+                raw = (ext_dir / pid / f["path"]).read_bytes()
+                self.assertEqual(hashlib.sha256(raw).hexdigest(), f["sha256"])
+
+        # 1) QQ 出站裸 URL 自动脱敏
+        sanitized = sanitize_qq_outbound_urls("推荐你听 https://music.163.com/#/song?id=123 超好听！")
+        self.assertNotIn("https://", sanitized)
+        self.assertNotIn("music.163.com", sanitized)
+        self.assertIn("music·163·com", sanitized)
+
+        # 构造模拟远端市场服务
+        bad_sha_mode = {"enabled": False}
+
+        async def _mock_catalog(_request: web.Request) -> web.Response:
+            cat = _json.loads((ext_dir / "catalog.json").read_text(encoding="utf-8"))
+            cat["base_raw_url"] = str(_request.url.origin()) + "/ext"
+            if bad_sha_mode["enabled"]:
+                for p in cat["plugins"]:
+                    if p["plugin_id"] == "weather":
+                        p["files"][0]["sha256"] = "0" * 64
+            return web.json_response(cat)
+
+        async def _mock_ext_file(request: web.Request) -> web.Response:
+            pid = request.match_info["pid"]
+            rel = request.match_info["rel"]
+            fpath = ext_dir / pid / rel
+            if not fpath.is_file():
+                raise web.HTTPNotFound()
+            return web.Response(body=fpath.read_bytes(), content_type="application/octet-stream")
+
+        mock_app = web.Application()
+        mock_app.router.add_get("/catalog.json", _mock_catalog)
+        mock_app.router.add_get("/ext/{pid}/{rel:.+}", _mock_ext_file)
+
+        async def _run() -> None:
+            async with TestServer(mock_app) as mock_srv:
+                with tempfile.TemporaryDirectory() as tmp:
+                    rt = Path(tmp) / "rt"
+                    cfg = AppConfig(
+                        runtime_dir=rt,
+                        db_path=rt / "int.sqlite3",
+                        settings_path=rt / "settings.json",
+                        user_location_label="中国·杭州",
+                        extensions_catalog_url=str(mock_srv.make_url("/catalog.json")),
+                    )
+                    # 验证自定义 runtime_dir 自动隔离 integrations 与 plugins 路径
+                    self.assertEqual(cfg.integrations_config_path, rt / "integrations.json")
+                    self.assertEqual(cfg.integrations_secrets_path, rt / "integration_secrets.json")
+                    self.assertEqual(cfg.plugins_dir, rt / "plugins")
+
+                    # 验证独立密钥存储读写与脱敏
+                    sec_store = IntegrationSecretStore(cfg.integrations_secrets_path)
+                    sec_store.update_service("spotify", {"access_token": "tok_1234567890abcdef"})
+                    masked = sec_store.masked_summary("spotify")["access_token"]
+                    self.assertNotIn("1234567890", masked)
+                    self.assertIn("••••", masked)
+
+                    hub = RuntimeHub(cfg, load_persisted=False)
+                    hub.integrations.plugin_store.allow_local_urls = True
+
+                    # 核心启动默认零预装插件
+                    self.assertEqual(hub.integrations.list_summary()["installed_count"], 0)
+                    self.assertEqual(hub.integrations.list_summary()["enabled_count"], 0)
+
+                    # 验证 SHA-256 不匹配时严格拒绝安装
+                    bad_sha_mode["enabled"] = True
+                    cat_bad = await hub.integrations.fetch_catalog(force_remote=True)
+                    self.assertEqual(cat_bad["source"], "remote")
+                    with self.assertRaises(PluginError):
+                        await hub.integrations.install_catalog_plugin("weather")
+                    self.assertEqual(hub.integrations.list_summary()["installed_count"], 0)
+
+                    # 恢复正确 SHA-256 并从模拟市场按需安装 weather
+                    bad_sha_mode["enabled"] = False
+                    await hub.integrations.fetch_catalog(force_remote=True)
+                    inst_res = await hub.integrations.install_catalog_plugin("weather")
+                    self.assertEqual(inst_res["item"]["service_id"], "weather")
+                    self.assertEqual(inst_res["item"]["plugin_version"], "1.1.0")
+                    self.assertEqual(inst_res["summary"]["installed_count"], 1)
+                    self.assertTrue((rt / "plugins" / "weather" / "plugin.py").is_file())
+
+                    # 校验天气配置为固定分组下拉（select）且含「自动跟随『时空自知』」选项
+                    schema = inst_res["item"]["config_schema"]
+                    self.assertEqual(schema[0]["type"], "select")
+                    self.assertIn("groups", schema[0])
+                    all_vals = [o["value"] for g in schema[0]["groups"] for o in g["options"]]
+                    self.assertIn("__sync_spacetime__", all_vals)
+                    self.assertIn("杭州", all_vals)
+
+                    weather = hub.integrations._services["weather"]
+                    eff_city, eff_note = weather._effective_city({"city": "__sync_spacetime__"})  # type: ignore[attr-defined]
+                    self.assertEqual(eff_city, "杭州")
+                    self.assertIn("杭州", eff_note)
+
+                    fetch_calls: list[str] = []
+
+                    async def _fake_fetch(city_raw: str, *, force: bool = False):
+                        fetch_calls.append(city_raw)
+                        summary = f"{city_raw}实时天气：多云，21.5°C（体感21.0°C），今日17~24°C，湿度62%，风速9.5km/h，AQI 42(优)"
+                        data = {"city": city_raw, "temp_c": 21.5, "condition": "多云", "us_aqi": 42}
+                        weather._weather_cache[city_raw] = (1e12, data, summary)  # type: ignore[attr-defined]
+                        return data, summary
+
+                    weather.fetch_city_weather = _fake_fetch  # type: ignore[attr-defined,method-assign]
+
+                    # 启用天气并验证 __sync_spacetime__ 自动联动时空地点
+                    hub.integrations.update_service(
+                        "weather",
+                        config_updates={"enabled": True, "city": "__sync_spacetime__", "allow_in_group": False},
+                    )
+                    await hub.integrations.refresh_ambient_caches()
+                    self.assertEqual(fetch_calls, ["杭州"])
+
+                    # 三级隐私：allow_in_group=False 时，主人私聊可见缓存，群聊不可见缓存，但公共查询动作 query_city 可用
+                    priv_ctx = IntegrationContext(scope_type="private", scope_key="private:owner", is_owner=True)
+                    grp_member_ctx = IntegrationContext(scope_type="group", scope_key="group:g1", is_owner=False, sender_label="群友A")
+                    priv_amb, priv_acts = await hub.integrations.build_prompt_context(priv_ctx, "今天冷不冷")
+                    grp_amb, grp_acts = await hub.integrations.build_prompt_context(grp_member_ctx, "今天冷不冷")
+                    self.assertIn("杭州实时天气", priv_amb)
+                    self.assertNotIn("杭州实时天气", grp_amb)
+                    self.assertIn("set_city", priv_acts)
+                    self.assertIn("query_city", grp_acts)
+                    self.assertNotIn("set_city", grp_acts)
+
+                    # 非主人尝试执行 owner_write (set_city) -> 硬性拦截 owner_only
+                    denied = await hub.integrations.execute_op(
+                        {"service": "weather", "action": "set_city", "params": {"city": "上海"}},
+                        grp_member_ctx,
+                    )
+                    self.assertIsNotNone(denied)
+                    assert denied is not None
+                    self.assertFalse(denied.ok)
+                    self.assertEqual(denied.error, "owner_only")
+
+                    # 主人执行 owner_write (set_city) -> 成功并持久化新城市
+                    ok_set = await hub.integrations.execute_op(
+                        {"service": "weather", "action": "set_city", "params": {"city": "成都"}},
+                        priv_ctx,
+                    )
+                    self.assertIsNotNone(ok_set)
+                    assert ok_set is not None
+                    self.assertTrue(ok_set.ok)
+                    self.assertEqual(hub.integrations.get_config("weather")["city"], "成都")
+
+                    # 放开 allow_in_group=True 后，群聊可见默认城市天气状态感知
+                    hub.integrations.update_service("weather", config_updates={"allow_in_group": True})
+                    grp_amb_on, _ = await hub.integrations.build_prompt_context(grp_member_ctx, "你好")
+                    self.assertIn("成都实时天气", grp_amb_on)
+
+                    # 模拟 chat_turn 触发 query_city -> 1 次 followup 闭环汇总回复
+                    class _IntBackend(LLMBackend):
+                        backend_name = "agy_acp"
+
+                        def __init__(self) -> None:
+                            self.calls = 0
+                            self.prompts: list[str] = []
+
+                        async def start(self) -> None:
+                            return None
+
+                        async def close(self) -> None:
+                            return None
+
+                        async def check_quota(self, *, force: bool = False):
+                            return True, QuotaSnapshot(90.0, 90.0, 0.0, "ok")
+
+                        async def reset_scope(self, scope_key: str) -> None:
+                            return None
+
+                        async def generate(self, req: ReplyRequest) -> ReplyResult:
+                            self.calls += 1
+                            self.prompts.append(req.prompt_text)
+                            if self.calls == 1:
+                                return ReplyResult(
+                                    reply="本鱼帮你查一下上海天气~",
+                                    sticker="",
+                                    memory_op={"action": "none", "target_id": None, "content": ""},
+                                    latency_ms=10.0,
+                                    backend_name="agy_acp",
+                                    model_name="m",
+                                    raw_text="{}",
+                                    integration_op={"service": "weather", "action": "query_city", "params": {"city": "上海"}},
+                                )
+                            return ReplyResult(
+                                reply="上海现在多云 21.5°C，体感挺舒服的，空气也不错！",
+                                sticker="",
+                                memory_op={"action": "none", "target_id": None, "content": ""},
+                                latency_ms=12.0,
+                                backend_name="agy_acp",
+                                model_name="m",
+                                raw_text="{}",
+                            )
+
+                    fake_bk = _IntBackend()
+                    hub.backend = fake_bk
+                    turn_res = await hub.chat_turn(
+                        channel="webui_sandbox",
+                        scope_key="group:g1",
+                        scope_type="group",
+                        scope_name="测试群",
+                        sender_id="u2",
+                        sender_label="群友A",
+                        is_owner=False,
+                        text="上海现在天气怎么样？",
+                        allow_memory=False,
+                        persist_turns=False,
+                    )
+                    self.assertEqual(fake_bk.calls, 2)
+                    self.assertIn("上海实时天气：多云，21.5°C", fake_bk.prompts[1])
+                    self.assertIn("上海现在多云 21.5°C", turn_res["reply"])
+                    self.assertTrue(turn_res["integration_action"]["ok"])
+                    self.assertEqual(turn_res["integration_action"]["service"], "weather")
+                    self.assertEqual(turn_res["integration_action"]["action"], "query_city")
+
+                    # 验证 QQ 出站遇到 40034005 外链拦截时自动脱敏重发
+                    class _FakeMsg:
+                        def __init__(self) -> None:
+                            self.sent: list[str] = []
+
+                        async def reply(self, *, content: str, msg_seq: int = 1):
+                            self.sent.append(content)
+                            if "https://" in content:
+                                raise RuntimeError("40034005 不允许发送未备案 URL")
+                            return {"id": "ok-1"}
+
+                    bot_cli = object.__new__(DafeiyuLiteClient)
+                    fmsg = _FakeMsg()
+                    ok_send, mid = await bot_cli._reply_text_with_retry(
+                        fmsg,
+                        "看看这个 https://www.bilibili.com/video/BV1xx411c7mD 超有趣",
+                        scope_type="group",
+                        max_attempts=2,
+                    )
+                    self.assertTrue(ok_send)
+                    self.assertEqual(mid, "ok-1")
+                    self.assertEqual(len(fmsg.sent), 2)
+                    self.assertNotIn("https://", fmsg.sent[1])
+
+                    # 验证 WebUI API: /api/integrations + catalog + upload zip (含 Zip Slip 拦截) + uninstall
+                    ui = WebUIServer(hub)
+                    async with TestClient(TestServer(ui.app)) as client:
+                        r_np = await client.post(
+                            "/api/integrations/now-playing",
+                            json={"title": "光年之外", "artist": "邓紫棋", "source_app": "网易云音乐", "allow_in_group": False},
+                        )
+                        self.assertEqual(r_np.status, 200)
+                        r_list = await client.get("/api/integrations")
+                        self.assertEqual(r_list.status, 200)
+                        d_list = await r_list.json()
+                        self.assertEqual(d_list["installed_count"], 1)
+                        self.assertEqual(d_list["enabled_count"], 1)
+                        self.assertTrue(d_list["now_playing"]["active"])
+                        self.assertEqual(d_list["now_playing"]["title"], "光年之外")
+
+                        r_cat = await client.get("/api/integrations/catalog")
+                        self.assertEqual(r_cat.status, 200)
+                        d_cat = await r_cat.json()
+                        self.assertTrue(any(p["plugin_id"] == "wiki_moegirl" for p in d_cat["plugins"]))
+
+                        # 拦截含路径穿越的恶意 zip
+                        evil_buf = io.BytesIO()
+                        with zipfile.ZipFile(evil_buf, "w") as zf:
+                            zf.writestr("../evil.py", "print(1)")
+                        from aiohttp import FormData
+                        fd_evil = FormData()
+                        fd_evil.add_field("file", evil_buf.getvalue(), filename="evil.zip", content_type="application/zip")
+                        r_evil = await client.post("/api/integrations/plugins/upload", data=fd_evil)
+                        self.assertEqual(r_evil.status, 400)
+
+                        # 上传合法自定义 .zip 插件（单层顶层目录包裹）
+                        good_buf = io.BytesIO()
+                        with zipfile.ZipFile(good_buf, "w") as zf:
+                            zf.writestr(
+                                "demo_hello-main/plugin.json",
+                                _json.dumps({
+                                    "plugin_id": "demo_hello",
+                                    "display_name": "测试打招呼",
+                                    "version": "1.0.0",
+                                    "entry": "plugin.py",
+                                }),
+                            )
+                            zf.writestr(
+                                "demo_hello-main/plugin.py",
+                                (
+                                    "from dafeiyu_lite.integrations.base import ActionResult, BaseIntegration\n"
+                                    "class DemoHello(BaseIntegration):\n"
+                                    "    service_id = 'demo_hello'\n"
+                                    "    display_name = '测试打招呼'\n"
+                                    "    async def execute_action(self, action, params, ctx, config, secrets, update_config):\n"
+                                    "        return ActionResult(ok=True, summary='hi')\n"
+                                    "    async def test_connection(self, config, secrets):\n"
+                                    "        return {'ok': True, 'detail': 'ok'}\n"
+                                ),
+                            )
+                        fd_good = FormData()
+                        fd_good.add_field("file", good_buf.getvalue(), filename="demo_hello.zip", content_type="application/zip")
+                        r_good = await client.post("/api/integrations/plugins/upload", data=fd_good)
+                        self.assertEqual(r_good.status, 200)
+                        d_good = await r_good.json()
+                        self.assertTrue(d_good["ok"])
+                        self.assertEqual(d_good["summary"]["installed_count"], 2)
+
+                        # 热卸载 weather 与 demo_hello
+                        r_del = await client.delete("/api/integrations/plugins/weather")
+                        self.assertEqual(r_del.status, 200)
+                        self.assertFalse((rt / "plugins" / "weather").exists())
+                        r_del2 = await client.delete("/api/integrations/plugins/demo_hello")
+                        self.assertEqual(r_del2.status, 200)
+                        d_del2 = await r_del2.json()
+                        self.assertEqual(d_del2["summary"]["installed_count"], 0)
+
+        asyncio.run(_run())
+
 
     def test_sanitize_qq_plain_text_markdown_stripping(self) -> None:
         from dafeiyu_lite.bot import prepare_qq_bubbles

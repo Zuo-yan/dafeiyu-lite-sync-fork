@@ -60,6 +60,14 @@
         </svg>
         <span>记忆与上下文</span>
       </button>
+      <button class="nav-item" data-tab="integrations" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
+          <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+        </svg>
+        <span>插件与连接</span>
+        <span id="nav-integrations-cnt" class="nav-count tabular">0</span>
+      </button>
       <button class="nav-item" data-tab="sandbox" type="button">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z"/>
@@ -1176,6 +1184,90 @@
               </div>
             </div>
           </div>
+        </div>
+      </section>
+
+      <!-- ==================== 6.5 插件与第三方连接 ==================== -->
+      <section id="tab-integrations" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">已安装插件与连接 <span id="int-installed-summary" class="badge tabular">已装 0</span></h2>
+              <div class="card-desc">核心默认零预装，需要哪些功能再从下方插件市场按需下载安装；三级隐私保护（公共查全员 / 个人读默认仅私聊 / 写操作硬性仅限主人）</div>
+            </div>
+            <button id="btn-int-refresh" class="btn btn-secondary btn-sm" type="button">刷新状态</button>
+          </div>
+          <div class="integration-safety-strip">
+            <span class="badge ok">核心零预装 · 按需下载</span>
+            <span class="badge gemini">SHA-256 校验安装</span>
+            <span class="badge ok">独立密钥存储 0600</span>
+            <span class="badge">QQ 出站外链自动防拦截</span>
+          </div>
+          <div id="integrations-list" class="integrations-grid">
+            <div class="empty-state">暂未安装任何扩展插件，可在下方「插件市场 · 按需下载」一键获取。</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">插件市场 · 按需下载 <span id="int-catalog-source" class="badge">待同步</span></h2>
+              <div class="card-desc">默认从仓库 <code>extensions/catalog.json</code> 拉取最新索引并逐文件校验 SHA-256，安装至 <code>runtime/plugins/</code> 热生效，随时可一键卸载</div>
+            </div>
+            <button id="btn-int-catalog-refresh" class="btn btn-secondary btn-sm" type="button">刷新市场</button>
+          </div>
+          <div class="row-between" style="margin-bottom:12px; gap:10px; flex-wrap:wrap;">
+            <div id="int-catalog-filters" class="filter-pills">
+              <button class="filter-pill active" data-int-filter="all" type="button">全部</button>
+              <button class="filter-pill" data-int-filter="available" type="button">可立即安装</button>
+              <button class="filter-pill" data-int-filter="cn" type="button">国内可用</button>
+              <button class="filter-pill" data-int-filter="global" type="button">海外</button>
+            </div>
+            <span id="int-catalog-hint" class="muted" style="font-size:12px;">按需下载 · 卸载同时清理独立凭据</span>
+          </div>
+          <div id="integrations-catalog-grid" class="integrations-catalog-grid">
+            <div class="empty-state">正在同步插件市场目录…</div>
+          </div>
+
+          <details class="advanced-fold" style="margin-top:16px;">
+            <summary class="advanced-fold-summary">
+              <span>导入自定义 / 社区插件（.zip 压缩包或 HTTPS URL）</span>
+              <span class="badge">≤ 2 MiB</span>
+            </summary>
+            <div class="advanced-fold-body">
+              <div class="plugin-import-grid">
+                <div class="plugin-import-box">
+                  <label class="field-label" for="int-plugin-zip-file">上传本地插件包（.zip，须含 plugin.json）</label>
+                  <div class="row" style="gap:8px; flex-wrap:wrap;">
+                    <input id="int-plugin-zip-file" class="input" type="file" accept=".zip" style="flex:1; min-width:180px;" />
+                    <button id="btn-int-plugin-upload" class="btn btn-primary btn-sm" type="button">上传并安装</button>
+                  </div>
+                </div>
+                <div class="plugin-import-box">
+                  <label class="field-label" for="int-plugin-url">从 HTTPS 压缩包直链安装（仅限公网 HTTPS，禁内网地址）</label>
+                  <div class="row" style="gap:8px; flex-wrap:wrap;">
+                    <input id="int-plugin-url" class="input tabular" type="url" autocomplete="off" spellcheck="false" placeholder="https://github.com/.../archive/main.zip" style="flex:1; min-width:200px;" />
+                    <button id="btn-int-plugin-install-url" class="btn btn-secondary btn-sm" type="button">拉取并安装</button>
+                  </div>
+                </div>
+              </div>
+              <div class="field-hint">安全提示：压缩包将自动拦截路径穿越与符号链接，并在隔离暂存目录试加载验证通过后才替换上线；仅导入你信任来源的插件代码。</div>
+            </div>
+          </details>
+        </div>
+
+        <div id="int-now-playing-card" class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">通用实时播放接收口 <span id="int-np-badge" class="badge">未上报</span></h2>
+              <div class="card-desc">预留标准接口 <code>POST /api/integrations/now-playing</code>，后续挂上本机 SMTC 小助手即可通吃网易云 / QQ 音乐 / Apple Music 秒级感知在听曲目（10 分钟未续报自动过期）</div>
+            </div>
+            <label class="mem-pin-check" title="开启后群聊里也能自然提及主人此刻正在播放的歌曲">
+              <input id="int-np-allow-group" type="checkbox" />
+              <span>允许群聊感知实时播放</span>
+            </label>
+          </div>
+          <div id="int-np-status" class="int-cache-preview">当前暂无实时播放上报</div>
         </div>
       </section>
 

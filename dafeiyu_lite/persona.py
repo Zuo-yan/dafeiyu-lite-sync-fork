@@ -107,6 +107,9 @@ def build_turn_prompt(
     allow_native_web_search: bool = False,
     suggest_web_search: bool = False,
     rewrite_feedback: str = "",
+    integration_context: str = "",
+    integration_actions_guide: str = "",
+    integration_result_note: str = "",
 ) -> PromptBundle:
     """将人设、隔离边界、记忆、短期上下文、引用和图片状态组装为高可读 Prompt。"""
     sections: list[str] = [persona_text]
@@ -262,6 +265,18 @@ def build_turn_prompt(
             + rewrite_feedback.strip()
         )
 
+    if integration_context and integration_context.strip():
+        sections.append("## 第三方连接实时状态与预解析\n" + integration_context.strip())
+
+    if integration_actions_guide and integration_actions_guide.strip():
+        sections.append("## 第三方连接动作协议\n" + integration_actions_guide.strip())
+
+    if integration_result_note and integration_result_note.strip():
+        sections.append(
+            "## 刚才查询到的第三方实时结果（请用大肥鱼自然口语汇总回复，不要暴露接口字段，也不要再输出 integration_op）\n"
+            + integration_result_note.strip()
+        )
+
     # 5. 可用表情包（正常克制 / 软冷却可破例 / 连发硬休息）与结构化输出要求
     effective_mode = "blocked" if not allow_sticker else (sticker_mode or "normal")
     if effective_mode != "blocked":
@@ -322,6 +337,7 @@ def build_turn_prompt(
         f"{sticker_section}\n"
         f"{bubble_rule}\n"
         f"当前用户消息（{sender_label}）：{current_text}\n\n"
+        "QQ 出站规范：回复正文禁止直接输出 http:// 或 https:// 裸链接（会被 QQ 官方接口拦截）；分享歌曲/视频时请直接说歌名、BV 号或说明已执行的动作。\n"
         "请只输出一个合法 JSON 对象（不要加额外前后缀说明），严格匹配字段：\n"
         "{\"reply\": [\"第一条气泡（正经长答时只放1条完整长文）\"], \"sticker\": \"\", \"memory_op\": {\"action\": \"none|add|update\", \"target_id\": null, \"content\": \"\"}}\n"
         f"{PLAIN_TEXT_RULE}\n"
@@ -353,6 +369,9 @@ def build_delta_turn_prompt(
     allow_native_web_search: bool = False,
     suggest_web_search: bool = False,
     rewrite_feedback: str = "",
+    integration_context: str = "",
+    integration_actions_guide: str = "",
+    integration_result_note: str = "",
 ) -> PromptBundle:
     """同热窗口第 2~N 轮增量瘦身提示词：只发动态变化量，避免人设与历史对话叠罗汉。"""
     lines: list[str] = []
@@ -423,6 +442,12 @@ def build_delta_turn_prompt(
 
     if rewrite_feedback and rewrite_feedback.strip():
         lines.append(f"【内部纠偏】{rewrite_feedback.strip()}（勿提及刚才说错或审校）")
+    if integration_context and integration_context.strip():
+        lines.append(f"【外部感知】{integration_context.strip()}")
+    if integration_actions_guide and integration_actions_guide.strip():
+        lines.append(f"【外部动作】{integration_actions_guide.strip()}")
+    if integration_result_note and integration_result_note.strip():
+        lines.append(f"【外部查询结果（自然汇总回复，勿再输出 integration_op）】{integration_result_note.strip()}")
 
     eff_mode = "blocked" if not allow_sticker else (sticker_mode or "normal")
     if eff_mode != "blocked":
@@ -448,7 +473,7 @@ def build_delta_turn_prompt(
     )
     lines.append(f"【当前消息（{sender_label}）】{current_text}")
     lines.append(
-        "沿用人设与前文约定，仅输出合法 JSON："
+        "沿用人设与前文约定（回复正文禁止输出 http:// 或 https:// 裸链接），仅输出合法 JSON："
         "{\"reply\": [\"气泡（闲聊自然分1~3条或单条饱满，正经问答仅1条完整长文）\"], "
         "\"sticker\": \"\", \"memory_op\": {\"action\": \"none|add|update\", \"target_id\": null, \"content\": \"\"}}"
         f"（记忆：{mem_hint}）。"
@@ -600,6 +625,27 @@ def parse_model_output_bubbles(
             op_out["subject"] = raw_subj
         return reply, bubbles, sticker, op_out
     return reply, bubbles, sticker, default_op
+
+
+def extract_integration_op(raw_text: str) -> dict | None:
+    """从模型原始 JSON 响应中安全提取可选的 integration_op 动作请求（无则返回 None）。"""
+    try:
+        data = _extract_json_object(raw_text)
+    except Exception:
+        return None
+    raw_op = data.get("integration_op")
+    if not isinstance(raw_op, dict):
+        return None
+    service = str(raw_op.get("service") or "").strip()
+    action = str(raw_op.get("action") or "").strip()
+    if not service or not action or action == "none":
+        return None
+    params = raw_op.get("params")
+    return {
+        "service": service,
+        "action": action,
+        "params": params if isinstance(params, dict) else {},
+    }
 
 
 def parse_model_output(

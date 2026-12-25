@@ -40,6 +40,7 @@ class ReplyResult:
     usage: dict = field(default_factory=dict)
     web_search_queries: tuple[str, ...] = ()
     reply_bubbles: tuple[str, ...] = ()
+    integration_op: dict | None = None
 
 
 class LLMBackend(ABC):

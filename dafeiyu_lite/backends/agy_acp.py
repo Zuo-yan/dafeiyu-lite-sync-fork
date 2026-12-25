@@ -15,7 +15,7 @@ from typing import Callable, Iterable
 from .. import __version__
 from ..config import AppConfig
 from ..guardrails import QuotaGuard, QuotaPool, QuotaSnapshot
-from ..persona import parse_model_output_bubbles
+from ..persona import extract_integration_op, parse_model_output_bubbles
 from .base import LLMBackend, ReplyRequest, ReplyResult
 
 
@@ -744,6 +744,7 @@ class AgyAcpBackend(LLMBackend):
                         usage=usage,
                         web_search_queries=tuple(dict.fromkeys(search_queries))[:6],
                         reply_bubbles=reply_bubbles,
+                        integration_op=extract_integration_op(raw_text),
                     )
                 except TimeoutError as err:
                     self._sessions.pop(req.scope_key, None)

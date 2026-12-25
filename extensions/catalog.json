@@ -1,0 +1,109 @@
+{
+  "schema_version": 1,
+  "repo": "Zuo-yan/dafeiyu-lite",
+  "base_raw_url": "https://raw.githubusercontent.com/Zuo-yan/dafeiyu-lite/main/extensions",
+  "plugins": [
+    {
+      "plugin_id": "weather",
+      "display_name": "实时天气与空气质量",
+      "version": "1.1.0",
+      "region": "cn",
+      "category": "companion",
+      "auth_mode": "none",
+      "status": "available",
+      "summary": "零申请免 Key（Open-Meteo），固定省/市下拉选择或自动跟随「时空自知」主人地点，感知实时气温、降雨概率、空气质量与穿衣带伞提醒。",
+      "files": [
+        {
+          "path": "plugin.json",
+          "sha256": "c1eb7e88edac96291aa87a7c2fad439042ccbfd3ff1dec20cdf8b6ea7c8cd805",
+          "size": 470
+        },
+        {
+          "path": "plugin.py",
+          "sha256": "864790a09a46e0b0e346d6583df4e900167c19ae0899bdc2f0acaec0e3fdc784",
+          "size": 19203
+        }
+      ]
+    },
+    {
+      "plugin_id": "wiki_moegirl",
+      "display_name": "萌娘百科 & 维基百科",
+      "version": "0.1.0",
+      "region": "cn",
+      "category": "knowledge",
+      "auth_mode": "none",
+      "status": "planned",
+      "summary": "作为大肥鱼可按需下载的知识库工具：搜索萌娘百科二次元梗、角色词条与配图，或查询中文维基百科摘要。"
+    },
+    {
+      "plugin_id": "bilibili",
+      "display_name": "Bilibili（B站）",
+      "version": "0.1.0",
+      "region": "cn",
+      "category": "media",
+      "auth_mode": "qr_cookie",
+      "status": "planned",
+      "summary": "自动解析群/私聊发来的 B站视频链接与 BV 号；扫码后支持读取追番/历史及主人遥控点赞、收藏与稍后再看。"
+    },
+    {
+      "plugin_id": "netease_music",
+      "display_name": "网易云音乐",
+      "version": "0.1.0",
+      "region": "cn",
+      "category": "media",
+      "auth_mode": "qr_cookie",
+      "status": "planned",
+      "summary": "读取最近常听、听歌排行与红心歌单，支持主人聊天遥控收藏红心与加入歌单；配合通用实时播放接口可秒级感知在听歌曲。"
+    },
+    {
+      "plugin_id": "bangumi",
+      "display_name": "Bangumi 番组计划",
+      "version": "0.1.0",
+      "region": "cn",
+      "category": "media",
+      "auth_mode": "api_key",
+      "status": "planned",
+      "summary": "读取追番进度与评分，支持聊天直接标记「第 X 集已看」或加入想看。"
+    },
+    {
+      "plugin_id": "ticktick",
+      "display_name": "滴答清单（TickTick）",
+      "version": "0.1.0",
+      "region": "cn",
+      "category": "productivity",
+      "auth_mode": "oauth2",
+      "status": "planned",
+      "summary": "感知今日待办与到期提醒，支持聊天直接新建日程提醒或勾选完成。"
+    },
+    {
+      "plugin_id": "spotify",
+      "display_name": "Spotify",
+      "version": "0.1.0",
+      "region": "global",
+      "category": "media",
+      "auth_mode": "oauth2",
+      "status": "planned",
+      "summary": "秒级感知当前正在播放的歌曲与最近常听，支持主人遥控切歌、暂停、红心收藏与加歌单。"
+    },
+    {
+      "plugin_id": "steam",
+      "display_name": "Steam",
+      "version": "0.1.0",
+      "region": "global",
+      "category": "media",
+      "auth_mode": "api_key",
+      "status": "planned",
+      "summary": "实时感知正在玩的游戏、近两周游玩时长、成就进度与游戏库状态。"
+    },
+    {
+      "plugin_id": "discord",
+      "display_name": "Discord",
+      "version": "0.1.0",
+      "region": "global",
+      "category": "social",
+      "auth_mode": "api_key",
+      "status": "planned",
+      "summary": "向指定 Discord 频道转发/发送消息、查看在线状态，并支持未来跨平台同步接入。"
+    }
+  ]
+}

@@ -18,6 +18,19 @@
       },
       "required": ["action", "target_id", "content"],
       "additionalProperties": false
+    },
+    "integration_op": {
+      "type": ["object", "null"],
+      "properties": {
+        "service": { "type": "string" },
+        "action": { "type": "string" },
+        "params": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "required": ["service", "action"],
+      "additionalProperties": false
     }
   },
   "required": ["reply", "sticker", "memory_op"],

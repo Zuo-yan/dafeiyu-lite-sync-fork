@@ -23,6 +23,7 @@ from .config import AppConfig
 from .decision_client import GeminiDecisionClient, PreflightDecision
 from .embedding_client import GeminiEmbeddingClient, content_sha1
 from .guardrails import QuotaSnapshot, RateLimiter
+from .integrations import IntegrationContext, IntegrationHost, IntegrationManager
 from .memory_lifecycle import ContextCompactor, MemoryConsolidator
 from .persona import build_delta_turn_prompt, build_turn_prompt, load_persona_text, load_reply_schema
 from .post_review import PostReviewGateway, VALID_REVIEW_MODES
@@ -99,6 +100,18 @@ class RuntimeHub:
         self._vector_sync_lock = asyncio.Lock()
         self.compactor = ContextCompactor()
         self.consolidator = MemoryConsolidator()
+        self.integrations = IntegrationManager(
+            self.config.integrations_config_path,
+            self.config.integrations_secrets_path,
+            plugins_dir=self.config.plugins_dir,
+            extensions_local_dir=self.config.extensions_local_dir,
+            catalog_url=self.config.extensions_catalog_url,
+            host=IntegrationHost(
+                get_user_location=lambda: self.config.user_location_label,
+                get_user_timezone=lambda: self.config.user_timezone,
+            ),
+        )
+        self._last_integration_refresh: float = 0.0
         self._lifecycle_lock = asyncio.Lock()
         self._lifecycle_task: asyncio.Task[None] | None = None
         self._compact_pending_tasks: dict[str, asyncio.Task[None]] = {}
@@ -204,7 +217,30 @@ class RuntimeHub:
             except Exception as err:
                 print(f"Backend warmup deferred ({self.config.backend}): {err}", flush=True)
                 self._schedule_startup_quota_retry(delays=quota_retry_delays)
+            self._schedule_integration_refresh(delay_sec=2.0)
             self._start_lifecycle_watcher()
+
+    def _schedule_integration_refresh(self, *, delay_sec: float = 2.0) -> None:
+        """启动后异步预热已启用的第三方集成状态缓存，绝不阻塞启动。"""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        async def _runner() -> None:
+            try:
+                if delay_sec > 0:
+                    await asyncio.sleep(delay_sec)
+                if not self._started:
+                    return
+                await self.integrations.refresh_ambient_caches()
+                self._last_integration_refresh = time.time()
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:
+                logger.warning("启动预热第三方连接缓存跳过: %s", err)
+
+        loop.create_task(_runner())
 
     async def close(self) -> None:
         self._started = False
@@ -250,8 +286,14 @@ class RuntimeHub:
         self._lifecycle_task = loop.create_task(_watcher())
 
     async def _run_lifecycle_tick(self, *, now: float | None = None) -> None:
-        """巡检各作用域：48h 空闲大换窗 -> 闲时热压缩提炼 -> 容量触发整理归纳（全程避让聊天锁）。"""
+        """巡检各作用域：48h 空闲大换窗 -> 闲时热压缩提炼 -> 容量触发整理归纳 -> 72h 自动三级分级（全程避让聊天锁）。"""
         ts = time.time() if now is None else float(now)
+        if (ts - self._last_integration_refresh) >= 900.0:
+            self._last_integration_refresh = ts
+            try:
+                await self.integrations.refresh_ambient_caches()
+            except Exception as err:
+                logger.warning("后台刷新第三方集成缓存跳过: %s", err)
         max_age_sec = max(1, int(self.config.window_max_age_hours)) * 3600.0
         idle_sec = max(1, int(self.config.compact_idle_minutes)) * 60.0
         async with self._lifecycle_lock:
@@ -1581,6 +1623,13 @@ class RuntimeHub:
                     routed_reason = ""
                     used_delta_window = False
                     attempt_errors: list[str] = []
+                    int_ctx = IntegrationContext(
+                        scope_type=scope_type,
+                        scope_key=scope_key,
+                        is_owner=is_owner,
+                        sender_label=sender_label,
+                    )
+                    int_ctx_text, int_actions_guide = await self.integrations.build_prompt_context(int_ctx, text)
                     persona_hash = content_sha1(persona_text)
                     summary_rec = self.store.get_session_summary(scope_key)
                     latest_turn_ts = self.store.latest_turn_time(scope_key)
@@ -1628,6 +1677,8 @@ class RuntimeHub:
                             topic_gap_sec=self.config.turn_topic_gap_sec,
                             allow_native_web_search=allow_native_search,
                             suggest_web_search=suggest_web_search,
+                            integration_context=int_ctx_text,
+                            integration_actions_guide=int_actions_guide,
                         )
                         is_warm = bool(
                             self.config.incremental_window_enabled
@@ -1662,6 +1713,8 @@ class RuntimeHub:
                                 spacetime_note=spacetime_note,
                                 allow_native_web_search=allow_native_search,
                                 suggest_web_search=suggest_web_search,
+                                integration_context=int_ctx_text,
+                                integration_actions_guide=int_actions_guide,
                             )
                             send_prompt = delta_bundle.prompt_text
                             fallback_prompt = full_bundle.prompt_text
@@ -1713,6 +1766,76 @@ class RuntimeHub:
                 except Exception as err:
                     _record_failure(err)
                     raise
+
+                # 第三方连接受控读写动作执行（含权限校验 + 最多 1 次查询汇总 Followup 闭环）
+                integration_action_info: dict | None = None
+                if res.integration_op:
+                    act_res = await self.integrations.execute_op(res.integration_op, int_ctx)
+                    if act_res is not None:
+                        integration_action_info = {
+                            "service": str(res.integration_op.get("service") or ""),
+                            "action": str(res.integration_op.get("action") or ""),
+                            "ok": act_res.ok,
+                            "summary": act_res.summary,
+                            "error": act_res.error,
+                        }
+                        if act_res.ok and act_res.needs_followup:
+                            try:
+                                fu_runtime_note = self._format_runtime_note(
+                                    active_model=res.model_name,
+                                    primary_model=primary_model,
+                                    routed_reason=routed_reason,
+                                )
+                                fu_bundle = build_turn_prompt(
+                                    persona_text=persona_text,
+                                    schema=self.schema,
+                                    scope_type=scope_type,
+                                    scope_name=scope_name,
+                                    sender_label=sender_label,
+                                    is_owner=is_owner,
+                                    current_text=text,
+                                    recent_turns=recent_turns,
+                                    recalled_memories=recalled,
+                                    pinned_memories=pinned_memories,
+                                    recalled_episodes=recalled_episodes,
+                                    user_tz=self.config.user_timezone,
+                                    quoted_ref=quoted_ref,
+                                    quoted_raw_text=ref_raw_text,
+                                    image_status=image_status,
+                                    available_stickers=candidates,
+                                    allow_memory_write=allow_memory,
+                                    allow_sticker=allow_sticker,
+                                    sticker_mode=sticker_mode,
+                                    runtime_context_note=fu_runtime_note,
+                                    spacetime_note=spacetime_note,
+                                    topic_gap_sec=self.config.turn_topic_gap_sec,
+                                    allow_native_web_search=False,
+                                    integration_context=int_ctx_text,
+                                    integration_result_note=act_res.summary,
+                                )
+                                fu_res = await self.backend.generate(
+                                    ReplyRequest(
+                                        scope_key=scope_key,
+                                        prompt_text=fu_bundle.prompt_text,
+                                        schema=fu_bundle.schema,
+                                        images=images,
+                                        valid_stickers=valid_aliases,
+                                        allow_memory=allow_memory,
+                                        allow_sticker_hint=allow_sticker,
+                                        model_override=res.model_name if self.config.backend == "agy_acp" else "",
+                                    )
+                                )
+                                extra_latency_ms += fu_res.latency_ms
+                                res = fu_res
+                            except Exception as fu_err:
+                                integration_action_info["followup_error"] = type(fu_err).__name__
+                                # 兜底把查询结果直接展示，绝不让用户白问
+                                fallback_text = act_res.summary
+                                res.reply = fallback_text
+                                res.reply_bubbles = (fallback_text,)
+                        elif not act_res.ok and (not res.reply or act_res.error == "owner_only"):
+                            res.reply = act_res.summary
+                            res.reply_bubbles = (act_res.summary,)
 
                 # 后置极简质检：Decision 2 毫秒级门控 → pass 直接放行 / rewrite 打回原主力模型自修 1 次
                 first_pass_queries = list(res.web_search_queries)
@@ -1954,6 +2077,7 @@ class RuntimeHub:
                     "candidate_stickers": len(candidates),
                     "review": review_res.to_dict(),
                     "decision": preflight_dec.to_dict(),
+                    "integration_action": integration_action_info,
                     "vector_search": {
                         "used": query_vec is not None,
                         "latency_ms": round(vec_latency_ms, 1),
@@ -2035,6 +2159,7 @@ class RuntimeHub:
             },
             "vectors": self.get_vector_status(),
             "spacetime": self.get_spacetime_snapshot(),
+            "integrations_enabled": self.integrations.list_summary()["enabled_count"],
             "strict_tos_mode": self.config.strict_tos_mode,
             "quota": quota_dict,
             "stickers_total": len(stickers_all),
