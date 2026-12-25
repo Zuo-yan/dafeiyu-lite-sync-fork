@@ -6,22 +6,22 @@
     {
       "plugin_id": "weather",
       "display_name": "实时天气与空气质量",
-      "version": "1.3.0",
+      "version": "1.4.0",
       "region": "cn",
       "category": "companion",
       "auth_mode": "none",
       "status": "available",
-      "summary": "自动感知所在城市的实时气温、体感温度、今日高低温、降雨概率与空气质量（AQI），天冷下雨或雾霾时在聊天中自然提醒穿衣带伞；支持全球「国家 → 省/州 → 市 → 区/县」级联选择，也能随时查询任意城市或一句话切换关注地区。",
+      "summary": "自动跟随「认知与印象」中填写的主人住址或精准坐标，实时感知主人与大肥鱼双地气温、体感温度、今日高低温、降雨概率与空气质量（AQI），天冷下雨或雾霾时在聊天中自然提醒穿衣带伞；也支持全球四级行政区划手动指定或随时查询任意城市。",
       "files": [
         {
           "path": "plugin.json",
-          "sha256": "1a3dbbb059b5a6835ffc471226f0c742014ebb4628d5095c4045b956e0ada50d",
-          "size": 622
+          "sha256": "67953cdc031579d9230e6b53aec2ad8e51699a0bf08556b848d7f89984881e78",
+          "size": 641
         },
         {
           "path": "plugin.py",
-          "sha256": "5b71dead0835546e11ee742464eb45b3717d7deb22387f806304248d2fe8f64e",
-          "size": 27496
+          "sha256": "f4b6d7dd8a29b8a7e67e4720cc72a750d8abd456dd37534342f703917577023e",
+          "size": 31374
         },
         {
           "path": "regions_data.json",

@@ -20,13 +20,14 @@ from .api_resilience import ApiCircuitBreaker
 from .api_secrets import ApiSecretStore, VALID_GEMINI_PROVIDERS
 from .backends import AgyAcpBackend, CodexAppServerBackend, LLMBackend, ReplyRequest
 from .backends.agy_acp import filter_and_sort_models, is_excluded_model, pool_key_for_model
+from .cognition import OwnerCognitionManager
 from .config import AppConfig
 from .decision_client import GeminiDecisionClient, PreflightDecision
 from .embedding_client import GeminiEmbeddingClient, content_sha1
 from .guardrails import QuotaSnapshot, RateLimiter
 from .integrations import IntegrationContext, IntegrationHost, IntegrationManager
 from .memory_lifecycle import ContextCompactor, MemoryConsolidator
-from .persona import build_delta_turn_prompt, build_turn_prompt, load_persona_text, load_reply_schema
+from .persona import _extract_json_object, build_delta_turn_prompt, build_turn_prompt, load_persona_text, load_reply_schema
 from .post_review import PostReviewGateway, VALID_REVIEW_MODES
 from .qq_media import image_extension
 from .spacetime import build_spacetime_note, get_spacetime_snapshot, validate_timezone
@@ -102,6 +103,14 @@ class RuntimeHub:
         self._vector_sync_lock = asyncio.Lock()
         self.compactor = ContextCompactor()
         self.consolidator = MemoryConsolidator()
+        self.cognition = OwnerCognitionManager(
+            self.config.owner_profile_path,
+            self.config.cognition_secrets_path,
+            default_user_location=self.config.user_location_label,
+            default_user_timezone=self.config.user_timezone,
+            default_bot_location=self.config.bot_location_label,
+            default_bot_timezone=self.config.bot_timezone,
+        )
         self.integrations = IntegrationManager(
             self.config.integrations_config_path,
             self.config.integrations_secrets_path,
@@ -109,8 +118,13 @@ class RuntimeHub:
             extensions_local_dir=self.config.extensions_local_dir,
             catalog_url=self.config.extensions_catalog_url,
             host=IntegrationHost(
-                get_user_location=lambda: self.config.user_location_label,
+                get_user_location=lambda: self.cognition.get_public_user_location() or self.config.user_location_label,
                 get_user_timezone=lambda: self.config.user_timezone,
+                get_user_region_value=lambda: self.cognition.get_user_region_value(),
+                get_user_coords=lambda: self.cognition.get_user_coords_for_weather(),
+                get_bot_location=lambda: self.cognition.get_bot_location_label() or self.config.bot_location_label,
+                get_bot_coords=lambda: self.cognition.get_bot_coords_for_weather(),
+                is_bot_weather_enabled=lambda: self.cognition.is_bot_weather_enabled(),
             ),
         )
         self._last_integration_refresh: float = 0.0
@@ -349,6 +363,14 @@ class RuntimeHub:
                         continue
                 except Exception as err:
                     logger.warning("作用域 %s 生命周期维护跳过: %s", sk, err)
+
+            # 5) 定期空闲自动刷新「大肥鱼对你的印象」手账
+            if self._started and not self.limiter.lock.locked() and self.cognition.is_impression_due(now=ts):
+                try:
+                    if self._collect_impression_sources()[0] or self._collect_impression_sources()[1]:
+                        await self._generate_cognition_impression_unlocked()
+                except Exception as err:
+                    logger.warning("后台自动刷新大肥鱼印象跳过: %s", err)
 
     async def _maybe_auto_classify_scope(
         self,
@@ -908,7 +930,317 @@ class RuntimeHub:
         if "proactive_festival_hour" in payload:
             self.config.proactive_festival_hour = max(0, min(23, int(payload["proactive_festival_hour"])))
         self.config.save_persisted_settings()
+        self.cognition.sync_from_config(
+            user_location=self.config.user_location_label,
+            user_timezone=self.config.user_timezone,
+            bot_location=self.config.bot_location_label,
+            bot_timezone=self.config.bot_timezone,
+        )
         return self.get_guardrails()
+
+    # ---------- 主人认知、性格调教、双渠道地图与手账印象 ----------
+
+    def _get_dual_weather_snapshot(self) -> dict:
+        svc = self.integrations._services.get("weather")
+        if svc is None:
+            return {"installed": False, "enabled": False, "owner": None, "bot": None}
+        cfg = self.integrations.get_config("weather")
+        snap = {"owner": None, "bot": None}
+        if hasattr(svc, "get_dual_weather_snapshot"):
+            try:
+                snap = svc.get_dual_weather_snapshot(cfg)
+            except Exception:
+                snap = {"owner": None, "bot": None}
+        else:
+            cached = svc.get_cached_ambient(cfg)
+            if cached:
+                snap = {"owner": {"summary": cached}, "bot": None}
+        return {
+            "installed": True,
+            "enabled": bool(cfg.get("enabled", False)),
+            "city": str(cfg.get("city") or ""),
+            "sync_mode": str(cfg.get("city") or "") == "__sync_spacetime__",
+            "owner": snap.get("owner"),
+            "bot": snap.get("bot"),
+        }
+
+    def _collect_impression_sources(self) -> tuple[list, list]:
+        scopes = self.store.list_scopes()
+        # 优先主人私聊作用域，其次主群聊作用域
+        ordered_scopes = sorted(
+            scopes,
+            key=lambda s: (0 if str(s.get("scope_key") or "").startswith("private:") else 1, -int(s.get("turn_count") or 0)),
+        )
+        mems = []
+        turns = []
+        for sc in ordered_scopes[:3]:
+            sk = str(sc.get("scope_key") or "").strip()
+            if not sk:
+                continue
+            if len(mems) < 28:
+                pinned = self.store.list_pinned_memories(sk, limit=12)
+                active = self.store.list_memories(sk)[:24]
+                seen = {m.id for m in mems}
+                for m in [*pinned, *active]:
+                    if m.id not in seen and len(mems) < 28:
+                        mems.append(m)
+                        seen.add(m.id)
+            if len(turns) < 16:
+                recent = self.store.recent_turns(sk, limit=12)
+                for t in recent:
+                    turns.append(t)
+        turns.sort(key=lambda x: x.created_at)
+        return mems, turns[-16:]
+
+    def get_cognition_snapshot(self) -> dict:
+        mems, turns = self._collect_impression_sources()
+        mythos_cnt = sum(1 for m in mems if getattr(m, "tier", 2) == 1 or getattr(m, "pinned", False))
+        return {
+            "profile": self.cognition.get_profile(),
+            "map_secrets": self.cognition.secret_store.masked_summary(),
+            "maps_ready": bool(
+                self.cognition.secret_store.masked_summary()["any_configured"]
+                and self.cognition.get_profile()["owner"].get("lat") is not None
+            ),
+            "tuning_overrides_count": self.cognition.count_active_tuning_overrides(),
+            "prompt_preview_private": self.cognition.build_prompt_note(scope_type="private", is_owner=True),
+            "weather": self._get_dual_weather_snapshot(),
+            "spacetime": self.get_spacetime_snapshot(),
+            "memory_stats": {
+                "total_sampled": len(mems),
+                "mythos_count": mythos_cnt,
+                "recent_turns": len(turns),
+            },
+        }
+
+    async def update_cognition_profile(self, payload: dict, *, sync_weather: bool = True) -> dict:
+        if isinstance(payload.get("owner"), dict) and payload["owner"].get("timezone"):
+            payload["owner"]["timezone"] = validate_timezone(str(payload["owner"]["timezone"]))
+        if isinstance(payload.get("bot"), dict) and payload["bot"].get("timezone"):
+            payload["bot"]["timezone"] = validate_timezone(str(payload["bot"]["timezone"]))
+
+        prof = self.cognition.update_profile(payload)
+        # 同步公开城市与双地时区到 config（绝不将详细门牌写入公开 user_location_label）
+        pub_loc = self.cognition.get_public_user_location()
+        if pub_loc:
+            self.config.user_location_label = pub_loc[:80]
+        if prof["owner"].get("timezone"):
+            self.config.user_timezone = str(prof["owner"]["timezone"])
+        if prof["bot"].get("location_label"):
+            self.config.bot_location_label = str(prof["bot"]["location_label"])[:80]
+        if prof["bot"].get("timezone"):
+            self.config.bot_timezone = str(prof["bot"]["timezone"])
+        self.config.save_persisted_settings()
+
+        # 联动天气拓展：可选自动切至跟随主人住址，并清空旧坐标缓存后台刷新
+        weather_svc = self.integrations._services.get("weather")
+        if weather_svc is not None:
+            if sync_weather:
+                self.integrations.update_service("weather", config_updates={"city": "__sync_spacetime__"})
+            if hasattr(weather_svc, "_weather_cache"):
+                weather_svc._weather_cache.clear()
+            if hasattr(weather_svc, "_bot_weather_cache"):
+                weather_svc._bot_weather_cache = None
+            cfg = self.integrations.get_config("weather")
+            if cfg.get("enabled", False):
+                try:
+                    await weather_svc.refresh_cache(cfg, {})
+                except Exception as err:
+                    logger.debug("保存认知档案后刷新天气跳过: %s", err)
+        return self.get_cognition_snapshot()
+
+    def update_cognition_map_keys(self, payload: dict) -> dict:
+        if not isinstance(payload, dict):
+            raise ValueError("无效的密钥请求")
+        amap_k = str(payload.get("amap_api_key") or "").strip() if "amap_api_key" in payload else None
+        g_k = str(payload.get("google_maps_api_key") or "").strip() if "google_maps_api_key" in payload else None
+        if "provider" in payload or "nearby_enabled" in payload:
+            maps_upd = {}
+            if "provider" in payload:
+                maps_upd["provider"] = payload["provider"]
+            if "nearby_enabled" in payload:
+                maps_upd["nearby_enabled"] = bool(payload["nearby_enabled"])
+            self.cognition.update_profile({"maps": maps_upd})
+        self.cognition.secret_store.update(
+            amap_api_key=amap_k or None,
+            google_maps_api_key=g_k or None,
+        )
+        return self.get_cognition_snapshot()
+
+    def clear_cognition_map_key(self, provider: str) -> dict:
+        clean = str(provider or "").strip().lower()
+        if clean not in ("amap", "google"):
+            raise ValueError(f"不支持的地图渠道：{provider}")
+        self.cognition.secret_store.clear_provider(clean)
+        return self.get_cognition_snapshot()
+
+    async def test_cognition_map_provider(self, provider: str) -> dict:
+        return await self.cognition.maps.test_provider(provider)
+
+    async def geocode_owner_address(
+        self,
+        address: str,
+        *,
+        city_hint: str = "",
+        provider: str = "",
+        region_value: str = "",
+        sync_weather: bool = True,
+    ) -> dict:
+        prof = self.cognition.get_profile()
+        pref = provider or str(prof["maps"].get("provider") or "auto")
+        effective_region = str(region_value or "").strip() or str(prof["owner"].get("region_value") or "").strip()
+        if effective_region == "__sync_spacetime__":
+            effective_region = ""
+
+        # 从四级级联地区值提取国家代码与区域前缀，避免用户只填镇/小区简称时跨国撞名
+        country_code = ""
+        region_prefix = ""
+        last_region_tok = ""
+        parts = [p.strip() for p in effective_region.split("|") if p.strip()] if "|" in effective_region else []
+        if parts:
+            head = parts[0].upper()
+            if len(head) == 2 and head.isascii() and head.isalpha():
+                country_code = head
+            if country_code == "CN":
+                clean_parts = [p for p in parts[1:] if p not in ("市辖区", "县")]
+                region_prefix = "".join(clean_parts)
+                last_region_tok = clean_parts[-1] if clean_parts else ""
+            else:
+                clean_parts = parts[1:]
+                region_prefix = " ".join(clean_parts)
+                last_region_tok = clean_parts[-1] if clean_parts else ""
+
+        clean_addr = str(address or "").strip()
+        query_addr = clean_addr
+        if region_prefix and clean_addr:
+            bare_last = last_region_tok[:-1] if len(last_region_tok) >= 3 and last_region_tok[-1] in "省市区县镇" else last_region_tok
+            already_has_region = (
+                clean_addr.startswith(region_prefix)
+                or (bool(bare_last) and len(bare_last) >= 2 and bare_last in clean_addr)
+            )
+            if not already_has_region:
+                query_addr = f"{region_prefix}{clean_addr}" if country_code == "CN" else f"{region_prefix} {clean_addr}"
+
+        is_cn = (country_code == "CN") or (
+            not country_code and (not effective_region) and any("\u4e00" <= ch <= "\u9fff" for ch in clean_addr)
+        )
+        effective_city_hint = city_hint or (last_region_tok if country_code == "CN" else "") or self.cognition.get_public_user_location()
+        geo = await self.cognition.maps.geocode(
+            query_addr,
+            city_hint=effective_city_hint,
+            preferred_provider=pref,
+            is_cn_hint=is_cn,
+            country_code=country_code,
+        )
+        self.cognition.apply_geocoded_owner_location(
+            geo,
+            detail_address=clean_addr,
+            region_value=effective_region,
+        )
+        pub_loc = self.cognition.get_public_user_location()
+        if pub_loc:
+            self.config.user_location_label = pub_loc[:80]
+            self.config.save_persisted_settings()
+
+        weather_svc = self.integrations._services.get("weather")
+        if weather_svc is not None:
+            if sync_weather:
+                self.integrations.update_service("weather", config_updates={"city": "__sync_spacetime__"})
+            if hasattr(weather_svc, "_weather_cache"):
+                weather_svc._weather_cache.clear()
+            cfg = self.integrations.get_config("weather")
+            if cfg.get("enabled", False):
+                try:
+                    await weather_svc.refresh_cache(cfg, {})
+                except Exception:
+                    pass
+        return {"ok": True, "geocode": geo, "snapshot": self.get_cognition_snapshot()}
+
+    async def test_cognition_nearby(self, keyword: str, *, radius_m: int = 2000) -> dict:
+        res = await self.cognition.execute_private_map_op(
+            {"service": "owner_maps", "action": "search_nearby", "params": {"keyword": keyword, "radius_m": radius_m}},
+            scope_type="private",
+            is_owner=True,
+        )
+        return {"ok": res.ok, "summary": res.summary, "data": res.data, "error": res.error}
+
+    async def _generate_cognition_impression_unlocked(self) -> dict:
+        mems, turns = self._collect_impression_sources()
+        prof = self.cognition.get_profile()
+        owner = prof["owner"]
+        persona_text = self.get_persona()
+        weather_snap = self._get_dual_weather_snapshot()
+
+        mem_lines = [f"- [{m.tier_name}★{m.importance}] {m.content}" for m in mems[:24]] or ["（暂无持久化记忆）"]
+        turn_lines = [
+            f"- {'大肥鱼' if t.role == 'assistant' else (t.sender_label or '主人')}: {t.content[:100]}"
+            for t in turns[-12:]
+        ] or ["（暂无近期对话）"]
+        owner_bits = []
+        if owner.get("nickname"):
+            owner_bits.append(f"昵称：{owner['nickname']}")
+        if owner.get("call_me"):
+            owner_bits.append(f"称呼偏好：{owner['call_me']}")
+        if owner.get("bio"):
+            owner_bits.append(f"自述：{owner['bio']}")
+        if prof["impression"].get("manual_note"):
+            owner_bits.append(f"主人补充备注：{prof['impression']['manual_note']}")
+        if weather_snap.get("owner"):
+            owner_bits.append(f"主人所在地天气：{weather_snap['owner'].get('summary', '')}")
+        if weather_snap.get("bot"):
+            owner_bits.append(f"大肥鱼所在地天气：{weather_snap['bot'].get('summary', '')}")
+
+        prompt = (
+            f"{persona_text}\n\n"
+            "## 任务：亲笔撰写「海屿手账 · 大肥鱼眼中的主人」\n"
+            "请结合下方主人档案、长期记忆与近期对话，用大肥鱼活泼、温暖、有小女仆个性（略带可爱吐槽）的第一人称口吻，"
+            "写下你此刻对主人的真实印象手账。绝对不要编造记忆里没有的事实，也不要暴露具体门牌号。\n\n"
+            f"### 主人档案与环境\n{chr(10).join(owner_bits) or '（待补充）'}\n\n"
+            f"### 长期记忆\n{chr(10).join(mem_lines)}\n\n"
+            f"### 近期聊天片段\n{chr(10).join(turn_lines)}\n\n"
+            "请严格只输出一个合法 JSON 对象，字段如下：\n"
+            '{"bond_title": "4~12字专属羁绊称号", '
+            '"mood": "2~8字大肥鱼当前心情状态", '
+            '"mood_note": "15~45字大肥鱼在鱼缸边的状态独白", '
+            '"summary": "90~200字第一人称印象手账评语，生动自然像写给主人的小纸条", '
+            '"tags": ["4到6个2~8字的可爱关键词标签"]}'
+        )
+
+        if hasattr(self.backend, "complete_text"):
+            raw_text, _model, _lat, _usage = await self.backend.complete_text(
+                scope_key="cognition:impression",
+                prompt_text=prompt,
+                timeout_sec=min(40.0, float(self.config.request_timeout_sec)),
+                reset_scope=True,
+            )
+            obj = _extract_json_object(raw_text)
+            self.cognition.update_generated_impression(
+                bond_title=str(obj.get("bond_title") or ""),
+                mood=str(obj.get("mood") or ""),
+                mood_note=str(obj.get("mood_note") or ""),
+                summary=str(obj.get("summary") or ""),
+                tags=obj.get("tags") if isinstance(obj.get("tags"), list) else [],
+                source_memory_count=len(mems),
+                source_turn_count=len(turns),
+            )
+        else:
+            # 兜底（如测试 mock 后端未实现 complete_text）
+            auto_tags = [m.content[:8] for m in mems[:4]] or ["海屿搭档"]
+            self.cognition.update_generated_impression(
+                bond_title="海屿专属搭档",
+                mood="元气值班中",
+                mood_note="刚翻完手账里的记忆小卡片，随时等你来聊天呀~",
+                summary=f"本鱼已经默默记下关于你的 {len(mems)} 条记忆啦，每次聊天都越来越懂你的节奏和偏好呢！",
+                tags=auto_tags,
+                source_memory_count=len(mems),
+                source_turn_count=len(turns),
+            )
+        return self.get_cognition_snapshot()
+
+    async def refresh_cognition_impression(self) -> dict:
+        async with self.limiter.lock:
+            snap = await self._generate_cognition_impression_unlocked()
+            return {"ok": True, "snapshot": snap}
 
     def get_user_now(self, now_utc: datetime.datetime | None = None) -> tuple[datetime.datetime, float]:
         """返回用户所在时区的当前 datetime 以及当日 00:00:00 的 Unix 时间戳。"""
@@ -1634,6 +1966,21 @@ class RuntimeHub:
                     int_ctx_text, int_actions_guide, int_trace = await self.integrations.build_prompt_context_with_trace(
                         int_ctx, text
                     )
+                    cognition_note = self.cognition.build_prompt_note(scope_type=scope_type, is_owner=is_owner)
+                    private_maps_guide = self.cognition.build_private_maps_actions_guide(
+                        scope_type=scope_type,
+                        is_owner=is_owner,
+                    )
+                    if private_maps_guide:
+                        if int_actions_guide:
+                            int_actions_guide = f"{int_actions_guide}\n{private_maps_guide}"
+                        else:
+                            int_actions_guide = (
+                                "可选第三方连接动作（integration_op，平时不需要调用时省略或填 null）：\n"
+                                "当主人询问住址周边美食/地点或出发路线耗时时，优先返回可选字段调用地图能力：\n"
+                                '"integration_op": {"service": "...", "action": "...", "params": {...}}\n'
+                                "当前可用动作：\n" + private_maps_guide
+                            )
                     persona_hash = content_sha1(persona_text)
                     summary_rec = self.store.get_session_summary(scope_key)
                     latest_turn_ts = self.store.latest_turn_time(scope_key)
@@ -1683,6 +2030,7 @@ class RuntimeHub:
                             suggest_web_search=suggest_web_search,
                             integration_context=int_ctx_text,
                             integration_actions_guide=int_actions_guide,
+                            cognition_note=cognition_note,
                         )
                         is_warm = bool(
                             self.config.incremental_window_enabled
@@ -1719,6 +2067,7 @@ class RuntimeHub:
                                 suggest_web_search=suggest_web_search,
                                 integration_context=int_ctx_text,
                                 integration_actions_guide=int_actions_guide,
+                                cognition_note=cognition_note,
                             )
                             send_prompt = delta_bundle.prompt_text
                             fallback_prompt = full_bundle.prompt_text
@@ -1775,7 +2124,15 @@ class RuntimeHub:
                 integration_action_info: dict | None = None
                 integration_media_info: dict | None = None
                 if res.integration_op:
-                    act_res = await self.integrations.execute_op(res.integration_op, int_ctx)
+                    op_svc = str(res.integration_op.get("service") or "").strip()
+                    if op_svc == "owner_maps":
+                        act_res = await self.cognition.execute_private_map_op(
+                            res.integration_op,
+                            scope_type=scope_type,
+                            is_owner=is_owner,
+                        )
+                    else:
+                        act_res = await self.integrations.execute_op(res.integration_op, int_ctx)
                     if act_res is not None:
                         integration_action_info = {
                             "service": str(res.integration_op.get("service") or ""),
@@ -1841,6 +2198,7 @@ class RuntimeHub:
                                     allow_native_web_search=False,
                                     integration_context=int_ctx_text,
                                     integration_result_note=act_res.summary,
+                                    cognition_note=cognition_note,
                                 )
                                 fu_res = await self.backend.generate(
                                     ReplyRequest(
@@ -1936,6 +2294,7 @@ class RuntimeHub:
                             allow_native_web_search=allow_native_search,
                             suggest_web_search=bool(allow_native_search and review_res.need_search),
                             rewrite_feedback=review_res.rewrite_feedback,
+                            cognition_note=cognition_note,
                         )
                         rw_res = await self.backend.generate(
                             ReplyRequest(
@@ -2194,6 +2553,7 @@ class RuntimeHub:
             "spacetime": self.get_spacetime_snapshot(),
             "integrations_enabled": int_summary["enabled_count"],
             "integrations_installed": int_summary["installed_count"],
+            "cognition_mood": str(self.cognition.get_profile().get("impression", {}).get("mood") or "元气值班中"),
             "strict_tos_mode": self.config.strict_tos_mode,
             "quota": quota_dict,
             "stickers_total": len(stickers_all),

@@ -110,6 +110,7 @@ def build_turn_prompt(
     integration_context: str = "",
     integration_actions_guide: str = "",
     integration_result_note: str = "",
+    cognition_note: str = "",
 ) -> PromptBundle:
     """将人设、隔离边界、记忆、短期上下文、引用和图片状态组装为高可读 Prompt。"""
     sections: list[str] = [persona_text]
@@ -134,6 +135,9 @@ def build_turn_prompt(
     if runtime_context_note:
         scope_line = f"{scope_line}\n{runtime_context_note}"
     sections.append("## 当前会话上下文\n" + scope_line)
+
+    if cognition_note and cognition_note.strip():
+        sections.append("## 主人认知与互动调教\n" + cognition_note.strip())
 
     # 2. 三级金字塔记忆：Mythos 核心常驻 / Opus 长期记忆 / Sonnet 日常小细节（带 #id 供 update 纠错定位，自动去重）
     pinned_list = list(pinned_memories)
@@ -372,6 +376,7 @@ def build_delta_turn_prompt(
     integration_context: str = "",
     integration_actions_guide: str = "",
     integration_result_note: str = "",
+    cognition_note: str = "",
 ) -> PromptBundle:
     """同热窗口第 2~N 轮增量瘦身提示词：只发动态变化量，避免人设与历史对话叠罗汉。"""
     lines: list[str] = []
@@ -386,6 +391,8 @@ def build_delta_turn_prompt(
         meta_parts.append(f"发言人：{sender_label}（{role_desc}）")
     if meta_parts:
         lines.append("【本轮状态】" + " | ".join(meta_parts))
+    if cognition_note and cognition_note.strip():
+        lines.append("【主人认知与调教】\n" + cognition_note.strip())
 
     mem_list = list(new_memories)
     if mem_list:

@@ -417,12 +417,55 @@
     return rect.top >= topbarBottom + 8 && rect.bottom <= window.innerHeight + 24;
   }
 
+  function isCognitionStageVisible() {
+    if (petState.activeTab !== 'cognition') return false;
+    const cogAnchor = $('cognition-stool-anchor');
+    if (!cogAnchor) return false;
+    const rect = cogAnchor.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    const topbarBottom = getTopbarBottom();
+    return rect.bottom >= topbarBottom + 90 && rect.top <= window.innerHeight - 60;
+  }
+
   function getActiveStoolKey() {
+    if (isCognitionStageVisible()) return 'cognition';
     return isHeroStoolVisible() ? 'hero' : 'dock';
   }
 
+  function getAnchorEl(which) {
+    if (which === 'cognition') return $('cognition-stool-anchor');
+    if (which === 'hero') return $('hero-stool-anchor');
+    return $('dock-stool-anchor');
+  }
+
   function getTankGeometry(which) {
-    const anchor = $(which === 'hero' ? 'hero-stool-anchor' : 'dock-stool-anchor');
+    const anchor = getAnchorEl(which);
+    if (which === 'cognition') {
+      const sr = anchor?.getBoundingClientRect();
+      if (sr && sr.width > 0 && sr.height > 0) {
+        const seatX = sr.left + sr.width * 0.5;
+        const seatY = sr.top + sr.height * 0.88;
+        const rimY = sr.top + sr.height * 0.28;
+        const waterY = sr.top + sr.height * 0.58;
+        return {
+          rect: sr,
+          width: sr.width,
+          height: sr.height,
+          seatX,
+          seatY,
+          rimY,
+          waterY,
+          exitPoint(preferredDir = 1) {
+            const b = getPlayBounds();
+            const dir = preferredDir >= 0 ? 1 : -1;
+            const offset = Math.max(sr.width * 0.52, 118);
+            const rawX = seatX + dir * offset;
+            const clampedX = Math.max(b.minX, Math.min(b.maxX, rawX));
+            return { x: clampedX, y: Math.max(b.minY, Math.min(b.maxY, seatY + 4)), dir };
+          },
+        };
+      }
+    }
     const backSvg = anchor?.querySelector('.tank-back-svg');
     const sr = backSvg?.getBoundingClientRect();
     if (sr && sr.width > 0 && sr.height > 0) {
@@ -492,6 +535,7 @@
     const backdropOpen = Boolean($('backdrop')?.classList.contains('open'));
     const hostKey = petState.climbingTank ? (petState.seatHost || getActiveStoolKey()) : getActiveStoolKey();
     const shouldShow =
+      hostKey !== 'cognition' &&
       petState.useVideo &&
       petState.videoReady &&
       !backdropOpen &&
@@ -501,7 +545,7 @@
       overlay.classList.remove('visible');
       return;
     }
-    const anchor = $(hostKey === 'hero' ? 'hero-stool-anchor' : 'dock-stool-anchor');
+    const anchor = getAnchorEl(hostKey);
     const backSvg = anchor?.querySelector('.tank-back-svg');
     const sr = backSvg?.getBoundingClientRect();
     if (!sr || sr.width <= 0 || sr.height <= 0) {
@@ -517,8 +561,8 @@
 
   function triggerTankSplash(which) {
     if (prefersReducedMotion()) return;
-    const el = $(which === 'hero' ? 'hero-stool-anchor' : 'dock-stool-anchor');
-    const overlay = $('tank-front-overlay');
+    const el = getAnchorEl(which);
+    const overlay = which === 'cognition' ? null : $('tank-front-overlay');
     [el, overlay].forEach((node) => {
       if (!node) return;
       node.classList.remove('tank-splash');
@@ -532,7 +576,7 @@
   function setActorSizeClass(sizeMode) {
     const actor = $('pet-actor');
     if (!actor) return;
-    actor.classList.remove('size-hero', 'size-dock', 'size-roam');
+    actor.classList.remove('size-hero', 'size-dock', 'size-roam', 'size-cognition');
     actor.classList.add(`size-${sizeMode}`);
   }
 
@@ -579,6 +623,8 @@
 
     if (walkBtn) walkBtn.textContent = petState.mode === 'seated' ? '叫她逛逛' : '叫回鱼缸';
     if (sleepBtn) sleepBtn.textContent = petState.sleepPhase ? '叫醒肥鱼' : '哄她打盹';
+    const cogSleepBtn = $('btn-cog-pet-sleep');
+    if (cogSleepBtn) cogSleepBtn.textContent = petState.sleepPhase ? '叫醒肥鱼' : '哄她打盹';
     if (menuRoam) menuRoam.textContent = petState.mode === 'seated' ? '爬出鱼缸溜达一圈' : '跳回玻璃鱼缸';
     if (menuSleep) menuSleep.textContent = petState.sleepPhase ? '轻轻叫醒大肥鱼' : '哄大肥鱼打个盹';
     if (menuSound) menuSound.textContent = `点击萌音效：${petState.soundEnabled ? '开' : '关'}`;
@@ -603,6 +649,7 @@
     const activeKey = getActiveStoolKey();
     petState.seatHost = activeKey;
     const heroAnchor = $('hero-stool-anchor');
+    const cogAnchor = $('cognition-stool-anchor');
     const dockWrap = $('dock-stool');
     const dockAnchor = $('dock-stool-anchor');
     const actor = $('pet-actor');
@@ -623,6 +670,12 @@
       heroAnchor.classList.toggle('is-away', !hosting && activeKey === 'hero');
       heroAnchor.classList.toggle('is-video-hosted', videoHosted && activeKey === 'hero');
       heroAnchor.classList.toggle('is-relocated', activeKey !== 'hero');
+    }
+    if (cogAnchor) {
+      cogAnchor.classList.toggle('is-seated', seated && activeKey === 'cognition');
+      cogAnchor.classList.toggle('is-away', !hosting && activeKey === 'cognition');
+      cogAnchor.classList.toggle('is-video-hosted', videoHosted && activeKey === 'cognition');
+      cogAnchor.classList.toggle('is-relocated', activeKey !== 'cognition');
     }
     if (dockAnchor) {
       dockAnchor.classList.toggle('is-seated', seated && activeKey === 'dock');
@@ -660,7 +713,7 @@
   }
 
   function triggerStoolBounce(which) {
-    const el = $(which === 'hero' ? 'hero-stool-anchor' : 'dock-stool-anchor');
+    const el = getAnchorEl(which);
     if (!el || prefersReducedMotion()) return;
     el.classList.remove('stool-bounce');
     void el.offsetWidth;
@@ -734,8 +787,11 @@
   }
 
   function triggerSquash(depth = SQ_DEFAULT_DEPTH, targetEl = null) {
+    const sitterId = petState.seatHost === 'cognition'
+      ? 'cognition-stool-sitter'
+      : (petState.seatHost === 'hero' ? 'hero-stool-sitter' : 'dock-stool-sitter');
     const el = targetEl || (petState.mode === 'seated' && !petState.videoReady
-      ? $(petState.seatHost === 'hero' ? 'hero-stool-sitter' : 'dock-stool-sitter')
+      ? $(sitterId)
       : $('pet-body'));
     if (!el || prefersReducedMotion()) return;
     petState.squashToken += 1;
@@ -1870,10 +1926,12 @@
     };
 
     const heroAnchor = $('hero-stool-anchor');
+    const cogAnchor = $('cognition-stool-anchor');
     const dockAnchor = $('dock-stool-anchor');
     const petHit = $('pet-hit');
 
     heroAnchor?.addEventListener('pointerdown', (e) => startDragSession(e, 'hero'));
+    cogAnchor?.addEventListener('pointerdown', (e) => startDragSession(e, 'cognition'));
     dockAnchor?.addEventListener('pointerdown', (e) => startDragSession(e, 'dock'));
     petHit?.addEventListener('pointerdown', (e) => startDragSession(e, null));
 
@@ -1882,10 +1940,11 @@
       openPetMenu(e.clientX, e.clientY);
     };
     heroAnchor?.addEventListener('contextmenu', onContextMenu);
+    cogAnchor?.addEventListener('contextmenu', onContextMenu);
     dockAnchor?.addEventListener('contextmenu', onContextMenu);
     petHit?.addEventListener('contextmenu', onContextMenu);
 
-    [heroAnchor, dockAnchor].forEach((anchor) => {
+    [heroAnchor, cogAnchor, dockAnchor].forEach((anchor) => {
       anchor?.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
@@ -1998,6 +2057,9 @@
     guardrail_saved: { clip: 'work_celebrate', loop: false, pose: 'pose-celebrate', fx: 'sparkle', count: 6, text: '新护栏与双地时空配置立即生效啦！', stayMs: 3200, busy: false },
     sandbox_thinking: { clip: 'work_think', loop: true, pose: 'pose-work', fx: 'note', count: 4, text: '收到消息啦，正在认真冒泡想回复…', stayMs: 20000, busy: true },
     sandbox_replied: { clip: 'work_celebrate', loop: false, pose: 'pose-celebrate', fx: 'heart', count: 7, text: '试聊回复送达！看看我回答得怎么样？', stayMs: 3600, busy: false },
+    cognition_saved: { clip: 'work_celebrate', loop: false, pose: 'pose-celebrate', fx: 'heart', count: 7, text: '主人档案和性格调教都记进心里啦，天气也同步好咯~', stayMs: 3600, busy: false },
+    impression_refreshing: { clip: 'work_think', loop: true, pose: 'pose-work', fx: 'note', count: 4, text: '正在翻小手账整理对你的印象，马上写好…', stayMs: 20000, busy: true },
+    impression_refreshed: { clip: 'act_curtsy', loop: false, pose: 'pose-celebrate', fx: 'sparkle', count: 8, text: '全新手账印象写好啦，快看看本鱼眼里可爱的你~', stayMs: 4200, busy: false },
     error: { clip: 'work_sigh', loop: false, pose: 'pose-startle', fx: 'alert', count: 4, text: '呜哇好像碰上点小插曲，快瞧瞧提示~', stayMs: 3600, busy: false },
   };
 
@@ -2092,7 +2154,7 @@
     closePetMenu();
     if (petState.mode === 'seated') {
       syncStoolVisuals();
-      if (petState.activeTab === 'overview') {
+      if (petState.activeTab === 'overview' || petState.activeTab === 'cognition') {
         setTimeout(() => {
           if (petState.mode === 'seated') syncStoolVisuals();
         }, 240);

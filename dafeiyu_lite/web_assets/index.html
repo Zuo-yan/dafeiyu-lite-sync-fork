@@ -41,6 +41,13 @@
       </button>
 
       <div class="nav-group-label" aria-hidden="true">内容与陪伴</div>
+      <button class="nav-item" data-tab="cognition" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/>
+        </svg>
+        <span>认知与印象</span>
+        <span id="nav-cognition-badge" class="nav-count">手账</span>
+      </button>
       <button class="nav-item" data-tab="persona" type="button">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>
@@ -753,7 +760,323 @@
         </div>
       </section>
 
-      <!-- ==================== 2. 极简人设工坊 ==================== -->
+      <!-- ==================== 2. 认知与印象（大肥鱼眼中的你 · 统一住址 · 调教面板） ==================== -->
+      <section id="tab-cognition" class="tab-panel">
+        <!-- 顶部大舞台主卡：左侧大号活体大肥鱼舞台 + 右侧状态/双地气象/手账印象 -->
+        <div class="card cognition-stage-card">
+          <div class="washi-tape" aria-hidden="true"></div>
+          <div class="cognition-stage-grid">
+            <!-- 左侧：大号大肥鱼中央互动舞台 -->
+            <div class="cognition-pet-col">
+              <div class="cognition-pet-head">
+                <span id="cog-bond-title" class="badge gemini">海屿手账的专属主人</span>
+                <span id="cog-mood-badge" class="badge ok">元气值班中</span>
+              </div>
+              <div id="cognition-stool-anchor" class="stool-stage cognition-stool-stage" data-stool="cognition" role="button" tabindex="0" aria-label="点击或拖拽舞台上的大肥鱼互动" title="点击摸摸头 · 拖拽可拎起来玩 · 右键打开动作菜单">
+                <div class="cognition-halo" aria-hidden="true"></div>
+                <svg class="cognition-pedestal-svg" viewBox="0 0 320 220" fill="none" aria-hidden="true">
+                  <defs>
+                    <radialGradient id="cog-glow" cx="50%" cy="62%" r="48%">
+                      <stop offset="0%" stop-color="#bfe7ff" stop-opacity="0.58"/>
+                      <stop offset="65%" stop-color="#e3f3ff" stop-opacity="0.22"/>
+                      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+                    </radialGradient>
+                    <linearGradient id="cog-ring" x1="0" y1="0" x2="1" y2="0">
+                      <stop offset="0%" stop-color="#8ec7f0" stop-opacity="0.35"/>
+                      <stop offset="50%" stop-color="#5ca8e6" stop-opacity="0.65"/>
+                      <stop offset="100%" stop-color="#f3b2c8" stop-opacity="0.45"/>
+                    </linearGradient>
+                  </defs>
+                  <circle cx="160" cy="116" r="96" fill="url(#cog-glow)"/>
+                  <ellipse cx="160" cy="196" rx="116" ry="15" fill="rgba(46,111,179,0.12)"/>
+                  <ellipse cx="160" cy="192" rx="104" ry="12" fill="rgba(255,255,255,0.78)" stroke="url(#cog-ring)" stroke-width="2"/>
+                  <ellipse cx="160" cy="192" rx="76" ry="7" fill="rgba(160,214,250,0.28)"/>
+                  <path d="m52 52 2.4 6.2 6.2 2.4-6.2 2.4-2.4 6.2-2.4-6.2-6.2-2.4 6.2-2.4Z" fill="#f3b85d"/>
+                  <path d="m274 66 2 5.2 5.2 2-5.2 2-2 5.2-2-5.2-5.2-2 5.2-2Z" fill="#70b4ea"/>
+                  <circle cx="262" cy="144" r="5" fill="#f5b3c8" opacity="0.65"/>
+                  <circle cx="62" cy="138" r="6" fill="#9de2d5" opacity="0.7"/>
+                </svg>
+                <div id="cognition-stool-sitter" class="stool-sitter cognition-stool-sitter">
+                  <img class="cognition-mascot" src="/assets/mascot_front.png?v=__ASSET_VERSION__" alt="大肥鱼舞台立绘" draggable="false" />
+                </div>
+              </div>
+              <div id="cog-mood-note" class="cognition-mood-bubble">正在玻璃鱼缸边晃尾巴，等主人随时来聊天~</div>
+              <div class="cognition-pet-actions">
+                <button id="btn-cog-pet-act" class="btn btn-secondary btn-sm" type="button">换个表演</button>
+                <button id="btn-cog-pet-sleep" class="btn btn-secondary btn-sm" type="button">哄她打盹</button>
+                <button id="btn-cog-refresh-imp" class="btn btn-primary btn-sm" type="button">让大肥鱼重写印象</button>
+              </div>
+            </div>
+
+            <!-- 右侧：大肥鱼眼中的你（手账印象 + 标签 + 双地实时气象） -->
+            <div class="cognition-journal-col">
+              <div class="cognition-journal-head">
+                <div>
+                  <h2 class="card-title">大肥鱼眼中的你</h2>
+                  <div id="cog-impression-meta" class="card-desc">基于长期记忆与近期对话生成第一人称手账印象</div>
+                </div>
+                <div class="row" style="gap:8px; flex-wrap:wrap;">
+                  <label class="mem-pin-check" title="锁定后后台定期任务不会覆盖当前手账印象">
+                    <input id="cog-imp-locked" type="checkbox" />
+                    <span>锁定印象</span>
+                  </label>
+                  <select id="cog-imp-auto-hours" class="select cog-compact-select" aria-label="自动刷新印象周期">
+                    <option value="24">每 24 小时自动刷新</option>
+                    <option value="72" selected>每 72 小时自动刷新</option>
+                    <option value="168">每 7 天自动刷新</option>
+                    <option value="0">仅手动刷新</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="cognition-impression-paper">
+                <div id="cog-impression-summary" class="cognition-impression-text">正在读取大肥鱼的手账印象…</div>
+                <div id="cog-impression-tags" class="cognition-tags-wall"></div>
+              </div>
+
+              <!-- 双地实时气象条 -->
+              <div class="cognition-weather-strip">
+                <div class="cog-weather-pill">
+                  <span class="cog-weather-role">主人所在地天气</span>
+                  <div id="cog-weather-owner" class="cog-weather-val">暂未获取（开启「实时天气」拓展后自动同步）</div>
+                </div>
+                <div class="cog-weather-pill is-bot">
+                  <span class="cog-weather-role">大肥鱼所在地天气</span>
+                  <div id="cog-weather-bot" class="cog-weather-val">暂未获取</div>
+                </div>
+              </div>
+
+              <div>
+                <label class="field-label" for="cog-imp-manual-note">主人永久补充备注（选填 · 仅私聊生效，刷新印象时不覆盖）</label>
+                <input id="cog-imp-manual-note" class="input" type="text" maxlength="300" placeholder="仅填长期记忆之外的特别约定；日常习惯建议直接靠聊天沉淀进长期记忆" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 下方双栏配置区：左栏主人档案/住址/地图 API，右栏性格与互动调教 -->
+        <div class="cognition-workbench">
+          <!-- 左栏：统一住址、双地天气与双渠道地图 API -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">统一住址、双地天气与地图 API</h2>
+                <div class="card-desc">单一位置数据源：填一次自动同步「时空自知」与「天气」拓展（称呼与基础性格归人设卡，生活习惯归长期记忆，绝不重复填写）</div>
+              </div>
+              <span id="cog-maps-ready-badge" class="badge">基础定位</span>
+            </div>
+
+            <div class="cognition-form-stack">
+              <div>
+                <label class="field-label">常驻地区（全球国家 → 省/州 → 市 → 区/县 级联选择）</label>
+                <div id="cog-region-cascader" class="world-cascader" data-wc-url="/api/cognition/regions" data-wc-value="" data-wc-exclude-sync="true">
+                  <div class="world-cascader-grid">
+                    <select class="select" data-wc-level="country" aria-label="主人所在国家或地区"></select>
+                    <select class="select" data-wc-level="prov" aria-label="主人所在省或州" hidden></select>
+                    <select class="select" data-wc-level="city" aria-label="主人所在城市" hidden></select>
+                    <select class="select" data-wc-level="area" aria-label="主人所在区或县" hidden></select>
+                  </div>
+                  <input id="cog-region-value" type="hidden" data-int-cfg-key="region_value" value="" />
+                </div>
+              </div>
+
+              <div class="spacetime-form-grid">
+                <div>
+                  <label class="field-label" for="cog-detail-address">详细住址 / 小区 / 商圈地标（严格仅限主人私聊）</label>
+                  <input id="cog-detail-address" class="input" type="text" maxlength="160" placeholder="例如：江苏省常州市天宁区某某路某某小区" />
+                </div>
+                <div>
+                  <label class="field-label" for="cog-user-tz">主人所在时区</label>
+                  <input id="cog-user-tz" class="input tabular" type="text" placeholder="Asia/Shanghai" />
+                </div>
+              </div>
+
+              <div class="row-between" style="gap:8px; flex-wrap:wrap;">
+                <div id="cog-geo-preview" class="muted tabular" style="font-size:12px;">尚未解析精准坐标（配好地图 Key 后可一键精准定位并同步天气）</div>
+                <button id="btn-cog-geocode" class="btn btn-secondary btn-sm" type="button">用地图 API 解析精准坐标</button>
+              </div>
+
+              <div class="spacetime-form-grid">
+                <div>
+                  <label class="field-label" for="cog-group-vis">群聊位置隐私防线</label>
+                  <select id="cog-group-vis" class="select">
+                    <option value="city">群聊仅允许提及城市级，绝不泄露详细住址（推荐）</option>
+                    <option value="hidden">群聊完全隐藏所在城市与一切住址信息</option>
+                  </select>
+                </div>
+                <div style="display:flex; align-items:flex-end;">
+                  <label class="mem-pin-check" style="margin-bottom:6px;">
+                    <input id="cog-sync-weather" type="checkbox" checked />
+                    <span>保存时同步让「天气」拓展自动跟随此住址</span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="cognition-divider"></div>
+
+              <div class="spacetime-form-grid">
+                <div>
+                  <label class="field-label" for="cog-bot-loc">大肥鱼所在位置（机房/驻地）</label>
+                  <input id="cog-bot-loc" class="input" type="text" maxlength="80" placeholder="美国俄勒冈州 The Dalles" />
+                </div>
+                <div>
+                  <label class="field-label" for="cog-bot-tz">大肥鱼所在时区</label>
+                  <input id="cog-bot-tz" class="input tabular" type="text" placeholder="America/Los_Angeles" />
+                </div>
+              </div>
+              <label class="mem-pin-check">
+                <input id="cog-bot-weather-enabled" type="checkbox" checked />
+                <span>同时感知大肥鱼自己所在地的实时天气（方便聊天时顺口聊她那边的天气）</span>
+              </label>
+
+              <details class="advanced-fold">
+                <summary class="advanced-fold-summary">
+                  <span>双渠道地图 API（高德地图 + Google Maps · 精准定位/周边美食/路线）</span>
+                  <span id="cog-maps-cred-summary" class="badge">未配置</span>
+                </summary>
+                <div class="advanced-fold-body cognition-form-stack">
+                  <div class="spacetime-form-grid">
+                    <div>
+                      <label class="field-label" for="cog-map-provider">优先地图渠道</label>
+                      <select id="cog-map-provider" class="select">
+                        <option value="auto">智能自动（国内优先高德 · 海外优先 Google）</option>
+                        <option value="amap">强制优先高德地图 Web 服务</option>
+                        <option value="google">强制优先 Google Maps</option>
+                      </select>
+                    </div>
+                    <div style="display:flex; align-items:flex-end;">
+                      <label class="mem-pin-check" style="margin-bottom:6px;">
+                        <input id="cog-map-nearby-enabled" type="checkbox" checked />
+                        <span>私聊主人时允许查询附近商家与通勤路线</span>
+                      </label>
+                    </div>
+                  </div>
+
+                  <div class="cog-map-provider-card">
+                    <div class="row-between" style="gap:8px;">
+                      <strong>高德地图 Web 服务 API（国内住址/周边最准）</strong>
+                      <span id="cog-amap-badge" class="badge">未配置</span>
+                    </div>
+                    <input id="cog-amap-key" class="input tabular" type="password" autocomplete="off" spellcheck="false" placeholder="填入高德 Web 服务 Key（留空保存不覆盖已有密钥）" />
+                    <div class="row" style="gap:6px; flex-wrap:wrap;">
+                      <button id="btn-cog-amap-save" class="btn btn-primary btn-sm" type="button">保存高德 Key</button>
+                      <button id="btn-cog-amap-test" class="btn btn-secondary btn-sm" type="button">测试连通</button>
+                      <button id="btn-cog-amap-clear" class="btn btn-danger btn-sm" type="button">清除</button>
+                    </div>
+                    <div id="cog-amap-test-res" class="cred-test-result" hidden></div>
+                  </div>
+
+                  <div class="cog-map-provider-card">
+                    <div class="row-between" style="gap:8px;">
+                      <strong>Google Maps Platform API（全球地址通用）</strong>
+                      <span id="cog-google-badge" class="badge">未配置</span>
+                    </div>
+                    <input id="cog-google-key" class="input tabular" type="password" autocomplete="off" spellcheck="false" placeholder="填入 Google Maps API Key（留空保存不覆盖已有密钥）" />
+                    <div class="row" style="gap:6px; flex-wrap:wrap;">
+                      <button id="btn-cog-google-save" class="btn btn-primary btn-sm" type="button">保存 Google Key</button>
+                      <button id="btn-cog-google-test" class="btn btn-secondary btn-sm" type="button">测试连通</button>
+                      <button id="btn-cog-google-clear" class="btn btn-danger btn-sm" type="button">清除</button>
+                    </div>
+                    <div id="cog-google-test-res" class="cred-test-result" hidden></div>
+                  </div>
+
+                  <div class="row" style="gap:8px; flex-wrap:wrap;">
+                    <input id="cog-nearby-kw" class="input" type="text" style="flex:1; min-width:140px;" value="奶茶" placeholder="输入关键词测试查周边（如 奶茶 / 夜宵）" />
+                    <button id="btn-cog-nearby-test" class="btn btn-secondary btn-sm" type="button">测试查附近</button>
+                  </div>
+                  <div id="cog-nearby-res" class="cred-test-result" hidden></div>
+                </div>
+              </details>
+            </div>
+          </div>
+
+          <!-- 右栏：大肥鱼性格与互动增量微调面板 -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">性格与互动增量微调</h2>
+                <div class="card-desc">零冗余设计：默认全部跟随「极简人设工坊」，仅对你主动偏离默认值的项目注入覆盖指令</div>
+              </div>
+              <span id="cog-tuning-status-badge" class="badge ok">跟随人设卡</span>
+            </div>
+
+            <div class="cognition-form-stack">
+              <div class="cog-slider-card">
+                <div class="row-between">
+                  <label class="field-label" for="cog-tune-clinginess" style="margin:0;">粘人度</label>
+                  <span id="cog-tune-clinginess-lbl" class="badge tabular">跟随人设卡默认</span>
+                </div>
+                <input id="cog-tune-clinginess" class="cog-range" type="range" min="0" max="5" step="1" value="0" />
+                <div class="cog-range-scale"><span>0 跟随人设</span><span>1 独立</span><span>3 适中</span><span>5 超级贴贴</span></div>
+              </div>
+
+              <div class="cog-slider-card">
+                <div class="row-between">
+                  <label class="field-label" for="cog-tune-teasing" style="margin:0;">吐槽 / 毒舌度</label>
+                  <span id="cog-tune-teasing-lbl" class="badge tabular">跟随人设卡默认</span>
+                </div>
+                <input id="cog-tune-teasing" class="cog-range" type="range" min="0" max="5" step="1" value="0" />
+                <div class="cog-range-scale"><span>0 跟随人设</span><span>1 软萌</span><span>3 活泼</span><span>5 小毒舌</span></div>
+              </div>
+
+              <div class="cog-slider-card">
+                <div class="row-between">
+                  <label class="field-label" for="cog-tune-warmth" style="margin:0;">温柔体贴度</label>
+                  <span id="cog-tune-warmth-lbl" class="badge tabular">跟随人设卡默认</span>
+                </div>
+                <input id="cog-tune-warmth" class="cog-range" type="range" min="0" max="5" step="1" value="0" />
+                <div class="cog-range-scale"><span>0 跟随人设</span><span>1 务实</span><span>3 暖心</span><span>5 极度治愈</span></div>
+              </div>
+
+              <div class="spacetime-form-grid">
+                <div>
+                  <label class="field-label" for="cog-tune-reply-len">平时回复详略微调</label>
+                  <select id="cog-tune-reply-len" class="select">
+                    <option value="default" selected>跟随人设卡与默认气泡节奏（不注入）</option>
+                    <option value="concise">覆盖为：精简干脆（短句快节奏）</option>
+                    <option value="detailed">覆盖为：丰富细腻（多聊细节陪伴）</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="field-label" for="cog-tune-sleep-policy">深夜作息提醒边界</label>
+                  <select id="cog-tune-sleep-policy" class="select">
+                    <option value="default" selected>跟随长期记忆默认（不注入）</option>
+                    <option value="never">硬性覆盖：任何时候都绝不催睡</option>
+                    <option value="gentle">覆盖为：非夜班深夜时轻声关心</option>
+                  </select>
+                </div>
+              </div>
+
+              <label class="mem-pin-check">
+                <input id="cog-tune-proactive-care" type="checkbox" />
+                <span>强化主动关怀：聊到出门、降温或下雨时更积极地顺口提醒一句</span>
+              </label>
+
+              <div>
+                <label class="field-label" for="cog-tune-directives">临时额外调教细则（选填，留空不注入，最多 300 字）</label>
+                <textarea id="cog-tune-directives" class="textarea cog-bio-textarea" maxlength="300" placeholder="仅放需要临时叠加的微调要求；长期稳定性格建议直接写在「极简人设工坊」"></textarea>
+              </div>
+
+              <details class="advanced-fold">
+                <summary class="advanced-fold-summary">
+                  <span>查看当前额外注入 Prompt 预览（私聊主人视角）</span>
+                  <span id="cog-prompt-preview-badge" class="badge ok">零冗余</span>
+                </summary>
+                <div class="advanced-fold-body">
+                  <pre id="cog-prompt-preview" class="int-cache-preview" style="margin:0; white-space:pre-wrap; font-family:inherit;">当前零冗余：未额外注入任何重复指令，完全遵循「极简人设工坊」与长期记忆。</pre>
+                </div>
+              </details>
+
+              <div class="row-between" style="margin-top:6px; gap:10px; flex-wrap:wrap;">
+                <button id="btn-cog-tune-reset" class="btn btn-secondary btn-sm" type="button">全部恢复跟随人设卡</button>
+                <button id="btn-cog-save-all" class="btn btn-primary" type="button">保存住址与微调</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 3. 极简人设工坊 ==================== -->
       <section id="tab-persona" class="tab-panel">
         <div class="persona-grid">
           <div class="card">

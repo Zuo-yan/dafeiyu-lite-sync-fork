@@ -160,6 +160,8 @@ class AppConfig:
     api_secrets_path: Path = field(default_factory=lambda: PACKAGE_ROOT / "runtime" / "api_secrets.json")
     integrations_config_path: Path = field(default_factory=lambda: PACKAGE_ROOT / "runtime" / "integrations.json")
     integrations_secrets_path: Path = field(default_factory=lambda: PACKAGE_ROOT / "runtime" / "integration_secrets.json")
+    owner_profile_path: Path = field(default_factory=lambda: PACKAGE_ROOT / "runtime" / "owner_profile.json")
+    cognition_secrets_path: Path = field(default_factory=lambda: PACKAGE_ROOT / "runtime" / "cognition_secrets.json")
     plugins_dir: Path = field(default_factory=lambda: PACKAGE_ROOT / "runtime" / "plugins")
     extensions_local_dir: Path = field(default_factory=lambda: PACKAGE_ROOT / "extensions")
     extensions_catalog_url: str = field(
@@ -264,6 +266,8 @@ class AppConfig:
         default_secrets = default_runtime / "api_secrets.json"
         default_int_cfg = default_runtime / "integrations.json"
         default_int_secrets = default_runtime / "integration_secrets.json"
+        default_owner_profile = default_runtime / "owner_profile.json"
+        default_cog_secrets = default_runtime / "cognition_secrets.json"
         default_plugins_dir = default_runtime / "plugins"
         default_turn_media = default_runtime / "turn_media"
         if self.runtime_dir != default_runtime and self.api_secrets_path == default_secrets:
@@ -272,6 +276,10 @@ class AppConfig:
             self.integrations_config_path = self.runtime_dir / "integrations.json"
         if self.runtime_dir != default_runtime and self.integrations_secrets_path == default_int_secrets:
             self.integrations_secrets_path = self.runtime_dir / "integration_secrets.json"
+        if self.runtime_dir != default_runtime and self.owner_profile_path == default_owner_profile:
+            self.owner_profile_path = self.runtime_dir / "owner_profile.json"
+        if self.runtime_dir != default_runtime and self.cognition_secrets_path == default_cog_secrets:
+            self.cognition_secrets_path = self.runtime_dir / "cognition_secrets.json"
         if self.runtime_dir != default_runtime and self.plugins_dir == default_plugins_dir:
             self.plugins_dir = self.runtime_dir / "plugins"
         if self.runtime_dir != default_runtime and self.turn_media_dir == default_turn_media:

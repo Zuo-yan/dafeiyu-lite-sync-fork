@@ -3390,12 +3390,12 @@ class CoreTests(unittest.TestCase):
                         await hub.integrations.install_catalog_plugin("weather")
                     self.assertEqual(hub.integrations.list_summary()["installed_count"], 0)
 
-                    # 恢复正确 SHA-256 并从模拟市场按需安装 weather v1.3.0（含 regions_data.json 与 ATTRIBUTION.md）
+                    # 恢复正确 SHA-256 并从模拟市场按需安装 weather v1.4.0（含 regions_data.json 与 ATTRIBUTION.md）
                     bad_sha_mode["enabled"] = False
                     await hub.integrations.fetch_catalog(force_remote=True)
                     inst_res = await hub.integrations.install_catalog_plugin("weather")
                     self.assertEqual(inst_res["item"]["service_id"], "weather")
-                    self.assertEqual(inst_res["item"]["plugin_version"], "1.3.0")
+                    self.assertEqual(inst_res["item"]["plugin_version"], "1.4.0")
                     self.assertTrue(inst_res["item"]["enabled"])
                     self.assertEqual(inst_res["summary"]["installed_count"], 1)
                     self.assertEqual(inst_res["summary"]["enabled_count"], 1)
@@ -4385,6 +4385,367 @@ class CoreTests(unittest.TestCase):
                 self.assertEqual(usage_end["action_calls"], 2)
                 self.assertEqual(usage_end["total_active"], 3)
                 self.assertFalse(usage_end["last_used_ok"])
+
+        asyncio.run(_run())
+
+    def test_owner_cognition_maps_privacy_weather_sync_and_impression(self) -> None:
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+        from dafeiyu_lite.backends.base import LLMBackend
+        from dafeiyu_lite.cognition import gcj02_to_wgs84, wgs84_to_gcj02
+        from dafeiyu_lite.webui import WebUIServer
+
+        # 1) 验证 GCJ-02 ⇄ WGS-84 纯 Python 坐标互转精度（< 1e-4 度）
+        orig_lat, orig_lon = 31.7736, 119.9540
+        glat, glon = wgs84_to_gcj02(orig_lat, orig_lon)
+        self.assertNotEqual((glat, glon), (orig_lat, orig_lon))
+        back_lat, back_lon = gcj02_to_wgs84(glat, glon)
+        self.assertAlmostEqual(back_lat, orig_lat, places=4)
+        self.assertAlmostEqual(back_lon, orig_lon, places=4)
+
+        # 本地 Mock 高德 + Google Maps 服务
+        async def _amap_geo(request: web.Request) -> web.Response:
+            addr = request.query.get("address", "")
+            return web.json_response(
+                {
+                    "status": "1",
+                    "info": "OK",
+                    "geocodes": [
+                        {
+                            "formatted_address": f"江苏省常州市天宁区{addr}" if "天宁" not in addr else addr,
+                            "province": "江苏省",
+                            "city": "常州市",
+                            "district": "天宁区",
+                            "location": "119.974200,31.781100",
+                        }
+                    ],
+                }
+            )
+
+        async def _amap_around(_request: web.Request) -> web.Response:
+            return web.json_response(
+                {
+                    "status": "1",
+                    "info": "OK",
+                    "pois": [
+                        {
+                            "name": "霸王茶姬(南大街店)",
+                            "distance": "320",
+                            "address": "延陵西路88号",
+                            "type": "餐饮服务;冷饮店;奶茶店",
+                            "biz_ext": {"rating": "4.8", "cost": "22"},
+                        }
+                    ],
+                }
+            )
+
+        async def _amap_driving(_request: web.Request) -> web.Response:
+            return web.json_response(
+                {
+                    "status": "1",
+                    "info": "OK",
+                    "route": {"paths": [{"distance": "4800", "duration": "720"}]},
+                }
+            )
+
+        google_geo_calls: list[dict[str, str]] = []
+
+        async def _google_geo(request: web.Request) -> web.Response:
+            google_geo_calls.append(dict(request.query))
+            return web.json_response(
+                {
+                    "status": "OK",
+                    "results": [
+                        {
+                            "formatted_address": "Tokyo Tower, Minato City, Tokyo, Japan",
+                            "geometry": {"location": {"lat": 35.65858, "lng": 139.74543}},
+                            "address_components": [
+                                {"long_name": "Japan", "types": ["country"]},
+                                {"long_name": "Tokyo", "types": ["administrative_area_level_1"]},
+                            ],
+                        }
+                    ],
+                }
+            )
+
+        mock_maps = web.Application()
+        mock_maps.router.add_get("/v3/geocode/geo", _amap_geo)
+        mock_maps.router.add_get("/v3/place/around", _amap_around)
+        mock_maps.router.add_get("/v3/direction/driving", _amap_driving)
+        mock_maps.router.add_get("/maps/api/geocode/json", _google_geo)
+
+        class _FakeCogBackend(LLMBackend):
+            backend_name = "agy_acp"
+
+            def __init__(self, op_seq: list[dict | None] | None = None) -> None:
+                self.op_seq = list(op_seq or [])
+                self.seen_prompts: list[str] = []
+                self.quota_guard = QuotaGuard(ttl_sec=300, min_five_hour_pct=10.0, min_weekly_pct=10.0)
+                self.model_catalog = {"gemini-4-carbon-low": "Gemini 4 Carbon (Low)"}
+                self.snap = QuotaSnapshot(
+                    five_hour_remaining_pct=90.0,
+                    weekly_remaining_pct=90.0,
+                    checked_at=0.0,
+                    active_pool="gemini",
+                    pools=(QuotaPool("gemini", "Gemini 模型池", 90.0, 90.0),),
+                )
+
+            async def start(self) -> None:
+                return None
+
+            async def close(self) -> None:
+                return None
+
+            async def check_quota(self, *, force: bool = False) -> tuple[bool, QuotaSnapshot]:
+                return True, self.snap
+
+            async def reset_scope(self, scope_key: str) -> None:
+                return None
+
+            async def generate(self, req: ReplyRequest) -> ReplyResult:
+                self.seen_prompts.append(req.prompt_text)
+                op = self.op_seq.pop(0) if self.op_seq else None
+                return ReplyResult(
+                    reply="周边查好啦！",
+                    sticker="",
+                    memory_op={"action": "none", "target_id": None, "content": ""},
+                    latency_ms=42.0,
+                    backend_name="agy_acp",
+                    model_name="gemini-4-carbon-low",
+                    raw_text="{}",
+                    integration_op=op,
+                )
+
+            async def complete_text(
+                self,
+                *,
+                scope_key: str,
+                prompt_text: str,
+                schema: dict | None = None,
+                model_override: str = "",
+                timeout_sec: float | None = None,
+                reset_scope: bool = False,
+            ) -> tuple[str, str, float, dict]:
+                return (
+                    json.dumps(
+                        {
+                            "bond_title": "深夜频道头号搭档",
+                            "mood": "开心贴贴中",
+                            "mood_note": "刚给老大记完常州小手账，心情满分！",
+                            "summary": "老大平时上夜班还爱折腾本地 AI，虽然嘴硬但超靠谱的~",
+                            "tags": ["常州夜猫子", "本地AI玩家", "好相处", "投喂官"],
+                        },
+                        ensure_ascii=False,
+                    ),
+                    "gemini-4-carbon-low",
+                    35.0,
+                    {},
+                )
+
+        async def _run() -> None:
+            async with TestServer(mock_maps) as m_srv:
+                origin = str(m_srv.make_url("/")).rstrip("/")
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    cfg = AppConfig(
+                        agy_model="gemini-4-carbon-low",
+                        runtime_dir=root / "runtime",
+                        db_path=root / "runtime" / "cog.sqlite3",
+                        persona_path=root / "persona.md",
+                        persona_backup_dir=root / "runtime" / "backups",
+                        settings_path=root / "runtime" / "settings.json",
+                        stickers_dir=root / "stickers",
+                        agy_sandbox_dir=root / "runtime" / "agy",
+                        codex_sandbox_dir=root / "runtime" / "codex",
+                        post_review_mode="off",
+                        decision_enabled=False,
+                        web_search_enabled=False,
+                    )
+                    shutil.copy2(AppConfig().persona_path, cfg.persona_path)
+                    hub = RuntimeHub(cfg, load_persisted=False)
+                    hub.cognition.maps.amap_base_url = origin
+                    hub.cognition.maps.google_base_url = origin
+                    fake_be = _FakeCogBackend()
+                    hub.backend = fake_be
+
+                    # 写入真实记忆与对话轮次，确保 _collect_impression_sources() 在非空作用域下全路径覆盖
+                    hub.store.add_memory("private:owner_1", "佐言上夜班、白天休息", source="manual", tier=1, pinned=True)
+                    hub.store.append_turn("private:owner_1", role="user", sender_id="owner_1", sender_label="佐言", content="今天降温了")
+
+                    # 安装天气拓展以验证单一位置数据源联动
+                    await hub.integrations.install_catalog_plugin("weather")
+
+                    ui = WebUIServer(hub)
+                    async with TestClient(TestServer(ui.app)) as client:
+                        # 零冗余校验：默认未填写详细住址且所有调教跟随人设卡时，不额外注入任何字符
+                        self.assertEqual(hub.cognition.build_prompt_note(scope_type="private", is_owner=True), "")
+                        self.assertEqual(hub.cognition.build_prompt_note(scope_type="group", is_owner=False), "")
+                        self.assertEqual(hub.cognition.count_active_tuning_overrides(), 0)
+
+                        r_init = await client.get("/api/cognition")
+                        self.assertEqual(r_init.status, 200)
+                        d_init = await r_init.json()
+                        self.assertGreaterEqual(d_init["memory_stats"]["total_sampled"], 1)
+                        self.assertGreaterEqual(d_init["memory_stats"]["recent_turns"], 1)
+                        self.assertEqual(d_init["tuning_overrides_count"], 0)
+                        self.assertEqual(d_init["prompt_preview_private"], "")
+                        # 保存双渠道地图 Key（脱敏校验）
+                        r_k = await client.post(
+                            "/api/cognition/map-keys",
+                            json={"amap_api_key": "amap_secret_123456", "google_maps_api_key": "gmaps_secret_987654", "provider": "auto"},
+                        )
+                        self.assertEqual(r_k.status, 200)
+                        d_k = await r_k.json()
+                        self.assertNotIn("amap_secret_123456", json.dumps(d_k))
+                        self.assertTrue(d_k["snapshot"]["map_secrets"]["amap"]["configured"])
+                        self.assertTrue(d_k["snapshot"]["map_secrets"]["google"]["configured"])
+
+                        # 双渠道连通测试
+                        r_ta = await client.post("/api/cognition/map-keys/test", json={"provider": "amap"})
+                        self.assertTrue((await r_ta.json())["ok"])
+                        r_tg = await client.post("/api/cognition/map-keys/test", json={"provider": "google"})
+                        self.assertTrue((await r_tg.json())["ok"])
+
+                        # 保存主人档案、详细住址与性格调教，自动同步时空与天气拓展
+                        r_p = await client.post(
+                            "/api/cognition/profile",
+                            json={
+                                "sync_weather": True,
+                                "owner": {
+                                    "nickname": "佐言",
+                                    "call_me": "老大",
+                                    "region_value": "CN|江苏省|常州市|天宁区",
+                                    "detail_address": "和平北路秘密小区88栋808室",
+                                    "timezone": "Asia/Shanghai",
+                                    "group_location_visibility": "city",
+                                },
+                                "bot": {
+                                    "location_label": "美国俄勒冈州 The Dalles",
+                                    "timezone": "America/Los_Angeles",
+                                    "bot_weather_enabled": True,
+                                },
+                                "tuning": {
+                                    "clinginess": 4,
+                                    "teasing": 4,
+                                    "warmth": 5,
+                                    "reply_length": "balanced",
+                                    "sleep_reminder_policy": "never",
+                                },
+                            },
+                        )
+                        self.assertEqual(r_p.status, 200)
+                        self.assertEqual(hub.config.user_location_label, "江苏省·常州市·天宁区")
+                        self.assertNotIn("808室", hub.config.user_location_label)
+                        self.assertEqual(hub.integrations.get_config("weather")["city"], "__sync_spacetime__")
+
+                        # 验证简短镇名 + 四级地区值走 Google 渠道时自动拼接省市区前缀与国家硬限定（防止跨国漂移）
+                        google_geo_calls.clear()
+                        r_geo_short = await client.post(
+                            "/api/cognition/geocode",
+                            json={
+                                "address": "南渡",
+                                "region_value": "CN|江苏省|常州市|溧阳市",
+                                "provider": "google",
+                                "sync_weather": True,
+                            },
+                        )
+                        self.assertEqual(r_geo_short.status, 200)
+                        d_geo_short = await r_geo_short.json()
+                        self.assertTrue(d_geo_short["ok"])
+                        self.assertEqual(len(google_geo_calls), 1)
+                        self.assertEqual(google_geo_calls[0].get("address"), "江苏省常州市溧阳市南渡")
+                        self.assertEqual(google_geo_calls[0].get("components"), "country:CN")
+                        self.assertEqual(google_geo_calls[0].get("region"), "cn")
+                        self.assertEqual(
+                            d_geo_short["snapshot"]["profile"]["owner"]["region_value"],
+                            "CN|江苏省|常州市|溧阳市",
+                        )
+
+                        # 一键地理编码解析精确坐标（自动转为 WGS84 同步给天气）
+                        r_geo = await client.post(
+                            "/api/cognition/geocode",
+                            json={
+                                "address": "江苏省常州市天宁区和平北路秘密小区88栋808室",
+                                "region_value": "CN|江苏省|常州市|天宁区",
+                                "sync_weather": True,
+                            },
+                        )
+                        self.assertEqual(r_geo.status, 200)
+                        d_geo = await r_geo.json()
+                        self.assertTrue(d_geo["ok"])
+                        self.assertTrue(d_geo["snapshot"]["maps_ready"])
+                        self.assertIsNotNone(hub.cognition.get_user_coords_for_weather())
+
+                        # 测试查周边接口
+                        r_nb = await client.post("/api/cognition/nearby-test", json={"keyword": "奶茶", "radius_m": 1500})
+                        d_nb = await r_nb.json()
+                        self.assertTrue(d_nb["ok"])
+                        self.assertIn("霸王茶姬", d_nb["summary"])
+
+                        # 一键生成手账印象
+                        r_imp = await client.post("/api/cognition/impression/refresh")
+                        d_imp = await r_imp.json()
+                        self.assertTrue(d_imp["ok"])
+                        self.assertEqual(d_imp["snapshot"]["profile"]["impression"]["bond_title"], "深夜频道头号搭档")
+                        self.assertEqual(d_imp["status"]["cognition_mood"], "开心贴贴中")
+
+                        # 区域级联数据端点可用
+                        r_reg = await client.get("/api/cognition/regions")
+                        self.assertEqual(r_reg.status, 200)
+                        self.assertIn("cn_pca", await r_reg.json())
+
+                    # 2) 严格隐私边界验证：群聊绝不注入详细住址与 owner_maps，私聊主人正常调用
+                    fake_be.seen_prompts.clear()
+                    fake_be.op_seq = [
+                        {"service": "owner_maps", "action": "search_nearby", "params": {"keyword": "奶茶"}},
+                    ]
+                    r_grp = await hub.chat_turn(
+                        channel="qq_group",
+                        scope_key="group:g_priv_check",
+                        scope_type="group",
+                        scope_name="测试群",
+                        sender_id="u_other",
+                        sender_label="群友",
+                        is_owner=False,
+                        text="附近有啥奶茶",
+                        allow_memory=False,
+                        persist_turns=False,
+                    )
+                    self.assertNotIn("808室", fake_be.seen_prompts[0])
+                    self.assertNotIn("owner_maps", fake_be.seen_prompts[0])
+                    # 即使模型强行输出 owner_maps 动作，群聊也会硬拒绝
+                    self.assertFalse(r_grp["integration_action"]["ok"])
+                    self.assertEqual(r_grp["integration_action"]["error"], "owner_private_only")
+
+                    # 私聊主人：注入详细住址 + owner_maps 正常查到奶茶并写入 integrations_trace
+                    fake_be.seen_prompts.clear()
+                    fake_be.op_seq = [
+                        {"service": "owner_maps", "action": "search_nearby", "params": {"keyword": "奶茶"}},
+                        None,
+                    ]
+                    r_priv = await hub.chat_turn(
+                        channel="qq_private",
+                        scope_key="private:owner_1",
+                        scope_type="private",
+                        scope_name="主人私聊",
+                        sender_id="owner_1",
+                        sender_label="佐言",
+                        is_owner=True,
+                        text="附近有啥好喝的奶茶",
+                        allow_memory=False,
+                        persist_turns=False,
+                    )
+                    self.assertIn("808室", fake_be.seen_prompts[0])
+                    self.assertIn("owner_maps", fake_be.seen_prompts[0])
+                    self.assertIn("绝不主动催主人去睡觉", fake_be.seen_prompts[0])
+                    # 手账印象默认仅页面展示，不重复回灌 Prompt
+                    self.assertNotIn("虽然嘴硬但超靠谱的", fake_be.seen_prompts[0])
+                    self.assertTrue(r_priv["integration_action"]["ok"])
+                    self.assertIn("霸王茶姬", r_priv["integration_action"]["summary"])
+                    map_trace = [t for t in r_priv["integrations_trace"] if t.get("service") == "owner_maps"]
+                    self.assertEqual(len(map_trace), 1)
+                    self.assertEqual(map_trace[0]["short_name"], "地图")
+                    self.assertEqual(map_trace[0]["label"], "查周边")
 
         asyncio.run(_run())
 

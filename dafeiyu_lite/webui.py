@@ -168,6 +168,15 @@ class WebUIServer:
         app.router.add_post("/api/gemini-credentials", self._handle_save_gemini_credentials)
         app.router.add_post("/api/gemini-credentials/test", self._handle_test_gemini_credentials)
         app.router.add_delete("/api/gemini-credentials", self._handle_clear_gemini_credentials)
+        app.router.add_get("/api/cognition", self._handle_get_cognition)
+        app.router.add_get("/api/cognition/regions", self._handle_get_cognition_regions)
+        app.router.add_post("/api/cognition/profile", self._handle_save_cognition_profile)
+        app.router.add_post("/api/cognition/map-keys", self._handle_save_cognition_map_keys)
+        app.router.add_delete("/api/cognition/map-keys", self._handle_clear_cognition_map_key)
+        app.router.add_post("/api/cognition/map-keys/test", self._handle_test_cognition_map_key)
+        app.router.add_post("/api/cognition/geocode", self._handle_geocode_owner_address)
+        app.router.add_post("/api/cognition/nearby-test", self._handle_test_cognition_nearby)
+        app.router.add_post("/api/cognition/impression/refresh", self._handle_refresh_cognition_impression)
         app.router.add_post("/api/sandbox/chat", self._handle_sandbox_chat)
         return app
 
@@ -990,6 +999,102 @@ class WebUIServer:
             return web.json_response({"ok": True, "credentials": summary})
         except Exception as err:
             return web.json_response({"ok": False, "error": str(err)}, status=400)
+
+    async def _handle_get_cognition(self, _request: web.Request) -> web.Response:
+        return web.json_response(self.hub.get_cognition_snapshot())
+
+    async def _handle_get_cognition_regions(self, _request: web.Request) -> web.Response:
+        # 优先复用仓库内置开源全球行政区划数据，即使尚未安装天气拓展也能使用四级联动选择器
+        candidates = (
+            self.hub.config.extensions_local_dir / "weather" / "regions_data.json",
+            self.hub.config.plugins_dir / "weather" / "regions_data.json",
+        )
+        for p in candidates:
+            if p.is_file():
+                try:
+                    data = json.loads(p.read_text(encoding="utf-8"))
+                    return web.json_response(data, headers={"Cache-Control": "public, max-age=86400"})
+                except (OSError, json.JSONDecodeError):
+                    continue
+        return web.json_response(
+            {
+                "countries": [{"c": "CN", "n": "中国", "g": [35.0, 105.0]}],
+                "cn_pca": {"北京市": {"市辖区": ["东城区", "西城区", "海淀区"]}},
+            },
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+
+    async def _handle_save_cognition_profile(self, request: web.Request) -> web.Response:
+        body = await request.json() if request.can_read_body else {}
+        if not isinstance(body, dict):
+            return web.json_response({"ok": False, "error": "请求体必须是 JSON 对象"}, status=400)
+        sync_weather = bool(body.get("sync_weather", True))
+        try:
+            snap = await self.hub.update_cognition_profile(body, sync_weather=sync_weather)
+            return web.json_response({"ok": True, "snapshot": snap, "status": self.hub.get_status_snapshot()})
+        except Exception as err:
+            return web.json_response({"ok": False, "error": str(err)}, status=400)
+
+    async def _handle_save_cognition_map_keys(self, request: web.Request) -> web.Response:
+        body = await request.json() if request.can_read_body else {}
+        try:
+            snap = self.hub.update_cognition_map_keys(body if isinstance(body, dict) else {})
+            return web.json_response({"ok": True, "snapshot": snap})
+        except Exception as err:
+            return web.json_response({"ok": False, "error": str(err)}, status=400)
+
+    async def _handle_clear_cognition_map_key(self, request: web.Request) -> web.Response:
+        provider = request.query.get("provider", "").strip()
+        try:
+            snap = self.hub.clear_cognition_map_key(provider)
+            return web.json_response({"ok": True, "snapshot": snap})
+        except Exception as err:
+            return web.json_response({"ok": False, "error": str(err)}, status=400)
+
+    async def _handle_test_cognition_map_key(self, request: web.Request) -> web.Response:
+        body = await request.json() if request.can_read_body else {}
+        provider = str((body or {}).get("provider") or "").strip()
+        try:
+            res = await self.hub.test_cognition_map_provider(provider)
+            return web.json_response(res)
+        except Exception as err:
+            return web.json_response({"ok": False, "detail": str(err)}, status=400)
+
+    async def _handle_geocode_owner_address(self, request: web.Request) -> web.Response:
+        body = await request.json() if request.can_read_body else {}
+        address = str((body or {}).get("address") or "").strip()
+        city_hint = str((body or {}).get("city_hint") or "").strip()
+        provider = str((body or {}).get("provider") or "").strip()
+        region_value = str((body or {}).get("region_value") or "").strip()
+        sync_weather = bool((body or {}).get("sync_weather", True))
+        try:
+            res = await self.hub.geocode_owner_address(
+                address,
+                city_hint=city_hint,
+                provider=provider,
+                region_value=region_value,
+                sync_weather=sync_weather,
+            )
+            return web.json_response(res)
+        except Exception as err:
+            return web.json_response({"ok": False, "error": str(err)}, status=400)
+
+    async def _handle_test_cognition_nearby(self, request: web.Request) -> web.Response:
+        body = await request.json() if request.can_read_body else {}
+        keyword = str((body or {}).get("keyword") or "奶茶").strip()
+        radius_m = int((body or {}).get("radius_m") or 2000)
+        try:
+            res = await self.hub.test_cognition_nearby(keyword, radius_m=radius_m)
+            return web.json_response(res)
+        except Exception as err:
+            return web.json_response({"ok": False, "error": str(err)}, status=400)
+
+    async def _handle_refresh_cognition_impression(self, _request: web.Request) -> web.Response:
+        try:
+            res = await self.hub.refresh_cognition_impression()
+            return web.json_response({**res, "status": self.hub.get_status_snapshot()})
+        except Exception as err:
+            return web.json_response({"ok": False, "error": str(err)}, status=500)
 
     async def _handle_sandbox_chat(self, request: web.Request) -> web.Response:
         content_type = request.headers.get("Content-Type", "")

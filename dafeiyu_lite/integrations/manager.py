@@ -36,6 +36,7 @@ _SHORT_SERVICE_NAMES: dict[str, str] = {
     "wiki_moegirl": "萌娘百科",
     "bilibili": "B站",
     "now_playing": "正在播放",
+    "owner_maps": "地图",
 }
 
 _ACTION_LABELS: dict[str, str] = {
@@ -48,6 +49,8 @@ _ACTION_LABELS: dict[str, str] = {
     "get_toview": "稍后再看",
     "like_video": "点赞",
     "watch_later": "加稍后再看",
+    "search_nearby": "查周边",
+    "estimate_route": "查路线",
 }
 
 
@@ -72,7 +75,7 @@ def _format_action_label(action: str) -> str:
 def _summarize_action_params(params: dict[str, Any] | None) -> str:
     if not isinstance(params, dict):
         return ""
-    for key in ("query", "city", "bvid", "keyword", "url", "title", "name"):
+    for key in ("query", "keyword", "destination", "city", "bvid", "url", "title", "name"):
         val = params.get(key)
         if val is None:
             continue

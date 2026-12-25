@@ -261,14 +261,13 @@ class WeatherIntegration(BaseIntegration):
 
     service_id = "weather"
     display_name = "实时天气与空气质量"
-    plugin_version = "1.3.0"
+    plugin_version = "1.4.0"
     region = "cn"
     auth_mode = "none"
     category = "companion"
     description = (
-        "自动感知所在城市的实时气温、体感温度、今日高低温、降雨概率与空气质量（AQI），"
-        "天冷下雨或雾霾时在聊天中自然提醒穿衣带伞；支持全球「国家 → 省/州 → 市 → 区/县」级联选择，"
-        "也能随时查询任意城市或一句话切换关注地区。"
+        "自动跟随「认知与印象」中填写的主人住址或精准坐标，实时感知主人与大肥鱼双地气温、体感温度、今日高低温、降雨概率与空气质量（AQI），"
+        "天冷下雨或雾霾时在聊天中自然提醒穿衣带伞；也支持全球四级行政区划手动指定或随时查询任意城市。"
     )
     is_personal_ambient = True
 
@@ -277,21 +276,22 @@ class WeatherIntegration(BaseIntegration):
     def __init__(self) -> None:
         self._geo_cache: dict[str, tuple[float, float, str]] = {}
         self._weather_cache: dict[str, tuple[float, dict[str, Any], str]] = {}
+        self._bot_weather_cache: tuple[float, dict[str, Any], str] | None = None
 
     def default_config(self) -> dict[str, Any]:
         return {
             "enabled": False,
             "allow_in_group": False,
-            "city": "CN|北京市|东城区",
+            "city": SYNC_SPACETIME_VALUE,
         }
 
     def config_schema(self) -> list[dict[str, Any]]:
         return [
             {
                 "key": "city",
-                "label": "默认关注地区（国家 → 省/州 → 市 → 区/县 级联选择）",
+                "label": "关注地区（推荐自动跟随「认知与印象」主人住址，无需重复填写）",
                 "type": "world_cascader",
-                "default": "CN|北京市|东城区",
+                "default": SYNC_SPACETIME_VALUE,
                 "data_url": "/api/integrations/weather/data/regions",
             }
         ]
@@ -305,15 +305,22 @@ class WeatherIntegration(BaseIntegration):
         return bool(str(config.get("city") or "").strip())
 
     def _effective_city(self, config: dict[str, Any]) -> tuple[str, str]:
-        selected = str(config.get("city") or "CN|北京市|东城区").strip() or "CN|北京市|东城区"
+        selected = str(config.get("city") or SYNC_SPACETIME_VALUE).strip() or SYNC_SPACETIME_VALUE
         if selected == SYNC_SPACETIME_VALUE:
+            host_coords = self.host_user_coords()
+            if host_coords is not None:
+                _lat, _lon, lbl = host_coords
+                return f"__host_coords__:{lbl}", f"已精准同步「认知与印象」主人坐标（{lbl}）"
+            host_reg = self.host_user_region_value()
+            if host_reg and host_reg != SYNC_SPACETIME_VALUE:
+                return host_reg, "已自动跟随「认知与印象」主人地区"
             host_loc = self.host_user_location()
             matched = _match_city_from_location(host_loc)
             if matched:
-                return matched, f"已从「时空自知」地点「{host_loc}」自动识别为「{matched}」"
+                return matched, f"已从「认知与印象 / 时空自知」地点「{host_loc}」自动识别为「{matched}」"
             return (
                 "北京",
-                f"当前「时空自知」地点「{host_loc or '未填写'}」未包含具体城市，暂按「北京」兜底（建议在上方直接选定地区或细化时空地点）",
+                f"当前主人地点「{host_loc or '未填写'}」未包含具体城市，暂按「北京」兜底（建议在「认知与印象」中填写住址或选定地区）",
             )
         return selected, ""
 
@@ -492,14 +499,15 @@ class WeatherIntegration(BaseIntegration):
         self._geo_cache[raw] = geo
         return geo
 
-    async def fetch_city_weather(self, city_raw: str, *, force: bool = False) -> tuple[dict[str, Any], str]:
-        cache_key = (city_raw or "").strip()
+    async def _fetch_weather_by_coords(
+        self,
+        lat: float,
+        lon: float,
+        label: str,
+        *,
+        prefix_role: str = "",
+    ) -> tuple[dict[str, Any], str]:
         now = time.time()
-        cached = self._weather_cache.get(cache_key)
-        if not force and cached and (now - cached[0]) < self.CACHE_TTL_SEC:
-            return cached[1], cached[2]
-
-        lat, lon, label = await self._resolve_city(city_raw)
         timeout = aiohttp.ClientTimeout(total=7.0)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             f_params = {
@@ -555,7 +563,8 @@ class WeatherIntegration(BaseIntegration):
         if aqi_val is not None and aqi_val > 120:
             tips.append("空气质量偏弱户外可戴口罩")
 
-        parts = [f"{label}实时天气：{cond}"]
+        head = f"{prefix_role}（{label}）实时天气：{cond}" if prefix_role else f"{label}实时天气：{cond}"
+        parts = [head]
         if temp is not None:
             t_part = f"{round(float(temp), 1)}°C"
             if feels is not None:
@@ -589,14 +598,78 @@ class WeatherIntegration(BaseIntegration):
             "us_aqi": aqi_val,
             "updated_at": now,
         }
+        return data, summary
+
+    async def fetch_city_weather(self, city_raw: str, *, force: bool = False) -> tuple[dict[str, Any], str]:
+        cache_key = (city_raw or "").strip()
+        now = time.time()
+        cached = self._weather_cache.get(cache_key)
+        if not force and cached and (now - cached[0]) < self.CACHE_TTL_SEC:
+            return cached[1], cached[2]
+
+        if cache_key.startswith("__host_coords__:"):
+            host_coords = self.host_user_coords()
+            if host_coords is not None:
+                lat, lon, label = host_coords
+                data, summary = await self._fetch_weather_by_coords(lat, lon, label)
+                self._weather_cache[cache_key] = (now, data, summary)
+                return data, summary
+            city_raw = cache_key.removeprefix("__host_coords__:") or "北京"
+
+        lat, lon, label = await self._resolve_city(city_raw)
+        data, summary = await self._fetch_weather_by_coords(lat, lon, label)
         self._weather_cache[cache_key] = (now, data, summary)
         return data, summary
+
+    async def refresh_bot_weather(self, *, force: bool = False) -> tuple[dict[str, Any], str] | None:
+        if not self.host_bot_weather_enabled():
+            self._bot_weather_cache = None
+            return None
+        now = time.time()
+        if not force and self._bot_weather_cache and (now - self._bot_weather_cache[0]) < self.CACHE_TTL_SEC:
+            return self._bot_weather_cache[1], self._bot_weather_cache[2]
+        bot_coords = self.host_bot_coords()
+        if bot_coords is not None:
+            lat, lon, label = bot_coords
+            data, summary = await self._fetch_weather_by_coords(lat, lon, label, prefix_role="大肥鱼所在地")
+            self._bot_weather_cache = (now, data, summary)
+            return data, summary
+        bot_loc = self.host_bot_location()
+        if not bot_loc:
+            return None
+        try:
+            lat, lon, label = await self._resolve_city(bot_loc)
+            data, summary = await self._fetch_weather_by_coords(lat, lon, label, prefix_role="大肥鱼所在地")
+            self._bot_weather_cache = (now, data, summary)
+            return data, summary
+        except Exception as err:
+            logger.debug("刷新大肥鱼所在地天气跳过 (%s): %s", bot_loc, err)
+            return None
+
+    def get_dual_weather_snapshot(self, config: dict[str, Any]) -> dict[str, Any]:
+        city, _note = self._effective_city(config)
+        owner_entry = self._weather_cache.get(city.strip()) if city else None
+        owner_out = None
+        if owner_entry and (time.time() - owner_entry[0]) <= 5400.0:
+            owner_out = {"summary": owner_entry[2], **owner_entry[1]}
+        bot_out = None
+        if self.host_bot_weather_enabled() and self._bot_weather_cache and (time.time() - self._bot_weather_cache[0]) <= 5400.0:
+            bot_out = {"summary": self._bot_weather_cache[2], **self._bot_weather_cache[1]}
+        return {"owner": owner_out, "bot": bot_out}
 
     async def refresh_cache(self, config: dict[str, Any], secrets: dict[str, str]) -> str | None:
         city, _note = self._effective_city(config)
         if not city:
             return None
         _data, summary = await self.fetch_city_weather(city, force=False)
+        bot_res = None
+        if self.host_bot_weather_enabled():
+            try:
+                bot_res = await self.refresh_bot_weather(force=False)
+            except Exception:
+                bot_res = None
+        if bot_res:
+            return f"{summary} | {bot_res[1]}"
         return summary
 
     def get_cached_ambient(self, config: dict[str, Any]) -> str | None:
@@ -608,7 +681,10 @@ class WeatherIntegration(BaseIntegration):
             return None
         if (time.time() - cached[0]) > 5400.0:
             return None
-        return f"{cached[2]}（{note}）" if note and "兜底" in note else cached[2]
+        main_line = f"{cached[2]}（{note}）" if note and "兜底" in note else cached[2]
+        if self.host_bot_weather_enabled() and self._bot_weather_cache and (time.time() - self._bot_weather_cache[0]) <= 5400.0:
+            return f"{main_line}；{self._bot_weather_cache[2]}"
+        return main_line
 
     async def execute_action(
         self,

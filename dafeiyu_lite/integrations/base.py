@@ -52,6 +52,11 @@ class IntegrationHost:
 
     get_user_location: Callable[[], str] = lambda: ""
     get_user_timezone: Callable[[], str] = lambda: "Asia/Shanghai"
+    get_user_region_value: Callable[[], str] = lambda: ""
+    get_user_coords: Callable[[], tuple[float, float, str] | None] = lambda: None
+    get_bot_location: Callable[[], str] = lambda: ""
+    get_bot_coords: Callable[[], tuple[float, float, str] | None] = lambda: None
+    is_bot_weather_enabled: Callable[[], bool] = lambda: False
 
 
 class BaseIntegration(ABC):
@@ -87,6 +92,51 @@ class BaseIntegration(ABC):
             return str(host.get_user_timezone() or "Asia/Shanghai").strip() or "Asia/Shanghai"
         except Exception:
             return "Asia/Shanghai"
+
+    def host_user_region_value(self) -> str:
+        host = getattr(self, "_host", None)
+        if host is None:
+            return ""
+        try:
+            return str(host.get_user_region_value() or "").strip()
+        except Exception:
+            return ""
+
+    def host_user_coords(self) -> tuple[float, float, str] | None:
+        host = getattr(self, "_host", None)
+        if host is None:
+            return None
+        try:
+            return host.get_user_coords()
+        except Exception:
+            return None
+
+    def host_bot_location(self) -> str:
+        host = getattr(self, "_host", None)
+        if host is None:
+            return ""
+        try:
+            return str(host.get_bot_location() or "").strip()
+        except Exception:
+            return ""
+
+    def host_bot_coords(self) -> tuple[float, float, str] | None:
+        host = getattr(self, "_host", None)
+        if host is None:
+            return None
+        try:
+            return host.get_bot_coords()
+        except Exception:
+            return None
+
+    def host_bot_weather_enabled(self) -> bool:
+        host = getattr(self, "_host", None)
+        if host is None:
+            return False
+        try:
+            return bool(host.is_bot_weather_enabled())
+        except Exception:
+            return False
 
     def default_config(self) -> dict[str, Any]:
         return {
