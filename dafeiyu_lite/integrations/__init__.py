@@ -12,6 +12,7 @@ from .base import (
 )
 from .manager import IntegrationManager, sanitize_qq_outbound_urls
 from .plugins import DEFAULT_CATALOG_URL, PluginError, PluginStore
+from .qr_svg import encode_qr_svg_data_uri
 from .secrets import IntegrationSecretStore
 
 __all__ = [
@@ -28,5 +29,6 @@ __all__ = [
     "PERMISSION_PUBLIC_QUERY",
     "PluginError",
     "PluginStore",
+    "encode_qr_svg_data_uri",
     "sanitize_qq_outbound_urls",
 ]

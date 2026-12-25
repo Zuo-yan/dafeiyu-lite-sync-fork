@@ -1,0 +1,13 @@
+{
+  "plugin_id": "bilibili",
+  "display_name": "Bilibili（B站）",
+  "version": "1.0.0",
+  "entry": "plugin.py",
+  "class_name": "BilibiliIntegration",
+  "region": "cn",
+  "category": "media",
+  "auth_mode": "qr_cookie",
+  "min_core_version": "0.19.0",
+  "author": "dafeiyu-lite",
+  "description": "免登录自动预解析 BV/av 号与 b23.tv 短链（走实测可用 wbi/view 接口）、查热门视频并可选富媒体直发封面；控制台扫码登录后支持读取观看历史/稍后再看及主人遥控点赞与加入稍后再看。"
+}

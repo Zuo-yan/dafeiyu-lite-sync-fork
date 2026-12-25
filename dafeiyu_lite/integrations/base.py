@@ -147,3 +147,16 @@ class BaseIntegration(ABC):
     @abstractmethod
     async def test_connection(self, config: dict[str, Any], secrets: dict[str, str]) -> dict[str, Any]:
         """控制台一键连通性测试与实时预览。"""
+
+    async def start_qr_login(self, config: dict[str, Any]) -> dict[str, Any]:
+        """可选：发起控制台扫码登录流程，返回 `qr_key`、`qr_svg_data_uri` 与提示文案。"""
+        raise NotImplementedError("该插件不支持扫码登录")
+
+    async def poll_qr_login(
+        self,
+        qr_key: str,
+        config: dict[str, Any],
+        save_secrets: Callable[[dict[str, str]], None],
+    ) -> dict[str, Any]:
+        """可选：轮询扫码状态（waiting / scanned / confirmed / expired / error），确认后通过 save_secrets 安全落盘。"""
+        raise NotImplementedError("该插件不支持扫码登录")

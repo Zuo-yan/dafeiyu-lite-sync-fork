@@ -3881,6 +3881,253 @@ class CoreTests(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_qr_svg_encoder_and_bilibili_extension_lifecycle(self) -> None:
+        import base64
+        import hashlib
+        import json as _json
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+        from dafeiyu_lite.config import PACKAGE_ROOT
+        from dafeiyu_lite.integrations import IntegrationContext
+        from dafeiyu_lite.integrations.qr_svg import (
+            _build_interleaved_codewords,
+            _pick_version,
+            encode_qr_matrix,
+            encode_qr_svg_data_uri,
+            rs_check_syndrome,
+        )
+        from dafeiyu_lite.webui import WebUIServer
+
+        # 1) 验证 QR SVG 编码器对 126 字节真实 B站扫码链接的输出合法且 RS syndrome 全 0
+        sample_url = "https://account.bilibili.com/h5/account-h5/auth/scan-web?navhide=1&callback=close&qrcode_key=1cb356f243eb280865638547c661688c&from="
+        spec = _pick_version(len(sample_url.encode("utf-8")))
+        ver, dblk, eblk, bcnt, _ = spec
+        self.assertEqual(ver, 6)
+        cw = _build_interleaved_codewords(sample_url.encode("utf-8"), spec)
+        for b in range(bcnt):
+            blk = bytes(cw[b + i * bcnt] for i in range(dblk)) + bytes(cw[dblk * bcnt + b + j * bcnt] for j in range(eblk))
+            self.assertTrue(rs_check_syndrome(blk, eblk))
+        mat = encode_qr_matrix(sample_url)
+        self.assertEqual(len(mat), 41)
+        # 校验左上角 7x7 定位符边框与中心
+        self.assertTrue(mat[0][0] and mat[0][6] and mat[6][0] and mat[6][6] and mat[3][3])
+        self.assertFalse(mat[1][1] or mat[5][5])
+        qr_uri = encode_qr_svg_data_uri(sample_url)
+        self.assertTrue(qr_uri.startswith("data:image/svg+xml;base64,"))
+
+        # 2) 校验 catalog.json 中 bilibili SHA-256 精确匹配磁盘文件
+        ext_dir = PACKAGE_ROOT / "extensions"
+        disk_catalog = _json.loads((ext_dir / "catalog.json").read_text(encoding="utf-8"))
+        bl = next(p for p in disk_catalog["plugins"] if p["plugin_id"] == "bilibili")
+        self.assertEqual(bl["status"], "available")
+        for f in bl["files"]:
+            raw = (ext_dir / "bilibili" / f["path"]).read_bytes()
+            self.assertEqual(hashlib.sha256(raw).hexdigest(), f["sha256"])
+
+        tiny_png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        )
+        poll_seq = {"step": 0}
+        post_calls: list[tuple[str, dict]] = []
+
+        async def _mock_catalog(request: web.Request) -> web.Response:
+            cat = _json.loads((ext_dir / "catalog.json").read_text(encoding="utf-8"))
+            cat["base_raw_url"] = str(request.url.origin()) + "/ext"
+            return web.json_response(cat)
+
+        async def _mock_ext_file(request: web.Request) -> web.Response:
+            fpath = ext_dir / request.match_info["pid"] / request.match_info["rel"]
+            if not fpath.is_file():
+                raise web.HTTPNotFound()
+            return web.Response(body=fpath.read_bytes(), content_type="application/octet-stream")
+
+        async def _mock_b23(_request: web.Request) -> web.Response:
+            raise web.HTTPFound(location="https://www.bilibili.com/video/BV1AbCdEfGh1?spm_id_from=333")
+
+        async def _mock_wbi_view(request: web.Request) -> web.Response:
+            cover_url = str(request.url.origin()) + "/img/cover.png"
+            return web.json_response({
+                "code": 0,
+                "data": {
+                    "bvid": "BV1AbCdEfGh1",
+                    "aid": 987654,
+                    "title": "大肥鱼实况测试视频",
+                    "owner": {"name": "佐言"},
+                    "tname_v2": "科技",
+                    "duration": 185,
+                    "desc": "这是一个用于测试的视频简介。",
+                    "pic": cover_url,
+                    "stat": {"view": 123456, "danmaku": 456, "like": 7890, "coin": 1234, "favorite": 5678},
+                },
+            })
+
+        async def _mock_popular(_request: web.Request) -> web.Response:
+            return web.json_response({
+                "code": 0,
+                "data": {"list": [{"bvid": "BV1AbCdEfGh1", "title": "热门测试1", "owner": {"name": "UP1"}, "stat": {"view": 50000}}]},
+            })
+
+        async def _mock_qr_gen(_request: web.Request) -> web.Response:
+            return web.json_response({"code": 0, "data": {"url": sample_url, "qrcode_key": "qk_test_1"}})
+
+        async def _mock_qr_poll(_request: web.Request) -> web.Response:
+            poll_seq["step"] += 1
+            if poll_seq["step"] == 1:
+                return web.json_response({"code": 0, "data": {"code": 86101, "message": "未扫码"}})
+            if poll_seq["step"] == 2:
+                return web.json_response({"code": 0, "data": {"code": 86090, "message": "已扫码"}})
+            resp = web.json_response({
+                "code": 0,
+                "data": {
+                    "code": 0,
+                    "url": "https://passport.biligame.com/x/passport-login/web/crossDomain?SESSDATA=secret_sess_999&bili_jct=csrf_888&DedeUserID=42",
+                },
+            })
+            return resp
+
+        async def _mock_history(_request: web.Request) -> web.Response:
+            return web.json_response({
+                "code": 0,
+                "data": {"list": [{"title": "昨天看过的动画杂谈", "author_name": "漫评菌"}]},
+            })
+
+        async def _mock_like(request: web.Request) -> web.Response:
+            data = dict(await request.post())
+            post_calls.append(("like", data))
+            return web.json_response({"code": 0, "message": "0"})
+
+        async def _mock_toview(request: web.Request) -> web.Response:
+            data = dict(await request.post())
+            post_calls.append(("toview", data))
+            return web.json_response({"code": 0, "message": "0"})
+
+        async def _mock_cover(_request: web.Request) -> web.Response:
+            return web.Response(body=tiny_png, content_type="image/png")
+
+        mock_app = web.Application()
+        mock_app.router.add_get("/catalog.json", _mock_catalog)
+        mock_app.router.add_get("/ext/{pid}/{rel:.+}", _mock_ext_file)
+        mock_app.router.add_get("/b23/{code}", _mock_b23)
+        mock_app.router.add_get("/api/x/web-interface/wbi/view", _mock_wbi_view)
+        mock_app.router.add_get("/api/x/web-interface/popular", _mock_popular)
+        mock_app.router.add_get("/api/x/web-interface/history/cursor", _mock_history)
+        mock_app.router.add_post("/api/x/web-interface/archive/like", _mock_like)
+        mock_app.router.add_post("/api/x/v2/history/toview/add", _mock_toview)
+        mock_app.router.add_get("/passport/x/passport-login/web/qrcode/generate", _mock_qr_gen)
+        mock_app.router.add_get("/passport/x/passport-login/web/qrcode/poll", _mock_qr_poll)
+        mock_app.router.add_get("/img/cover.png", _mock_cover)
+
+        async def _run() -> None:
+            async with TestServer(mock_app) as mock_srv:
+                origin = str(mock_srv.make_url("/")).rstrip("/")
+                with tempfile.TemporaryDirectory() as tmp:
+                    rt = Path(tmp) / "rt"
+                    cfg = AppConfig(
+                        runtime_dir=rt,
+                        db_path=rt / "bl.sqlite3",
+                        settings_path=rt / "settings.json",
+                        extensions_catalog_url=f"{origin}/catalog.json",
+                    )
+                    hub = RuntimeHub(cfg, load_persisted=False)
+                    hub.integrations.plugin_store.allow_local_urls = True
+
+                    await hub.integrations.fetch_catalog(force_remote=True)
+                    inst = await hub.integrations.install_catalog_plugin("bilibili")
+                    self.assertEqual(inst["item"]["service_id"], "bilibili")
+                    self.assertEqual(inst["item"]["auth_mode"], "qr_cookie")
+
+                    svc = hub.integrations._services["bilibili"]
+                    svc._api_base = f"{origin}/api"  # type: ignore[attr-defined]
+                    svc._passport_base = f"{origin}/passport"  # type: ignore[attr-defined]
+                    svc._b23_base = f"{origin}/b23"  # type: ignore[attr-defined]
+                    svc._allow_local_urls = True  # type: ignore[attr-defined]
+                    hub.integrations.update_service("bilibili", config_updates={"enabled": True, "allow_in_group": False})
+
+                    # 免登录自动展开 b23.tv 短链并预解析视频信息
+                    grp_ctx = IntegrationContext(scope_type="group", scope_key="group:g1", is_owner=False, sender_label="群友")
+                    priv_ctx = IntegrationContext(scope_type="private", scope_key="private:owner", is_owner=True)
+                    enriched, _ = await hub.integrations.build_prompt_context(grp_ctx, "看这个 https://b23.tv/abc1234")
+                    self.assertIn("大肥鱼实况测试视频", enriched)
+                    self.assertIn("BV1AbCdEfGh1", enriched)
+
+                    # 免登录查询视频详情并附带封面图字节
+                    vid_res = await hub.integrations.execute_op(
+                        {"service": "bilibili", "action": "get_video", "params": {"bvid": "BV1AbCdEfGh1", "with_cover": True}},
+                        grp_ctx,
+                    )
+                    self.assertIsNotNone(vid_res)
+                    assert vid_res is not None
+                    self.assertTrue(vid_res.ok)
+                    self.assertEqual(vid_res.media_bytes, tiny_png)
+                    self.assertEqual(vid_res.media_mime, "image/png")
+
+                    # 免登录查热门
+                    pop_res = await hub.integrations.execute_op(
+                        {"service": "bilibili", "action": "get_popular", "params": {"limit": 3}},
+                        grp_ctx,
+                    )
+                    assert pop_res is not None and pop_res.ok
+                    self.assertIn("热门测试1", pop_res.summary)
+
+                    # WebUI 扫码登录完整状态机（waiting -> scanned -> confirmed）
+                    ui = WebUIServer(hub)
+                    async with TestClient(TestServer(ui.app)) as client:
+                        r_st = await client.post("/api/integrations/bilibili/qr/start")
+                        self.assertEqual(r_st.status, 200)
+                        d_st = await r_st.json()
+                        self.assertTrue(d_st["qr_svg_data_uri"].startswith("data:image/svg+xml;base64,"))
+                        qk = d_st["qr_key"]
+
+                        r_p1 = await client.post("/api/integrations/bilibili/qr/poll", json={"qr_key": qk})
+                        self.assertEqual((await r_p1.json())["status"], "waiting")
+                        r_p2 = await client.post("/api/integrations/bilibili/qr/poll", json={"qr_key": qk})
+                        self.assertEqual((await r_p2.json())["status"], "scanned")
+                        r_p3 = await client.post("/api/integrations/bilibili/qr/poll", json={"qr_key": qk})
+                        d_p3 = await r_p3.json()
+                        self.assertEqual(d_p3["status"], "confirmed")
+                        # 脱敏响应不包含明文 SESSDATA
+                        self.assertNotIn("secret_sess_999", _json.dumps(d_p3))
+                        self.assertEqual(hub.integrations.secret_store.get_service("bilibili")["SESSDATA"], "secret_sess_999")
+
+                    # 三级权限校验
+                    r_deny_hist = await hub.integrations.execute_op(
+                        {"service": "bilibili", "action": "get_history", "params": {}},
+                        grp_ctx,
+                    )
+                    assert r_deny_hist is not None and not r_deny_hist.ok and r_deny_hist.error == "scope_forbidden"
+
+                    r_deny_like = await hub.integrations.execute_op(
+                        {"service": "bilibili", "action": "like_video", "params": {"bvid": "BV1AbCdEfGh1"}},
+                        grp_ctx,
+                    )
+                    assert r_deny_like is not None and not r_deny_like.ok and r_deny_like.error == "owner_only"
+
+                    r_ok_hist = await hub.integrations.execute_op(
+                        {"service": "bilibili", "action": "get_history", "params": {}},
+                        priv_ctx,
+                    )
+                    assert r_ok_hist is not None and r_ok_hist.ok and "昨天看过的动画杂谈" in r_ok_hist.summary
+
+                    r_ok_like = await hub.integrations.execute_op(
+                        {"service": "bilibili", "action": "like_video", "params": {"bvid": "BV1AbCdEfGh1"}},
+                        priv_ctx,
+                    )
+                    assert r_ok_like is not None and r_ok_like.ok
+                    r_ok_wl = await hub.integrations.execute_op(
+                        {"service": "bilibili", "action": "watch_later", "params": {"bvid": "BV1AbCdEfGh1"}},
+                        priv_ctx,
+                    )
+                    assert r_ok_wl is not None and r_ok_wl.ok
+                    self.assertEqual(post_calls[0][1]["csrf"], "csrf_888")
+                    self.assertEqual(post_calls[1][1]["aid"], "987654")
+
+                    # 卸载清理（目录与凭据全部移除）
+                    await hub.integrations.uninstall_plugin("bilibili")
+                    self.assertFalse((rt / "plugins" / "bilibili").exists())
+                    self.assertEqual(hub.integrations.secret_store.get_service("bilibili"), {})
+
+        asyncio.run(_run())
+
 
     def test_sanitize_qq_plain_text_markdown_stripping(self) -> None:
         from dafeiyu_lite.bot import prepare_qq_bubbles

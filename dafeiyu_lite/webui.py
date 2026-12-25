@@ -159,6 +159,8 @@ class WebUIServer:
         app.router.add_delete("/api/integrations/plugins/{plugin_id}", self._handle_uninstall_integration_plugin)
         app.router.add_post("/api/integrations/now-playing", self._handle_update_now_playing)
         app.router.add_post("/api/integrations/{service_id}", self._handle_update_integration)
+        app.router.add_post("/api/integrations/{service_id}/qr/start", self._handle_integration_qr_start)
+        app.router.add_post("/api/integrations/{service_id}/qr/poll", self._handle_integration_qr_poll)
         app.router.add_post("/api/integrations/{service_id}/test", self._handle_test_integration)
         app.router.add_delete("/api/integrations/{service_id}/secrets", self._handle_clear_integration_secrets)
         app.router.add_get("/api/gemini-credentials", self._handle_get_gemini_credentials)
@@ -905,6 +907,28 @@ class WebUIServer:
             return web.json_response({"ok": False, "detail": str(err)}, status=404)
         except Exception as err:
             return web.json_response({"ok": False, "detail": str(err)}, status=500)
+
+    async def _handle_integration_qr_start(self, request: web.Request) -> web.Response:
+        service_id = request.match_info["service_id"].strip()
+        try:
+            res = await self.hub.integrations.start_qr_login(service_id)
+            return web.json_response({"ok": True, **res})
+        except (ValueError, NotImplementedError) as err:
+            return web.json_response({"ok": False, "error": str(err)}, status=400)
+        except Exception as err:
+            return web.json_response({"ok": False, "error": str(err)}, status=500)
+
+    async def _handle_integration_qr_poll(self, request: web.Request) -> web.Response:
+        service_id = request.match_info["service_id"].strip()
+        body = await request.json() if request.can_read_body else {}
+        qr_key = str((body or {}).get("qr_key") or "").strip() if isinstance(body, dict) else ""
+        try:
+            res = await self.hub.integrations.poll_qr_login(service_id, qr_key)
+            return web.json_response({"ok": True, **res})
+        except (ValueError, NotImplementedError) as err:
+            return web.json_response({"ok": False, "error": str(err)}, status=400)
+        except Exception as err:
+            return web.json_response({"ok": False, "error": str(err)}, status=500)
 
     async def _handle_clear_integration_secrets(self, request: web.Request) -> web.Response:
         service_id = request.match_info["service_id"].strip()

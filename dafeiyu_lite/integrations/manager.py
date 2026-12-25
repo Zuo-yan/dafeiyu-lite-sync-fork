@@ -468,6 +468,33 @@ class IntegrationManager:
             self._last_error[service_id] = f"{type(err).__name__}: {err}"
             return {"ok": False, "detail": f"{type(err).__name__}: {err}"}
 
+    async def start_qr_login(self, service_id: str) -> dict[str, Any]:
+        svc = self._services.get(service_id)
+        if svc is None:
+            raise ValueError(f"未知或未安装的扩展插件: {service_id}")
+        cfg = self.get_config(service_id)
+        return await svc.start_qr_login(cfg)
+
+    async def poll_qr_login(self, service_id: str, qr_key: str) -> dict[str, Any]:
+        svc = self._services.get(service_id)
+        if svc is None:
+            raise ValueError(f"未知或未安装的扩展插件: {service_id}")
+        clean_key = str(qr_key or "").strip()
+        if not clean_key:
+            raise ValueError("缺少 qr_key 参数")
+        cfg = self.get_config(service_id)
+
+        def _save(updates: dict[str, str]) -> None:
+            if updates:
+                self.secret_store.update_service(service_id, updates)
+
+        res = await svc.poll_qr_login(clean_key, cfg, _save)
+        if isinstance(res, dict) and res.get("status") == "confirmed":
+            res = dict(res)
+            res["item"] = self.get_service_summary(service_id)
+            res["summary"] = self.list_summary()
+        return res
+
     def get_service_summary(self, service_id: str) -> dict[str, Any]:
         svc = self._services[service_id]
         cfg = self.get_config(service_id)

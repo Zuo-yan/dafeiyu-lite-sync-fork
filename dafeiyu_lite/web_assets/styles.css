@@ -4252,6 +4252,36 @@ body:has(.backdrop.open) { overflow: hidden; }
   line-height: 1.55;
 }
 
+.int-qr-box {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 12px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid var(--border-strong);
+}
+
+.int-qr-img {
+  width: 176px;
+  height: 176px;
+  flex-shrink: 0;
+  background: #ffffff;
+  padding: 6px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  image-rendering: pixelated;
+}
+
+.int-qr-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 180px;
+  flex: 1;
+}
+
 .integrations-catalog-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(270px, 100%), 1fr));

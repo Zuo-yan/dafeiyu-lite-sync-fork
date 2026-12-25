@@ -1,10 +1,22 @@
 {
-  "current_version": "0.18.0",
+  "current_version": "0.19.0",
   "releases": [
+    {
+      "version": "0.19.0",
+      "date": "2026-12-25",
+      "tag": "最新",
+      "title": "上线「Bilibili（B站）」按需下载插件，并内置零依赖控制台扫码登录底座",
+      "highlights": [
+        "新增纯 Python ISO/IEC 18004 二维码编码器 dafeiyu_lite/integrations/qr_svg.py（Byte 模式 V1–V9 Level L，RS 校验与 8 掩码择优），直接输出 CSP 安全 data:image/svg+xml;base64,...，零 Pillow/qrcode 依赖，为 B站与后续网易云等插件提供通用扫码登录能力",
+        "扩展集成底座与控制台通用 qr_cookie 扫码生命周期（POST /api/integrations/{id}/qr/start 与 /qr/poll），前端内置 2.5 秒轮询状态机、离页自动清理定时器，扫码所得 Cookie 直接写入 0600 隔离密钥文件且严禁回传明文",
+        "新增按需下载插件 extensions/bilibili（v1.0.0，已加入市场 SHA-256 清单）：免登录自动展开 b23.tv 短链并预解析消息中的 BV/av 号（走实测可用 wbi/view 接口）、查全站热门及 QQ 富媒体直发封面图",
+        "B站扫码登录后支持感知最近观看记录（默认仅主人私聊可见，可单应用放行群聊），并开放主人硬权限遥控写操作：like_video（点赞）与 watch_later（加入稍后再看）"
+      ]
+    },
     {
       "version": "0.18.0",
       "date": "2026-12-25",
-      "tag": "最新",
+      "tag": "功能",
       "title": "上线「萌娘百科 & 中文维基百科」按需下载插件，并补齐通用富媒体配图直发通道",
       "highlights": [
         "新增零申请知识库插件 extensions/wiki_moegirl（v1.0.0，已加入插件市场 SHA-256 清单）：基于公开可用的萌娘百科镜像（moegirl.uk → moegirl.icu 自动故障切换）与中文维基百科官方 API，按需查二次元/ACG/网络梗与通用科普，单源未命中自动跨源兜底",

@@ -50,12 +50,24 @@
     {
       "plugin_id": "bilibili",
       "display_name": "Bilibili（B站）",
-      "version": "0.1.0",
+      "version": "1.0.0",
       "region": "cn",
       "category": "media",
       "auth_mode": "qr_cookie",
-      "status": "planned",
-      "summary": "自动解析群/私聊发来的 B站视频链接与 BV 号；扫码后支持读取追番/历史及主人遥控点赞、收藏与稍后再看。"
+      "status": "available",
+      "summary": "免登录自动预解析 BV/av 号与 b23.tv 短链（查热门、富媒体直发封面）；控制台扫码登录后支持读取观看历史/稍后再看及主人遥控点赞与稍后再看。",
+      "files": [
+        {
+          "path": "plugin.json",
+          "sha256": "cec844088523b1fda4ff279b78c248951264f552470e494bea52551458318deb",
+          "size": 550
+        },
+        {
+          "path": "plugin.py",
+          "sha256": "9f7b5b533a78d70c51dff9b5a0675d038f0c1dba0bdb9db6568bb521a3f7c3c6",
+          "size": 30247
+        }
+      ]
     },
     {
       "plugin_id": "netease_music",

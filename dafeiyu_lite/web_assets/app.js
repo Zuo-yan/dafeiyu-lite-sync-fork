@@ -49,6 +49,7 @@ const state = {
   intCatalog: null,
   intCatalogFilter: 'all',
   intHostLocation: '',
+  qrPollTimers: {},
 };
 
 const SANDBOX_IMAGE_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' };
@@ -260,6 +261,7 @@ function switchTab(tabName, { updateHash = true, subtab = '' } = {}) {
   if (tabName === 'persona' && $('persona-editor').value === state.personaSavedText) loadPersona();
   if (tabName === 'stickers') loadStickers();
   if (tabName === 'memories') loadScopeData();
+  if (tabName !== 'integrations') stopAllQrPolls();
   if (tabName === 'integrations') {
     loadIntegrations();
     loadIntegrationCatalog(false);
@@ -3041,6 +3043,10 @@ function bindEvents() {
     if (clearBtn) { clearIntegrationSecrets(clearBtn.dataset.intClear); return; }
     const updBtn = e.target.closest('[data-int-install]');
     if (updBtn) { installCatalogPlugin(updBtn.dataset.intInstall); return; }
+    const qrStartBtn = e.target.closest('[data-int-qr-start]');
+    if (qrStartBtn) { startIntegrationQrLogin(qrStartBtn.dataset.intQrStart); return; }
+    const qrCancelBtn = e.target.closest('[data-int-qr-cancel]');
+    if (qrCancelBtn) { stopIntegrationQrPoll(qrCancelBtn.dataset.intQrCancel, true); return; }
     const rmBtn = e.target.closest('[data-int-uninstall]');
     if (rmBtn) { uninstallIntegrationPlugin(rmBtn.dataset.intUninstall); }
   });
@@ -3236,6 +3242,9 @@ function renderIntegrations(data) {
         const updateBtn = it.update_available
           ? `<button type="button" class="btn btn-secondary btn-sm" data-int-install="${sid}">更新到 v${esc(it.latest_version)}</button>`
           : '';
+        const qrBtn = it.auth_mode === 'qr_cookie'
+          ? `<button type="button" class="btn btn-secondary btn-sm" data-int-qr-start="${sid}">扫码登录</button>`
+          : '';
         return `
           <article class="integration-card" data-int-card="${sid}">
             <div class="integration-card-head">
@@ -3269,10 +3278,12 @@ function renderIntegrations(data) {
             <div class="cred-actions-row">
               <button type="button" class="btn btn-primary btn-sm" data-int-save="${sid}">保存配置</button>
               <button type="button" class="btn btn-secondary btn-sm" data-int-test="${sid}">测试连通</button>
+              ${qrBtn}
               ${updateBtn}
               ${(it.secret_fields || []).length && hasSecrets ? `<button type="button" class="btn btn-danger btn-sm" data-int-clear="${sid}">清除凭据</button>` : ''}
               <button type="button" class="btn btn-danger btn-sm" data-int-uninstall="${sid}" style="margin-left:auto;">卸载插件</button>
             </div>
+            ${it.auth_mode === 'qr_cookie' ? `<div id="int-qr-box-${sid}" class="int-qr-box" hidden></div>` : ''}
             <div id="int-test-result-${sid}" class="cred-test-result" hidden></div>
           </article>
         `;
@@ -3539,6 +3550,86 @@ async function testIntegrationCard(serviceId) {
       outEl.className = 'cred-test-result err';
       outEl.textContent = `测试请求异常：${e.message}`;
     }
+  }
+}
+
+function stopIntegrationQrPoll(serviceId, hideBox = false) {
+  const timer = state.qrPollTimers?.[serviceId];
+  if (timer) {
+    clearInterval(timer);
+    delete state.qrPollTimers[serviceId];
+  }
+  if (hideBox) {
+    const box = $(`int-qr-box-${serviceId}`);
+    if (box) {
+      box.hidden = true;
+      box.innerHTML = '';
+    }
+  }
+}
+
+function stopAllQrPolls() {
+  Object.keys(state.qrPollTimers || {}).forEach((sid) => stopIntegrationQrPoll(sid, false));
+}
+
+async function startIntegrationQrLogin(serviceId) {
+  stopIntegrationQrPoll(serviceId, false);
+  const box = $(`int-qr-box-${serviceId}`);
+  if (box) {
+    box.hidden = false;
+    box.innerHTML = '<div class="muted" style="font-size:12.5px;">正在生成登录二维码…</div>';
+  }
+  try {
+    const res = await api(`/api/integrations/${encodeURIComponent(serviceId)}/qr/start`, { method: 'POST' });
+    if (!box) return;
+    box.hidden = false;
+    box.innerHTML = `
+      <img class="int-qr-img" src="${esc(res.qr_svg_data_uri || '')}" alt="扫码登录二维码" />
+      <div class="int-qr-meta">
+        <strong style="font-size:13px;">手机扫码登录</strong>
+        <div id="int-qr-status-${esc(serviceId)}" class="muted" style="font-size:12px;">${esc(res.hint || '请使用对应手机 App 扫描二维码并确认登录')}</div>
+        <div class="row" style="gap:6px; margin-top:6px;">
+          <button type="button" class="btn btn-secondary btn-sm" data-int-qr-start="${esc(serviceId)}">刷新二维码</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-int-qr-cancel="${esc(serviceId)}">取消扫码</button>
+        </div>
+      </div>
+    `;
+    const qrKey = String(res.qr_key || '');
+    if (!qrKey) return;
+    let polling = false;
+    state.qrPollTimers[serviceId] = setInterval(async () => {
+      if (polling) return;
+      polling = true;
+      try {
+        const pr = await api(`/api/integrations/${encodeURIComponent(serviceId)}/qr/poll`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ qr_key: qrKey }),
+        });
+        const stEl = $(`int-qr-status-${serviceId}`);
+        if (stEl && pr.message) stEl.textContent = pr.message;
+        if (pr.status === 'confirmed') {
+          stopIntegrationQrPoll(serviceId, true);
+          if (pr.summary) renderIntegrations(pr.summary);
+          showToast(pr.message || '扫码登录成功，凭据已安全保存', 'ok');
+        } else if (pr.status === 'expired' || pr.status === 'error') {
+          stopIntegrationQrPoll(serviceId, false);
+          if (stEl) stEl.textContent = pr.message || '二维码已失效，请点击刷新二维码重试';
+        }
+      } catch (err) {
+        stopIntegrationQrPoll(serviceId, false);
+        const stEl = $(`int-qr-status-${serviceId}`);
+        if (stEl) stEl.textContent = `轮询异常：${err.message}`;
+      } finally {
+        polling = false;
+      }
+    }, 2500);
+  } catch (e) {
+    if (box) {
+      box.hidden = false;
+      box.innerHTML = `<div class="muted" style="font-size:12.5px;">获取二维码失败：${esc(e.message)}</div>`;
+    }
+    showToast(`获取扫码二维码失败：${e.message}`, 'err');
   }
 }
 
