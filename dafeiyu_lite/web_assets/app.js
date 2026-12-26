@@ -615,6 +615,80 @@ function computeDispatchDiff(draft, live, s) {
   };
 }
 
+function shortFamilyName(s, modelId, backendKey = 'agy_acp') {
+  if (!modelId) return '';
+  const lbl = getModelDisplayLabel(s, modelId, backendKey);
+  const parsed = parseModelFamily(modelId, lbl);
+  return parsed.family.replace(/^Gemini\s+/i, '').replace(/^Claude\s+/i, '');
+}
+
+function formatActiveEngineDisplay(s) {
+  const backendKey = s?.backend || 'agy_acp';
+  const backendLabel = s?.available_backends?.[backendKey]?.label || backendKey;
+  const rawModel = /orchestrator/i.test(`${s?.model} ${s?.model_display}`) ? '调度模型' : (s?.model_display || s?.model || '—');
+  const dyn = s?.routing?.dynamic || {};
+  const mode = backendKey === 'agy_acp' ? (dyn.mode || 'fixed') : 'fixed';
+  const effOn = mode === 'auto' ? true : (backendKey === 'agy_acp' && dyn.effort_enabled !== false);
+  const baseParsed = parseModelFamily(s?.model || '', rawModel);
+
+  if (mode === 'auto') {
+    const tiers = resolveAutoBalancedPreviewJs(s, dyn.standard_effort || 'medium');
+    const names = [...new Set([tiers.casual, tiers.standard, tiers.deep].filter(Boolean).map((m) => shortFamilyName(s, m)))];
+    const chainStr = names.length ? names.join(' / ') : '实时目录均衡';
+    return {
+      brand: 'gemini',
+      backendTag: `${backendKey} · 智能调度`,
+      sideText: `全权智能调度 · ${chainStr}`,
+      kpiText: '全权智能调度',
+      kpiSub: `${chainStr} · 动态思考`,
+      summaryText: `全权智能调度（${chainStr}）`,
+      tooltip: `全权智能调度（均衡自适应）：${chainStr}，动态思考常开`,
+    };
+  }
+
+  if (mode === 'dual') {
+    const chatName = effOn ? shortFamilyName(s, s?.model) : rawModel;
+    const autoTiers = resolveAutoBalancedPreviewJs(s, dyn.standard_effort || 'medium');
+    const deepId = dyn.deep_model || autoTiers.deep;
+    const deepName = deepId
+      ? (effOn ? shortFamilyName(s, deepId) : getModelDisplayLabel(s, deepId))
+      : '自动旗舰';
+    const pairText = `${chatName || '主模型'} ⇄ ${deepName}`;
+    return {
+      brand: getModelBrand(s?.model, backendKey),
+      backendTag: `${backendKey} · 双模型`,
+      sideText: `双模型：${pairText}`,
+      kpiText: `双模型 · ${pairText}`,
+      kpiSub: effOn ? `${backendLabel} · 动态思考` : `${backendLabel} · 固定思考档位`,
+      summaryText: `双模型 · ${pairText}`,
+      tooltip: `双模型分工：日常 ${chatName} ⇄ 正经任务 ${deepName}${effOn ? '（开启动态思考）' : ''}`,
+    };
+  }
+
+  // 固定单模型
+  const liveBrand = getModelBrand(s?.model, backendKey);
+  if (effOn) {
+    return {
+      brand: liveBrand,
+      backendTag: backendKey,
+      sideText: `${baseParsed.family} · 动态思考`,
+      kpiText: baseParsed.family,
+      kpiSub: `${backendLabel} · 动态思考（默认 Medium）`,
+      summaryText: `${baseParsed.family} · 动态思考`,
+      tooltip: `固定单模型家族：${baseParsed.family}（动态思考开启，默认 Medium 自动升降）`,
+    };
+  }
+  return {
+    brand: liveBrand,
+    backendTag: backendKey,
+    sideText: rawModel,
+    kpiText: rawModel,
+    kpiSub: backendLabel,
+    summaryText: rawModel,
+    tooltip: rawModel,
+  };
+}
+
 function renderSlotCardHtml({
   slotKey,
   roleTag,
@@ -626,6 +700,7 @@ function renderSlotCardHtml({
   isLive = false,
   isModified = false,
   effortTag = '',
+  hideTierTag = false,
   compact = false,
   disabled = false,
   readonly = false,
@@ -645,10 +720,15 @@ function renderSlotCardHtml({
   if (effortTag) badges.push(`<span class="slot-pill effort">${esc(effortTag)}</span>`);
   if (!modelId && autoLabel) badges.push('<span class="slot-pill auto">自动择优</span>');
 
+  const tierPill = (!hideTierTag && parsed?.tier && parsed.tier !== parsed.family)
+    ? `<span class="slot-tier-tag ${poolCls}">${esc(parsed.tier)}</span>`
+    : '';
+  const previewText = hideTierTag && parsed ? parsed.family : label;
+
   const mainTitle = modelId
-    ? `${brandIconHtml(brand, compact ? 'xs' : 'sm')}<strong class="slot-model-name">${esc(parsed.family)}</strong>${parsed.tier && parsed.tier !== parsed.family ? `<span class="slot-tier-tag ${poolCls}">${esc(parsed.tier)}</span>` : ''}`
+    ? `${brandIconHtml(brand, compact ? 'xs' : 'sm')}<strong class="slot-model-name">${esc(parsed.family)}</strong>${tierPill}`
     : (autoPreviewId
-      ? `${brandIconHtml(brand, compact ? 'xs' : 'sm')}<strong class="slot-model-name">${esc(autoLabel || '自动择优')}</strong><span class="slot-tier-tag ${poolCls}">预览：${esc(label)}</span>`
+      ? `${brandIconHtml(brand, compact ? 'xs' : 'sm')}<strong class="slot-model-name">${esc(autoLabel || '自动择优')}</strong><span class="slot-tier-tag ${poolCls}">预览：${esc(previewText)}</span>`
       : `<strong class="slot-model-name is-empty">${esc(autoLabel || '未指定')}</strong>`);
 
   const tagName = readonly ? 'div' : 'button';
@@ -770,6 +850,7 @@ function renderDispatchWorkbench(s, { syncFromServer = false } = {}) {
             isLive: !primaryChanged && live.mode === 'fixed',
             isModified: primaryChanged,
             effortTag: effOn ? `动态 ${lowEffLabel}⇄${midEffLabel}⇄${highEffLabel}` : '固定思考档位',
+            hideTierTag: effOn,
             actionLabel: effOn ? '更换模型家族' : '更换模型',
           })}
         </div>
@@ -800,6 +881,7 @@ function renderDispatchWorkbench(s, { syncFromServer = false } = {}) {
             isLive: !primaryChanged && live.mode === 'dual',
             isModified: primaryChanged,
             effortTag: effOn ? dynRangeTag : '固定思考档位',
+            hideTierTag: effOn,
             actionLabel: '更换闲聊模型',
           })}
           ${renderSlotCardHtml({
@@ -815,6 +897,7 @@ function renderDispatchWorkbench(s, { syncFromServer = false } = {}) {
             isLive: !deepChanged && live.mode === 'dual' && !!draft.deepModel,
             isModified: deepChanged,
             effortTag: effOn ? dynRangeTag : '固定思考档位',
+            hideTierTag: effOn,
             actionLabel: '更换任务模型',
           })}
         </div>
@@ -836,6 +919,7 @@ function renderDispatchWorkbench(s, { syncFromServer = false } = {}) {
             modelId: autoTiers.casual,
             backendKey: 'agy_acp',
             readonly: true,
+            hideTierTag: true,
             effortTag: dynTag,
           })}
           ${renderSlotCardHtml({
@@ -845,6 +929,7 @@ function renderDispatchWorkbench(s, { syncFromServer = false } = {}) {
             modelId: autoTiers.standard,
             backendKey: 'agy_acp',
             readonly: true,
+            hideTierTag: true,
             effortTag: dynTag,
           })}
           ${renderSlotCardHtml({
@@ -854,6 +939,7 @@ function renderDispatchWorkbench(s, { syncFromServer = false } = {}) {
             modelId: autoTiers.deep,
             backendKey: 'agy_acp',
             readonly: true,
+            hideTierTag: true,
             effortTag: dynTag,
           })}
         </div>
@@ -861,27 +947,34 @@ function renderDispatchWorkbench(s, { syncFromServer = false } = {}) {
     }
   }
 
-  // 4. 动态思考条 & 高级参数折叠区（自动模式下强制常开、不可关闭）
+  // 4. 动态思考滑动开关 & 高级参数折叠区（自动模式下强制常开、不可关闭）
   const showEffortControls = isAgy;
   const isAutoLocked = isAgy && effectiveMode === 'auto';
+  const effActive = isAutoLocked ? true : !!draft.effortEnabled;
   if ($('dispatch-effort-strip')) {
     $('dispatch-effort-strip').hidden = !showEffortControls;
     $('dispatch-effort-strip').classList.toggle('is-locked', isAutoLocked);
   }
   if ($('dispatch-advanced-fold')) $('dispatch-advanced-fold').hidden = !showEffortControls;
   if ($('dyn-effort-enabled')) {
-    $('dyn-effort-enabled').checked = isAutoLocked ? true : !!draft.effortEnabled;
+    $('dyn-effort-enabled').checked = effActive;
     $('dyn-effort-enabled').disabled = isAutoLocked;
   }
+  if ($('dispatch-effort-badge')) {
+    $('dispatch-effort-badge').textContent = isAutoLocked
+      ? '自动模式常开 · 不可关闭'
+      : (effActive ? `已开启 · 默认 ${midEffLabel}` : '已关闭 · 手动固定档位');
+    $('dispatch-effort-badge').className = `badge ${effActive ? 'ok' : ''}`;
+  }
   if ($('dispatch-effort-title')) {
-    $('dispatch-effort-title').textContent = isAutoLocked
-      ? '动态思考强度已常开（自动模式强制启用 · 默认中度 Medium）'
-      : '路由后再按任务难度动态调思考强度（默认中度 Medium）';
+    $('dispatch-effort-title').textContent = '动态思考强度';
   }
   if ($('dispatch-effort-desc')) {
     $('dispatch-effort-desc').textContent = isAutoLocked
-      ? '自动模式下不可关闭：先按实时目录选定模型等级，再按每条消息难度自动调低（Low）或调高（High / XHigh），同家族原地热切保留热窗'
-      : '先确定本次使用的模型家族，再按该条消息的具体难度自动调低（Low）或调高（High / XHigh）；同家族原地热切保留热窗，关闭则锁死原档';
+      ? '自动模式下强制常开：先按实时目录选定模型家族，再按每条消息难度自动调低（Low）或调高（High / XHigh）'
+      : (effActive
+        ? '已开启：更换模型时只需选择模型家族，系统会以中度（Medium）为基准按难度自动调低或调高；关闭后可手动固定思考档位'
+        : '已关闭：更换模型时可手动选择具体思考档位（Low / Medium / High / XHigh）并严格锁死');
   }
   if ($('dyn-effort-casual')) $('dyn-effort-casual').value = draft.casualEffort || 'low';
   if ($('dyn-effort-standard')) $('dyn-effort-standard').value = draft.standardEffort || 'medium';
@@ -1169,15 +1262,20 @@ function openModelPicker(slotKey, triggerEl = null) {
   const currentVal = getPickerSlotValue(slotKey);
   const livePrimary = state.status.available_backends?.[state.status.backend]?.current_model || state.status.model;
 
-  // 根据当前模式与动态思考开关微调说明更直观
+  // 根据当前模式与动态思考开关：开启时直接选模型家族（不显示 Low/Medium/High/XHigh），关闭时再提供思考档位切换
+  const familyOnlyMode = backendKey === 'agy_acp'
+    && (slotKey === 'primary' || slotKey === 'deep')
+    && !!state.dispatchDraft.effortEnabled;
   let titleText = meta.title;
   let descText = meta.desc;
   if (slotKey === 'primary') {
-    if (state.dispatchDraft.mode === 'dual' && backendKey === 'agy_acp') titleText = '选择日常闲聊主模型';
-    else if (state.dispatchDraft.effortEnabled && backendKey === 'agy_acp') titleText = '选择主力模型家族';
+    if (state.dispatchDraft.mode === 'dual' && backendKey === 'agy_acp') titleText = familyOnlyMode ? '选择日常闲聊模型家族' : '选择日常闲聊主模型';
+    else if (familyOnlyMode) titleText = '选择主力模型家族';
+  } else if (slotKey === 'deep' && familyOnlyMode) {
+    titleText = '选择正经任务模型家族';
   }
-  if ((slotKey === 'primary' || slotKey === 'deep') && backendKey === 'agy_acp' && state.dispatchDraft.effortEnabled) {
-    descText += '（当前已开启动态思考：将锁定所选模型家族，默认以 Medium 为中枢按任务自动调低或调高）';
+  if (familyOnlyMode) {
+    descText = '动态思考强度已开启：只需选择模型家族，思考档位将默认以 Medium 为中枢自动升降（关闭动态思考后可手动固定档位）。';
   }
   $('model-picker-title').textContent = titleText;
   $('model-picker-desc').textContent = descText;
@@ -1213,10 +1311,35 @@ function openModelPicker(slotKey, triggerEl = null) {
         byFamily.get(item.family).push(item);
       });
       // 保持后端按版本代数与能力层级排好的从高到低顺序，新模型自动靠前
+      const [curFamilyKey] = splitModelEffortId(currentVal);
+      const [liveFamilyKey] = splitModelEffortId(livePrimary);
       const rowsHtml = Array.from(byFamily.entries()).map(([familyName, variants]) => {
+        const repId = variants[0]?.id || '';
+        const [famIdKey] = splitModelEffortId(repId);
+        const famBrand = getModelBrand(repId, 'agy_acp');
+        const tierBadge = getModelBadgeText(repId);
+
+        if (familyOnlyMode) {
+          // 动态思考开启时：只选模型家族，隐藏所有 Low/Medium/High/XHigh 思考档位按钮，点击默认落到 Medium 基准
+          const isSel = !!curFamilyKey && curFamilyKey.toLowerCase() === famIdKey.toLowerCase();
+          const isLive = state.status.backend === 'agy_acp' && !!liveFamilyKey && liveFamilyKey.toLowerCase() === famIdKey.toLowerCase();
+          const pickTarget = resolveEffortVariantJs(repId, 'medium', models) || repId;
+          return `
+            <button type="button"
+              class="picker-family-card ${sec.key === 'claude' ? 'claude-family' : ''} ${isSel ? 'selected' : ''}"
+              data-pick-model="${esc(pickTarget)}">
+              <div class="picker-family-left">
+                <span class="family-name">${brandIconHtml(famBrand, 'sm')}<span>${esc(familyName)}</span>${tierBadge ? `<span class="family-tier-pill">${esc(tierBadge)}</span>` : ''}</span>
+              </div>
+              <div class="picker-family-right">
+                ${isLive && !isSel ? '<span class="slot-pill live">当前</span>' : ''}
+                <span class="picker-check">${isSel ? '✓ 已选' : '选用 ›'}</span>
+              </div>
+            </button>
+          `;
+        }
+
         const hasSel = variants.some((v) => v.id === currentVal);
-        const famBrand = getModelBrand(variants[0]?.id, 'agy_acp');
-        const tierBadge = getModelBadgeText(variants[0]?.id);
         const chipsHtml = variants.map((v) => {
           const isSel = v.id === currentVal;
           const isLive = state.status.backend === 'agy_acp' && v.id === livePrimary;
@@ -1484,11 +1607,10 @@ async function refreshAll({ silent = false } = {}) {
     tosEl.innerHTML = `<span class="dot ${s.strict_tos_mode ? 'ok' : 'warn'}"></span>${s.strict_tos_mode ? '单人合规保护中' : '群聊已放开群友 @'}`;
     tosEl.className = `badge ${s.strict_tos_mode ? 'ok' : 'warn'}`;
 
-    const displayModel = /orchestrator/i.test(`${s.model} ${s.model_display}`) ? '调度模型' : s.model_display || s.model;
-    const liveBrand = getModelBrand(s.model, s.backend);
-    $('side-backend-tag').textContent = s.backend;
-    $('side-model-name').innerHTML = `${brandIconHtml(liveBrand, 'xs')}<span>${esc(displayModel)}</span>`;
-    $('side-model-name').title = displayModel;
+    const eng = formatActiveEngineDisplay(s);
+    $('side-backend-tag').textContent = eng.backendTag;
+    $('side-model-name').innerHTML = `${brandIconHtml(eng.brand, 'xs')}<span>${esc(eng.sideText)}</span>`;
+    $('side-model-name').title = eng.tooltip;
     $('nav-stk-cnt').textContent = `${s.stickers_enabled}/${s.stickers_total}`;
     if ($('nav-integrations-cnt') && typeof s.integrations_enabled === 'number') {
       if (typeof s.integrations_installed === 'number') {
@@ -1502,9 +1624,9 @@ async function refreshAll({ silent = false } = {}) {
     }
 
     // KPI 卡片
-    $('kpi-model').innerHTML = `${brandIconHtml(liveBrand, 'sm')}<span class="kpi-model-text">${esc(displayModel)}</span>`;
-    $('kpi-model').title = displayModel;
-    $('kpi-backend').textContent = s.available_backends?.[s.backend]?.label || s.backend;
+    $('kpi-model').innerHTML = `${brandIconHtml(eng.brand, 'sm')}<span class="kpi-model-text">${esc(eng.kpiText)}</span>`;
+    $('kpi-model').title = eng.tooltip;
+    $('kpi-backend').textContent = eng.kpiSub;
     $('kpi-p50').textContent = s.p50_latency_ms > 0 ? `${s.p50_latency_ms ?? '—'} ms` : '—';
     $('kpi-hour').textContent = s.guardrails.current_hour_requests;
     $('kpi-hour-sub').textContent = `每小时上限 ${s.guardrails.max_requests_per_hour} 次`;
@@ -3077,16 +3199,7 @@ function renderModelsSummary() {
 
   const primaryEl = $('models-summary-primary');
   if (primaryEl && s) {
-    const raw = /orchestrator/i.test(`${s.model} ${s.model_display}`) ? '调度模型' : (s.model_display || s.model || '—');
-    const dyn = s.routing?.dynamic || {};
-    const mode = dyn.mode || 'fixed';
-    if (mode === 'auto') {
-      primaryEl.textContent = '全权智能调度 · 均衡自适应';
-    } else if (mode === 'dual') {
-      primaryEl.textContent = `双模型 · ${raw}`;
-    } else {
-      primaryEl.textContent = dyn.effort_enabled ? `${raw} · 动态思考` : raw;
-    }
+    primaryEl.textContent = formatActiveEngineDisplay(s).summaryText;
   }
 
   const reviewEl = $('models-summary-review');
@@ -4300,7 +4413,11 @@ function bindEvents() {
     const qrStartBtn = e.target.closest('[data-int-qr-start]');
     if (qrStartBtn) { startIntegrationQrLogin(qrStartBtn.dataset.intQrStart); return; }
     const qrCancelBtn = e.target.closest('[data-int-qr-cancel]');
-    if (qrCancelBtn) { stopIntegrationQrPoll(qrCancelBtn.dataset.intQrCancel, true); }
+    if (qrCancelBtn) { stopIntegrationQrPoll(qrCancelBtn.dataset.intQrCancel, true); return; }
+    const updActionBtn = e.target.closest('[data-updater-action]');
+    if (updActionBtn) { handleSelfUpdaterAction(updActionBtn.dataset.updaterAction, updActionBtn); return; }
+    const updRollbackBtn = e.target.closest('[data-updater-rollback]');
+    if (updRollbackBtn) { handleSelfUpdaterRollback(updRollbackBtn.dataset.updaterRollback || ''); }
   });
   $('int-drawer-body')?.addEventListener('change', (e) => {
     const wcSel = e.target.closest('select[data-wc-level]');
@@ -4381,6 +4498,7 @@ function bindEvents() {
   $('btn-life-reroll')?.addEventListener('click', () => rerollLifeSchedule(false));
   $('btn-life-llm-enrich')?.addEventListener('click', () => rerollLifeSchedule(true));
   $('btn-confirm-meeting')?.addEventListener('click', confirmFirstMeeting);
+  $('btn-confirm-deployed')?.addEventListener('click', confirmDeployedDate);
   $('sb-scope')?.addEventListener('change', updateSandboxPersistence);
   $('bond-form')?.addEventListener('submit', saveBondSettings);
   $('bond-form')?.addEventListener('input', (event) => {
@@ -4389,12 +4507,18 @@ function bindEvents() {
       $('btn-confirm-meeting').textContent = input.value === input.dataset.observed ? '确认并锁定' : '校正并锁定';
       return;
     }
+    if (event.target.id === 'bond-deployed-input') {
+      const input = event.target;
+      if ($('btn-confirm-deployed') && !input.disabled) {
+        $('btn-confirm-deployed').textContent = input.value === input.dataset.observed ? '确认并锁定' : '校正并锁定';
+      }
+      return;
+    }
     event.currentTarget.dataset.dirty = 'true';
     $('btn-bond-save').disabled = false;
     updateBondGuide();
   });
   $('btn-life-save-settings')?.addEventListener('click', saveLifeSettings);
-  $('life-enabled')?.addEventListener('change', saveLifeSettings);
   $('life-interact-bar')?.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-life-act]');
     if (btn) interactWithLife(btn.dataset.lifeAct, btn);
@@ -4677,6 +4801,13 @@ function formatIntegrationSummary(it) {
   }
   if (it.service_id === 'spotify') {
     return { text: it.configured ? '已授权 · 可查询播放状态与收听记录' : '待绑定 · 打开接入教程，连接 Spotify 账号', cls: '' };
+  }
+  if (it.service_id === 'repo_auto_updater') {
+    const repo = String(it.config?.repo_url || 'Zuo-yan/dafeiyu-lite').replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '');
+    const br = String(it.config?.branch || 'main');
+    const modeMap = { auto: '全自动合并部署', confirm: '预合并待确认', manual: '手动触发' };
+    const mTxt = modeMap[String(it.config?.sync_mode || 'auto')] || '全自动合并部署';
+    return { text: `绑定 ${repo} (${br}) · ${mTxt}`, cls: it.enabled ? 'is-live' : '' };
   }
   if (it.auth_mode === 'qr_cookie') {
     const hasSecrets = Object.keys(it.secrets_masked || {}).length > 0;
@@ -5036,6 +5167,7 @@ function renderIntegrationDrawer(it) {
   }).join('');
   const cacheLine = it.cached_ambient || (it.last_error ? `最近错误：${it.last_error}` : '保存并启用后将自动刷新缓存（也可点左下角「测试连通」立即查看）');
   const isSpotify = it.service_id === 'spotify' && it.auth_mode === 'oauth2';
+  const isSelfUpdater = it.service_id === 'repo_auto_updater';
   const showAuthSection = isSpotify || isQrAuth || (it.secret_fields || []).length > 0;
 
   body.innerHTML = `
@@ -5063,6 +5195,12 @@ function renderIntegrationDrawer(it) {
           </label>
         ` : ''}
       </div>
+
+      ${isSelfUpdater ? `
+        <div id="int-self-updater-panel" class="int-drawer-section updater-panel">
+          <div class="empty-state">正在读取 GitHub 自动同步引擎状态…</div>
+        </div>
+      ` : ''}
 
       ${cfgInputs ? `
         <div class="int-drawer-section">
@@ -5133,6 +5271,11 @@ function renderIntegrationDrawer(it) {
     ` : ''}
   `;
   hydrateWorldCascaders();
+  if (isSelfUpdater) {
+    loadSelfUpdaterPanel();
+  } else {
+    stopSelfUpdaterPoll();
+  }
 }
 
 function openIntegrationDrawer(serviceId, initialTab = 'config') {
@@ -5156,6 +5299,7 @@ function openIntegrationDrawer(serviceId, initialTab = 'config') {
 
 function closeIntegrationDrawer() {
   stopAllQrPolls();
+  stopSelfUpdaterPoll();
   const sid = state.activeIntDrawerId;
   state.activeIntDrawerId = null;
   const opener = state.integrationOpener;
@@ -5376,6 +5520,7 @@ function catalogIcon(id) {
     wiki_moegirl: 'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
     bilibili: 'M7 3l4 4m6-4-4 4M5 7h14q3 0 3 3v8q0 3-3 3H5q-3 0-3-3v-8q0-3 3-3M8 12v3m8-3v3',
     spotify: 'M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4',
+    repo_auto_updater: 'M6 3v12m0 0a3 3 0 1 0 3 3 3 3 0 0 0-3-3m12-9a3 3 0 1 0-3-3 3 3 0 0 0 3 3m0 0v3a4 4 0 0 1-4 4H9',
   };
   return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[id] || 'M4 4h16v13H9l-5 4Z'}"/></svg>`;
 }
@@ -5386,7 +5531,243 @@ const pluginNotes = {
   bilibili: '分享视频链接就能看懂内容，扫码后还可查询历史、点赞和加入稍后再看。',
   weather: '同步两地的天气与空气质量，出门前提醒带伞，也能查全球城市。',
   wiki_moegirl: '从动漫角色到日常冷知识，一次查询萌娘百科和维基百科。',
+  repo_auto_updater: '绑定 GitHub 开源仓库，发现新功能自动三路合并、模型解冲突、跑通门禁测试并热部署重启。',
 };
+
+let selfUpdaterPollTimer = null;
+
+function stopSelfUpdaterPoll() {
+  if (selfUpdaterPollTimer) {
+    clearTimeout(selfUpdaterPollTimer);
+    selfUpdaterPollTimer = null;
+  }
+}
+
+function formatUpdaterTs(ts) {
+  const n = Number(ts || 0);
+  if (!n) return '暂无';
+  const d = new Date(n * 1000);
+  if (Number.isNaN(d.getTime())) return '暂无';
+  return d.toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+}
+
+function renderSelfUpdaterPanel(snap) {
+  const panel = $('int-self-updater-panel');
+  if (!panel) return;
+  if (!snap || typeof snap !== 'object') {
+    panel.innerHTML = '<div class="empty-state">暂未获取到自更新引擎状态</div>';
+    return;
+  }
+  const st = String(snap.status || 'idle');
+  const running = Boolean(snap.running || st === 'restarting');
+  const behind = Number(snap.behind_count || 0);
+  const statusMap = {
+    idle: ['待检查', ''],
+    checking: ['检查中…', 'gemini'],
+    up_to_date: ['已是最新', 'ok'],
+    update_available: [`有 ${behind} 条新提交`, 'warn'],
+    running: ['自动合并中…', 'gemini'],
+    ready_to_deploy: ['已预合并待部署', 'gemini'],
+    restarting: ['看门狗重启自检中…', 'gemini'],
+    deployed: ['已同步上线', 'ok'],
+    deployed_need_restart: ['已同步待重启', 'warn'],
+    rolled_back: ['已自动回滚', 'warn'],
+    error: ['执行异常', 'warn'],
+    restart_failed: ['重启失败', 'warn'],
+    rollback_failed: ['回滚异常', 'warn'],
+  };
+  const [stLabel, stCls] = statusMap[st] || [st, ''];
+  const repoLabel = snap.configured_repo_slug || snap.repo_slug || snap.configured_repo_url || snap.repo_url || 'Zuo-yan/dafeiyu-lite';
+  const branchLabel = snap.configured_branch || snap.branch || 'main';
+  const localVer = snap.local_version || '--';
+  const remoteVer = snap.remote_version || '';
+  const remoteSha = (snap.last_remote_sha || '').slice(0, 8);
+  const deployBtnLabel = snap.ready_to_deploy ? '确认并部署已验收版本' : '立即合并并部署';
+
+  const pending = Array.isArray(snap.pending_commits) ? snap.pending_commits : [];
+  const pendingHtml = pending.length ? `
+    <div class="updater-subblock">
+      <div class="updater-subhead">待合入上游提交（${behind || pending.length} 条）</div>
+      <ul class="updater-commits-list">
+        ${pending.slice(0, 6).map((c) => `
+          <li>
+            <code class="updater-sha">${esc(c.short_sha || '')}</code>
+            <span class="updater-commit-msg">${esc(c.subject || '')}</span>
+          </li>
+        `).join('')}
+      </ul>
+    </div>
+  ` : '';
+
+  const checks = Array.isArray(snap.last_verify_report?.checks) ? snap.last_verify_report.checks : [];
+  const verifyHtml = checks.length ? `
+    <div class="updater-verify-chips">
+      ${checks.map((c) => `<span class="badge ${c.ok ? 'ok' : 'warn'}" title="${esc(c.detail || '')}">${c.ok ? '✓' : '✕'} ${esc(c.name || '')}</span>`).join('')}
+    </div>
+  ` : '';
+
+  const aiFiles = Array.isArray(snap.last_ai_resolved_files) ? snap.last_ai_resolved_files : [];
+  const aiNoteHtml = aiFiles.length ? `
+    <div class="updater-ai-note">最近由模型${snap.last_ai_model ? `（${esc(snap.last_ai_model)}）` : ''}智能融合 ${aiFiles.length} 个冲突文件：${esc(aiFiles.join('、'))}</div>
+  ` : '';
+
+  const backups = Array.isArray(snap.backups) ? snap.backups : [];
+  const backupsHtml = backups.length ? `
+    <div class="updater-subblock">
+      <div class="updater-subhead">可回滚代码快照（自动保留最近 2 份，绝不触碰记忆与表情包）</div>
+      <div class="updater-backups-list">
+        ${backups.map((b) => `
+          <div class="updater-backup-row">
+            <div class="updater-backup-meta">
+              <strong class="tabular">${esc(b.name)}</strong>
+              <span class="muted tabular">${esc(String(b.size_kb))} KiB · ${esc(formatUpdaterTs(b.created_at))}</span>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" data-updater-rollback="${esc(b.name)}" ${running ? 'disabled' : ''}>回滚此版</button>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+  ` : '';
+
+  const hist = Array.isArray(snap.history) ? snap.history : [];
+  const histHtml = hist.length ? `
+    <details class="advanced-fold">
+      <summary class="advanced-fold-summary">
+        <span>最近更新与合并记录</span>
+        <span class="badge tabular">${hist.length} 条</span>
+      </summary>
+      <div class="advanced-fold-body updater-history-list">
+        ${hist.slice(0, 8).map((h) => `
+          <div class="updater-history-item">
+            <div class="row-between" style="gap:6px; flex-wrap:wrap;">
+              <span class="badge ${h.ok ? 'ok' : 'warn'}">${h.ok ? '成功' : '失败'} · ${esc(h.action || 'sync')}</span>
+              <span class="muted tabular">${esc(formatUpdaterTs(h.ts))}</span>
+            </div>
+            <div class="updater-history-desc">${esc(h.summary || h.error || `${h.from_version || ''} -> ${h.to_version || ''}`)}</div>
+          </div>
+        `).join('')}
+      </div>
+    </details>
+  ` : '';
+
+  panel.innerHTML = `
+    <div class="row-between" style="gap:8px; flex-wrap:wrap;">
+      <h4 class="int-drawer-section-title">GitHub 自动同步控制台</h4>
+      <span class="badge ${stCls}">${esc(stLabel)}</span>
+    </div>
+    <div class="updater-status-grid tabular">
+      <div class="updater-kv"><span>绑定仓库</span><strong>${esc(repoLabel)} (${esc(branchLabel)})</strong></div>
+      <div class="updater-kv"><span>版本对照</span><strong>v${esc(localVer)}${remoteVer ? ` → v${esc(remoteVer)}` : ''}${remoteSha ? ` (${esc(remoteSha)})` : ''}</strong></div>
+      <div class="updater-kv"><span>上次检查</span><strong>${esc(formatUpdaterTs(snap.last_checked_at))}</strong></div>
+      <div class="updater-kv"><span>环境依赖</span><strong>${snap.git_available ? 'git 正常' : '缺少 git'} · ${snap.node_available ? 'node 正常' : '无 node'}</strong></div>
+    </div>
+    <div class="updater-stage-bar ${running ? 'is-running' : (snap.last_error ? 'is-error' : '')}">
+      <span>${esc(snap.stage_message || '已就绪，点击下方按钮立即检查或开启定时巡检')}</span>
+    </div>
+    ${snap.last_run_summary ? `<div class="updater-summary-line">最近更新摘要：${esc(snap.last_run_summary)}</div>` : ''}
+    ${aiNoteHtml}
+    ${verifyHtml}
+    ${snap.last_error ? `<div class="updater-error-box">${esc(snap.last_error)}</div>` : ''}
+    <div class="updater-actions-row">
+      <button type="button" class="btn btn-secondary btn-sm" data-updater-action="check" ${running ? 'disabled' : ''}>立即检查更新</button>
+      <button type="button" class="btn btn-primary btn-sm" data-updater-action="deploy" ${running ? 'disabled' : ''}>${esc(deployBtnLabel)}</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-updater-action="stage" ${running ? 'disabled' : ''}>仅预合并与测试</button>
+    </div>
+    ${pendingHtml}
+    ${backupsHtml}
+    ${histHtml}
+  `;
+}
+
+async function loadSelfUpdaterPanel() {
+  stopSelfUpdaterPoll();
+  if (state.activeIntDrawerId !== 'repo_auto_updater') return;
+  try {
+    const snap = await api('/api/self-updater/status');
+    renderSelfUpdaterPanel(snap);
+    if (state.activeIntDrawerId === 'repo_auto_updater' && (snap.running || snap.status === 'restarting')) {
+      selfUpdaterPollTimer = setTimeout(loadSelfUpdaterPanel, 2500);
+    }
+  } catch (e) {
+    const panel = $('int-self-updater-panel');
+    if (panel) {
+      panel.innerHTML = `<div class="updater-error-box">读取同步状态失败：${esc(e.message)}（若服务正在重启，请几秒后刷新）</div>`;
+    }
+    if (state.activeIntDrawerId === 'repo_auto_updater') {
+      selfUpdaterPollTimer = setTimeout(loadSelfUpdaterPanel, 3500);
+    }
+  }
+}
+
+async function handleSelfUpdaterAction(action, btnEl) {
+  if (btnEl) btnEl.disabled = true;
+  try {
+    if (action === 'check') {
+      showToast('正在连接 GitHub 检查仓库提交…', 'info');
+      const res = await api('/api/self-updater/check', { method: 'POST' });
+      if (res.status) renderSelfUpdaterPanel(res.status);
+      if (res.has_update) {
+        showToast(`发现 ${res.behind_count} 条新提交（远端 v${res.remote_version || '?'}）`, 'ok');
+      } else {
+        showToast('当前代码已是仓库最新版本', 'ok');
+      }
+      await loadIntegrations();
+      return;
+    }
+    const applyDeploy = action === 'deploy';
+    if (applyDeploy) {
+      const ok = await askConfirm({
+        title: '立即合并最新代码并热部署？',
+        desc: '系统将在隔离暂存区执行三路合并（遇冲突自动调用模型融合），跑通全部语法与测试门禁后自动备份并重启服务；若新版本启动异常将自动回滚。',
+        okText: '确认合并并部署',
+      });
+      if (!ok) return;
+    }
+    const res = await api('/api/self-updater/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ apply_deploy: applyDeploy }),
+    });
+    if (res.status) renderSelfUpdaterPanel(res.status);
+    showToast(applyDeploy ? '已启动自动合并与热部署流水线，请观察实时进度…' : '已启动暂存区预合并与测试校验…', 'info');
+    stopSelfUpdaterPoll();
+    selfUpdaterPollTimer = setTimeout(loadSelfUpdaterPanel, 1500);
+  } catch (e) {
+    showToast(`操作失败：${e.message}`, 'err');
+    await loadSelfUpdaterPanel();
+  } finally {
+    if (btnEl && btnEl.isConnected) btnEl.disabled = false;
+  }
+}
+
+async function handleSelfUpdaterRollback(backupName) {
+  const ok = await askConfirm({
+    title: `回滚到备份快照「${backupName}」？`,
+    desc: '将还原该快照中的代码文件并按设置自动重启服务（绝不会影响记忆数据库、表情包、人设与 .env 密钥）。',
+    okText: '确认回滚',
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    showToast('正在还原代码备份快照…', 'info');
+    const res = await api('/api/self-updater/rollback', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ backup: backupName }),
+    });
+    if (res.status) renderSelfUpdaterPanel(res.status);
+    showToast(
+      res.restarting ? `已回滚至 v${res.to_version || ''}，正在重启服务…` : `已回滚至 v${res.to_version || ''}`,
+      'ok'
+    );
+    if (res.restarting) {
+      stopSelfUpdaterPoll();
+      selfUpdaterPollTimer = setTimeout(loadSelfUpdaterPanel, 3000);
+    }
+  } catch (e) {
+    showToast(`回滚失败：${e.message}`, 'err');
+  }
+}
 
 function renderIntegrationCatalog(cat) {
   const filter = state.intCatalogFilter;
@@ -5813,7 +6194,7 @@ function updateCognitionSliderLabels() {
   if (sp !== 'default') overrides += 1;
   const li = $('cog-tune-life-influence')?.value || 'gentle';
   if (li !== 'gentle') overrides += 1;
-  if ($('cog-tune-proactive-care')?.checked) overrides += 1;
+  if ($('cog-tune-proactive-care') && !$('cog-tune-proactive-care').checked) overrides += 1;
   if (($('cog-tune-directives')?.value || '').trim()) overrides += 1;
 
   const stBadge = $('cog-tuning-status-badge');
@@ -5835,7 +6216,7 @@ function resetCognitionTuningDefaults() {
   if ($('cog-tune-reply-len')) $('cog-tune-reply-len').value = 'default';
   if ($('cog-tune-sleep-policy')) $('cog-tune-sleep-policy').value = 'default';
   if ($('cog-tune-life-influence')) $('cog-tune-life-influence').value = 'gentle';
-  if ($('cog-tune-proactive-care')) $('cog-tune-proactive-care').checked = false;
+  if ($('cog-tune-proactive-care')) $('cog-tune-proactive-care').checked = true;
   if ($('cog-tune-directives')) $('cog-tune-directives').value = '';
   updateCognitionSliderLabels();
   showToast('已全部恢复为「跟随人设卡默认」，保存后生效', 'ok');
@@ -5917,18 +6298,84 @@ function renderFirstMeeting(cal) {
     : '主人首次发来 QQ 消息后，自动记录初识日期。网页试聊不计入。';
 }
 
+async function confirmDeployedDate() {
+  const input = $('bond-deployed-input');
+  const button = $('btn-confirm-deployed');
+  if (!input || !button || button.disabled || input.disabled || !input.dataset.observed) return;
+  if (!input.value) {
+    showToast('请先选择上线日期', 'err');
+    input.focus();
+    return;
+  }
+  if (!input.reportValidity()) return;
+  const observed = input.dataset.observed;
+  const chosen = input.value;
+  const changed = chosen !== observed;
+  const ok = await askConfirm({
+    title: changed ? '校正并锁定上线日期' : '确认上线日期',
+    desc: (changed ? '将默认上线日期 ' + observed + ' 校正为 ' : '将上线日期定为 ') +
+      chosen + '。确认后永久锁定，无法再次更改，恢复备份也不会改写这个日期。',
+    okText: '确认并锁定',
+    danger: true,
+  });
+  if (!ok) return;
+  button.disabled = true;
+  try {
+    const res = await api('/api/life/deployed/confirm', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ observed, chosen, confirm: true }),
+    });
+    if (state.cognitionSnap) state.cognitionSnap.life = res.life;
+    renderLifePanel(res.life);
+    showToast('上线日期已锁定为 ' + res.life.companion.deployed, 'ok');
+  } catch (e) {
+    button.disabled = false;
+    showToast(e.message || '确认失败，请重新核对', 'err');
+    try {
+      const fresh = await api('/api/cognition');
+      if (fresh.life) renderLifePanel(fresh.life);
+    } catch {}
+  }
+}
+
+function renderDeployedDate(cal) {
+  const input = $('bond-deployed-input');
+  const button = $('btn-confirm-deployed');
+  const info = $('bond-deployed-info');
+  if (!input || !button || !info) return;
+  const locked = !!cal.deployed_locked;
+  const effective = cal.deployed || cal.today || '';
+  const ready = !!effective && !locked;
+  if (locked) input.type = 'text';
+  else if (input.type !== 'date') input.type = 'date';
+  if (!ready || input.dataset.observed !== effective || !input.value) {
+    input.value = effective;
+  }
+  input.max = cal.today || '';
+  input.dataset.observed = effective;
+  input.disabled = !ready;
+  button.disabled = !ready;
+  button.textContent = locked ? '已锁定' : input.value !== effective ? '校正并锁定' : '确认并锁定';
+  info.textContent = locked
+    ? (cal.deployed_corrected ? '上线日期已校正并锁定。' : '上线日期已确认并锁定。') + '此后不能更改。'
+    : (cal.estimated ? '按最早 QQ 记录估算默认上线日期。' : '默认使用自动记录的上线日期。') + '若日期有误可在确认前校正，锁定后无法更改。';
+}
+
 function renderBond(life) {
   const cal = life.companion;
   const form = $('bond-form');
   if (!form || !cal) return;
   $('bond-together').textContent = cal.together_day ? '第 ' + cal.together_day + ' 天' : '等待初次见面';
   renderFirstMeeting(cal);
+  renderDeployedDate(cal);
   $('bond-met').textContent = cal.met
     ? cal.met + (cal.met_locked ? ' · 已锁定' : ' · 待确认') : '从主人第一次聊天算起';
   $('bond-age').textContent = cal.age_years
     ? cal.age_years + ' 周岁' : '第 ' + cal.deployment_day + ' 天';
-  $('bond-deployed').textContent = (cal.estimated ? '约 ' : '') + cal.deployed + ' 上线'
-    + (cal.age_years ? ' · 已过 ' + cal.age_days + ' 天' : '');
+  $('bond-deployed').textContent = cal.deployed_locked
+    ? cal.deployed + ' · 已锁定' + (cal.age_years ? ' · 已过 ' + cal.age_days + ' 天' : '')
+    : (cal.estimated ? '约 ' : '') + cal.deployed + ' 上线'
+      + (cal.age_years ? ' · 已过 ' + cal.age_days + ' 天' : '');
   const sharing = life.sharing || {};
   $('bond-sharing').hidden = !life.group_bound;
   $('bond-sharing').disabled = !life.group_bound;
@@ -5943,10 +6390,6 @@ function renderBond(life) {
   if (form.dataset.dirty !== 'true') {
     for (const input of form.elements) {
       if (input.type === 'checkbox') input.checked = !!sharing[input.name];
-      if (input.name === 'deployed_override') {
-        input.max = cal.today;
-        input.value = cal[input.name] || '';
-      }
     }
     $('btn-bond-save').disabled = true;
   }
@@ -5957,12 +6400,15 @@ async function saveBondSettings(event) {
   event.preventDefault();
   const form = event.currentTarget;
   const btn = $('btn-bond-save');
-  const payload = { dates: {}, sharing: {} };
+  const payload = { sharing: {} };
   for (const input of form.elements) {
     if (input.type === 'checkbox') payload.sharing[input.name] = input.checked;
-    if (input.name === 'deployed_override') payload.dates.deployed_override = input.value;
   }
   if ($('bond-sharing').disabled) delete payload.sharing;
+  if (!payload.sharing) {
+    btn.disabled = true;
+    return;
+  }
   btn.disabled = true;
   try {
     const res = await api('/api/life/settings', {
@@ -5973,7 +6419,7 @@ async function saveBondSettings(event) {
     delete form.dataset.dirty;
     if (state.cognitionSnap) state.cognitionSnap.life = res.life;
     renderLifePanel(res.life);
-    showToast(payload.sharing ? '上线日期与分享范围已保存' : '上线日期已保存', 'ok');
+    showToast('会话分享范围已保存', 'ok');
   } catch (e) {
     showToast(e.message || '保存陪伴设置失败', 'err');
     btn.disabled = false;
@@ -5988,7 +6434,10 @@ function renderLifePanel(life) {
   const pro = life.proactive || {};
 
   const placeName = life.bot_location || '驻地';
-  if ($('life-enabled')) $('life-enabled').checked = life.enabled !== false;
+  if ($('life-enabled')) {
+    $('life-enabled').checked = true;
+    $('life-enabled').disabled = true;
+  }
   if ($('life-clock-badge')) {
     $('life-clock-badge').textContent = `${placeName} ${life.bot_clock_hm || '--:--'}`;
   }
@@ -6323,7 +6772,7 @@ function renderCognition(snap) {
   if ($('cog-tune-reply-len')) $('cog-tune-reply-len').value = rlNorm;
   if ($('cog-tune-sleep-policy')) $('cog-tune-sleep-policy').value = spNorm;
   if ($('cog-tune-life-influence')) $('cog-tune-life-influence').value = tuning.life_influence || 'gentle';
-  if ($('cog-tune-proactive-care')) $('cog-tune-proactive-care').checked = !!tuning.proactive_care;
+  if ($('cog-tune-proactive-care')) $('cog-tune-proactive-care').checked = tuning.proactive_care !== false;
   if ($('cog-tune-directives')) $('cog-tune-directives').value = tuning.custom_directives || '';
   const pvText = String(snap.prompt_preview_private || '').trim();
   if ($('cog-prompt-preview')) {

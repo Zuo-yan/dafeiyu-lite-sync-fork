@@ -453,6 +453,8 @@ class DafeiyuLifeEngine:
                 merged[k].update(v)
             else:
                 merged[k] = copy.deepcopy(v)
+        # 生活引擎固定默认常开（不可关闭）
+        merged["enabled"] = True
         return merged
 
     def _save(self) -> None:
@@ -1154,6 +1156,8 @@ class DafeiyuLifeEngine:
         pro = payload.get("proactive", {})
         if type(enabled) is not bool or not isinstance(pro, dict):
             raise ValueError("生活开关或搭话设置无效")
+        # 生活引擎固定常开，不允许关闭（仍保留字段与 UI 状态展示）
+        enabled = True
         dst = copy.deepcopy(self._state["proactive"])
         for key in ("enabled", "group_hurt_enabled"):
             if key in pro:

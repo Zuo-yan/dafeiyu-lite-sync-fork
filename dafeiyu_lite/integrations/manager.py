@@ -38,6 +38,7 @@ _SHORT_SERVICE_NAMES: dict[str, str] = {
     "steam": "Steam",
     "now_playing": "正在播放",
     "owner_maps": "地图",
+    "repo_auto_updater": "仓库自更新",
 }
 
 _ACTION_LABELS: dict[str, str] = {
@@ -67,6 +68,9 @@ _ACTION_LABELS: dict[str, str] = {
     "get_achievements": "查成就",
     "search_nearby": "查周边",
     "estimate_route": "查路线",
+    "check_updates": "查仓库更新",
+    "sync_and_deploy": "合并并部署",
+    "rollback_last": "回滚备份",
 }
 
 

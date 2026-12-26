@@ -243,7 +243,7 @@ def default_cognition_profile(
             "warmth": 0,
             "reply_length": "default",
             "sleep_reminder_policy": "default",
-            "proactive_care": False,
+            "proactive_care": True,
             "life_influence": "gentle",
             "custom_directives": "",
         },
@@ -1116,7 +1116,7 @@ class OwnerCognitionManager:
             cnt += 1
         if str(tuning.get("sleep_reminder_policy") or "default") not in ("default", "respect_memory"):
             cnt += 1
-        if bool(tuning.get("proactive_care", False)):
+        if not bool(tuning.get("proactive_care", True)):
             cnt += 1
         if str(tuning.get("life_influence") or "gentle") != "gentle":
             cnt += 1
@@ -1154,7 +1154,7 @@ class OwnerCognitionManager:
         if sp in ("gentle", "never"):
             lines.append(f"- 作息提醒边界：{_SLEEP_POLICY_DESC[sp]}。")
 
-        if bool(tuning.get("proactive_care", False)):
+        if bool(tuning.get("proactive_care", True)):
             lines.append("- 主动关怀：聊到天气变化、出门、吃饭或近期状态时，可顺口自然地关心一句（不生硬播报）。")
 
         custom_dir = str(tuning.get("custom_directives") or "").strip()

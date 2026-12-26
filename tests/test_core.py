@@ -4613,9 +4613,9 @@ class CoreTests(unittest.TestCase):
 
                     ui = WebUIServer(hub)
                     async with TestClient(TestServer(ui.app)) as client:
-                        # 零冗余校验：默认未填写详细住址且所有调教跟随人设卡时，不额外注入任何字符
-                        self.assertEqual(hub.cognition.build_prompt_note(scope_type="private", is_owner=True), "")
-                        self.assertEqual(hub.cognition.build_prompt_note(scope_type="group", is_owner=False), "")
+                        # 强化主动关怀现默认开启（不计为偏离默认）；关闭后则回到空增量提示词
+                        self.assertIn("主动关怀", hub.cognition.build_prompt_note(scope_type="private", is_owner=True))
+                        self.assertIn("主动关怀", hub.cognition.build_prompt_note(scope_type="group", is_owner=False))
                         self.assertEqual(hub.cognition.count_active_tuning_overrides(), 0)
 
                         r_init = await client.get("/api/cognition")
@@ -4626,10 +4626,10 @@ class CoreTests(unittest.TestCase):
                         self.assertEqual(d_init["tuning_overrides_count"], 0)
                         self.assertIn("此刻生活", d_init["prompt_preview_private"])
                         self.assertIn("life", d_init)
-                        # 关闭生活引擎时，私聊预览回到完全零冗余空字符串
+                        # 生活引擎默认常开且不可关闭（即使传 enabled=False 仍保持开启）
                         hub.life.update_settings({"enabled": False})
-                        self.assertEqual(hub.get_cognition_snapshot()["prompt_preview_private"], "")
-                        hub.life.update_settings({"enabled": True})
+                        self.assertTrue(hub.life.is_enabled())
+                        self.assertIn("此刻生活", hub.get_cognition_snapshot()["prompt_preview_private"])
                         # 保存双渠道地图 Key（脱敏校验）
                         r_k = await client.post(
                             "/api/cognition/map-keys",

@@ -176,6 +176,10 @@ class WebUIServer:
         app.router.add_post("/api/integrations/{service_id}/qr/poll", self._handle_integration_qr_poll)
         app.router.add_post("/api/integrations/{service_id}/test", self._handle_test_integration)
         app.router.add_delete("/api/integrations/{service_id}/secrets", self._handle_clear_integration_secrets)
+        app.router.add_get("/api/self-updater/status", self._handle_self_updater_status)
+        app.router.add_post("/api/self-updater/check", self._handle_self_updater_check)
+        app.router.add_post("/api/self-updater/run", self._handle_self_updater_run)
+        app.router.add_post("/api/self-updater/rollback", self._handle_self_updater_rollback)
         app.router.add_get("/api/gemini-credentials", self._handle_get_gemini_credentials)
         app.router.add_post("/api/gemini-credentials", self._handle_save_gemini_credentials)
         app.router.add_post("/api/gemini-credentials/test", self._handle_test_gemini_credentials)
@@ -194,6 +198,7 @@ class WebUIServer:
         app.router.add_post("/api/life/reroll", self._handle_life_reroll)
         app.router.add_post("/api/life/settings", self._handle_life_settings)
         app.router.add_post("/api/life/meeting/confirm", self._handle_confirm_meeting)
+        app.router.add_post("/api/life/deployed/confirm", self._handle_confirm_deployed)
         app.router.add_post("/api/sandbox/chat", self._handle_sandbox_chat)
         return app
 
@@ -1163,6 +1168,25 @@ class WebUIServer:
         except ValueError as err:
             return web.json_response({"ok": False, "error": str(err)}, status=404)
 
+    async def _handle_self_updater_status(self, _request: web.Request) -> web.Response:
+        return web.json_response(self.hub.get_self_updater_status())
+
+    async def _handle_self_updater_check(self, _request: web.Request) -> web.Response:
+        res = await self.hub.check_self_updates()
+        return web.json_response(res, status=200 if res.get("ok") else 400)
+
+    async def _handle_self_updater_run(self, request: web.Request) -> web.Response:
+        body = await request.json() if request.can_read_body else {}
+        apply_deploy = True if not isinstance(body, dict) or body.get("apply_deploy") is None else bool(body.get("apply_deploy"))
+        res = self.hub.trigger_self_update(apply_deploy=apply_deploy)
+        return web.json_response(res, status=200 if res.get("ok") else 409)
+
+    async def _handle_self_updater_rollback(self, request: web.Request) -> web.Response:
+        body = await request.json() if request.can_read_body else {}
+        backup_name = str((body or {}).get("backup") or "").strip() if isinstance(body, dict) else ""
+        res = await self.hub.rollback_self_update(backup_name=backup_name)
+        return web.json_response(res, status=200 if res.get("ok") else 400)
+
     async def _handle_update_now_playing(self, request: web.Request) -> web.Response:
         body = await request.json() if request.can_read_body else {}
         if not isinstance(body, dict):
@@ -1326,6 +1350,15 @@ class WebUIServer:
     async def _handle_confirm_meeting(self, request: web.Request) -> web.Response:
         try:
             result = self.hub.confirm_first_meeting(await request.json())
+            return web.json_response(result)
+        except MeetingConflict as err:
+            return web.json_response({"ok": False, "error": str(err)}, status=409)
+        except ValueError as err:
+            return web.json_response({"ok": False, "error": str(err)}, status=400)
+
+    async def _handle_confirm_deployed(self, request: web.Request) -> web.Response:
+        try:
+            result = self.hub.confirm_deployed_date(await request.json())
             return web.json_response(result)
         except MeetingConflict as err:
             return web.json_response({"ok": False, "error": str(err)}, status=409)

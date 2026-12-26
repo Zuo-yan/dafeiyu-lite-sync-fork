@@ -68,6 +68,11 @@ def validate_dates(values: dict, today: date) -> dict:
             raise ValueError("初识日期确认状态无效")
         if values.get(key) and "met" in clean:
             clean[key] = True
+    for key in ("deployed_locked", "deployed_corrected"):
+        if key in values and type(values[key]) is not bool:
+            raise ValueError("上线日期确认状态无效")
+        if values.get(key) and "deployed" in clean:
+            clean[key] = True
     return clean
 
 
@@ -158,6 +163,25 @@ def confirm_meeting(store: LiteStore, *, observed: str, chosen: str, today: date
         _write_dates(db, values)
 
 
+def confirm_deployed(store: LiteStore, *, observed: str, chosen: str, today: date) -> None:
+    """一次性确认并锁定上线日期。原默认日期确认或校正后确认均永久锁定。"""
+    with closing(store._connect()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        values = _read_dates(db)
+        if values.get("deployed_locked"):
+            raise MeetingConflict("上线日期已经确认，不能再次更改")
+        current_deployed = values.get("deployed_override") or values.get("deployed") or today.isoformat()
+        if observed != current_deployed:
+            raise MeetingConflict("上线日期已变化，请刷新后重新核对")
+        if not isinstance(chosen, str) or not chosen:
+            raise ValueError("请先选择上线日期")
+        target = validate_dates({"deployed": chosen}, today)["deployed"]
+        values.pop("deployed_override", None)
+        values.pop("estimated", None)
+        values.update(deployed=target, deployed_locked=True, deployed_corrected=target != observed)
+        _write_dates(db, values)
+
+
 def validate_settings_dates(payload: dict, today: date) -> None:
     if not isinstance(payload, dict) or set(payload) - {"deployed_override"}:
         raise ValueError("初识日期只能通过单独确认来锁定")
@@ -171,6 +195,11 @@ def update_dates(store: LiteStore, payload: dict, today: date) -> None:
     with closing(store._connect()) as db, db:
         db.execute("BEGIN IMMEDIATE")
         values = _read_dates(db)
+        if values.get("deployed_locked"):
+            incoming_val = str(payload.get("deployed_override") or "").strip()
+            if incoming_val and incoming_val != values.get("deployed"):
+                raise MeetingConflict("上线日期已经确认并锁定，不能再次更改")
+            return
         if payload["deployed_override"]:
             values.update(validate_dates(payload, today))
         else:
@@ -179,7 +208,7 @@ def update_dates(store: LiteStore, payload: dict, today: date) -> None:
 
 
 def restore_dates(db: sqlite3.Connection, incoming: dict, *, merge: bool) -> None:
-    """只在空白库迁移初识信息。已有的初识日期及确认状态始终由本机主人决定。"""
+    """只在空白库迁移初识信息。已有的初识日期及已锁定的上线日期始终由本机主人决定。"""
     current = _read_dates(db)
     merged = dict(incoming)
     if current.get("met"):
@@ -187,15 +216,23 @@ def restore_dates(db: sqlite3.Connection, incoming: dict, *, merge: bool) -> Non
             merged.pop(key, None)
             if key in current:
                 merged[key] = current[key]
-    if (not merged.get("deployed") or (merge and current.get("deployed")
-                                       and current["deployed"] <= merged["deployed"])):
-        if current.get("deployed"):
-            merged["deployed"] = current["deployed"]
-            merged.pop("estimated", None)
-            if current.get("estimated"):
-                merged["estimated"] = "yes"
-    if merge and current.get("deployed_override"):
-        merged["deployed_override"] = current["deployed_override"]
+    if current.get("deployed_locked") and current.get("deployed"):
+        merged.pop("deployed_override", None)
+        merged.pop("estimated", None)
+        for key in ("deployed", "deployed_locked", "deployed_corrected"):
+            merged.pop(key, None)
+            if key in current:
+                merged[key] = current[key]
+    else:
+        if (not merged.get("deployed") or (merge and current.get("deployed")
+                                           and current["deployed"] <= merged["deployed"])):
+            if current.get("deployed"):
+                merged["deployed"] = current["deployed"]
+                merged.pop("estimated", None)
+                if current.get("estimated"):
+                    merged["estimated"] = "yes"
+        if merge and current.get("deployed_override"):
+            merged["deployed_override"] = current["deployed_override"]
     _write_dates(db, merged)
 
 
@@ -212,8 +249,10 @@ def calendar_snapshot(store: LiteStore, today: date) -> dict:
     return {
         "today": today.isoformat(), "deployed": birth.isoformat(), "met": met or "",
         "deployed_override": values.get("deployed_override", ""),
+        "deployed_locked": bool(values.get("deployed_locked")),
+        "deployed_corrected": bool(values.get("deployed_corrected")),
         "met_locked": bool(values.get("met_locked")), "met_corrected": bool(values.get("met_corrected")),
-        "estimated": bool(values.get("estimated") and not values.get("deployed_override")),
+        "estimated": bool(values.get("estimated") and not values.get("deployed_override") and not values.get("deployed_locked")),
         "age_years": age, "age_days": elapsed, "deployment_day": elapsed + 1,
         "together_day": max(1, (today - date.fromisoformat(met)).days + 1) if met else None,
     }

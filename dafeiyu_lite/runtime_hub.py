@@ -24,7 +24,7 @@ from .backends import AgyAcpBackend, CodexAppServerBackend, LLMBackend, ReplyReq
 from .backends.agy_acp import filter_and_sort_models, is_excluded_model, pool_key_for_model
 from .cognition import OwnerCognitionManager
 from .companionship import (
-    BRIDGE_KEYS, bound_scopes, calendar_note, calendar_snapshot, confirm_meeting, group_pair, initialize_dates,
+    BRIDGE_KEYS, bound_scopes, calendar_note, calendar_snapshot, confirm_deployed, confirm_meeting, group_pair, initialize_dates,
     owner_in_scope, peer_context, peer_route, qq_push_authorized, record_meeting, update_dates, validate_settings_dates,
 )
 from .memory_cues import clean_tags, explicit_memory, has_new_detail, memory_document, safe_detail
@@ -37,7 +37,7 @@ from .memory_backup import (
     render_memory_markdown,
     restore_memory_bundle,
 )
-from .config import AppConfig, clamp_setting
+from .config import AppConfig, PACKAGE_ROOT, clamp_setting
 from .decision_client import GeminiDecisionClient, PreflightDecision
 from .dynamic_router import (
     DynamicRoutePlan,
@@ -50,10 +50,11 @@ from .dynamic_router import (
 from .embedding_client import GeminiEmbeddingClient, content_sha1
 from .guardrails import QuotaSnapshot, RateLimiter
 from .integrations import IntegrationContext, IntegrationHost, IntegrationManager
-from .memory_lifecycle import ContextCompactor, MemoryConsolidator
+from .memory_lifecycle import ContextCompactor, MemoryConsolidator, pick_compaction_model
 from .persona import _extract_json_object, build_delta_turn_prompt, build_turn_prompt, extract_mood_op, load_persona_text, load_reply_schema
 from .post_review import PostReviewGateway, VALID_REVIEW_MODES
 from .qq_media import image_extension
+from .self_updater import SelfUpdater, UpdateSettings
 from .spacetime import build_spacetime_note, get_spacetime_snapshot, validate_timezone
 from .special_days import (
     SpecialDayRecord,
@@ -142,6 +143,13 @@ class RuntimeHub:
             self.config.memory_backup_dir,
             max_auto_keep=int(self.config.memory_auto_backup_keep),
         )
+        self.self_updater = SelfUpdater(
+            app_root=PACKAGE_ROOT,
+            runtime_dir=self.config.runtime_dir,
+            webui_host=self.config.webui_host,
+            webui_port=self.config.webui_port,
+            llm_complete=self._run_self_update_llm,
+        )
         self.integrations = IntegrationManager(
             self.config.integrations_config_path,
             self.config.integrations_secrets_path,
@@ -156,6 +164,7 @@ class RuntimeHub:
                 get_bot_location=lambda: self.cognition.get_bot_location_label() or self.config.bot_location_label,
                 get_bot_coords=lambda: self.cognition.get_bot_coords_for_weather(),
                 is_bot_weather_enabled=lambda: self.cognition.is_bot_weather_enabled(),
+                get_self_updater=lambda: self.self_updater,
             ),
         )
         self._last_integration_refresh: float = 0.0
@@ -443,6 +452,105 @@ class RuntimeHub:
                     )
                 except Exception as err:
                     logger.warning("后台每日自动备份记忆跳过: %s", err)
+
+            # 8) GitHub 仓库自动同步拓展定时巡检（仅在用户主动安装并启用 repo_auto_updater 时执行）
+            if self._started and not self.limiter.lock.locked():
+                try:
+                    await self._maybe_auto_check_repo_update(now_ts=ts)
+                except Exception as err:
+                    logger.warning("后台检查 GitHub 仓库自更新跳过: %s", err)
+
+    async def _run_self_update_llm(self, prompt: str, purpose: str) -> tuple[str, str]:
+        """复用现有主模型通道执行冲突融合、报错自修或更新摘要（零额外进程）。"""
+        model_override = ""
+        if self.config.backend == "agy_acp":
+            primary = self.config.agy_model
+            if purpose == "summarize":
+                model_override = pick_compaction_model(primary, self.agy_model_catalog)
+            else:
+                # 冲突融合与报错自修优先选用目录里最强的推理模型档位
+                tiers = resolve_auto_balanced_tiers(
+                    self.agy_model_catalog,
+                    fallback_model=primary,
+                )
+                deep_m = str(tiers.get("deep") or primary).strip()
+                # 尝试升级到同族 high 思考档位以提升代码合并准确率
+                base_fam = re.sub(r"-(?:low|medium|high|xhigh|max)$", "", deep_m)
+                if f"{base_fam}-high" in self.agy_model_catalog:
+                    model_override = f"{base_fam}-high"
+                elif deep_m in self.agy_model_catalog:
+                    model_override = deep_m
+                else:
+                    model_override = primary
+        timeout_sec = 30.0 if purpose == "summarize" else 120.0
+        text, used_model, _lat, _usage = await self.backend.complete_text(
+            scope_key=f"self_update:{purpose}",
+            prompt_text=prompt,
+            model_override=model_override,
+            reset_scope=True,
+            timeout_sec=timeout_sec,
+        )
+        return text, (used_model or model_override or self.current_model_label())
+
+    def _get_self_updater_plugin_context(self) -> tuple[bool, bool, UpdateSettings]:
+        """返回 `(installed, enabled, settings)`。"""
+        installed = "repo_auto_updater" in self.integrations._services
+        cfg = self.integrations.get_config("repo_auto_updater") if installed else {}
+        enabled = bool(installed and cfg.get("enabled", False))
+        secrets_map = self.integrations.secret_store.get_service("repo_auto_updater") if installed else {}
+        return installed, enabled, UpdateSettings.from_plugin(cfg, secrets_map)
+
+    async def _maybe_auto_check_repo_update(self, *, now_ts: float) -> bool:
+        installed, enabled, settings = self._get_self_updater_plugin_context()
+        if not installed or not enabled or settings.sync_mode == "manual":
+            return False
+        snap = self.self_updater.get_snapshot(settings)
+        if snap.get("running"):
+            return False
+        interval_sec = max(1, int(settings.check_interval_hours)) * 3600.0
+        last_chk = float(snap.get("last_checked_at") or 0.0)
+        if last_chk > 0 and (now_ts - last_chk) < interval_sec:
+            return False
+        res = await self.self_updater.check_updates(settings)
+        if not res.get("ok") or not res.get("has_update"):
+            return True
+        if settings.sync_mode == "auto":
+            self.self_updater.start_background_update(settings, apply_deploy=True, trigger="auto_schedule")
+        elif settings.sync_mode == "confirm":
+            self.self_updater.start_background_update(settings, apply_deploy=False, trigger="auto_schedule")
+        return True
+
+    def get_self_updater_status(self) -> dict:
+        installed, enabled, settings = self._get_self_updater_plugin_context()
+        snap = self.self_updater.get_snapshot(settings)
+        snap["installed"] = installed
+        snap["enabled"] = enabled
+        return snap
+
+    async def check_self_updates(self) -> dict:
+        installed, _enabled, settings = self._get_self_updater_plugin_context()
+        if not installed:
+            return {"ok": False, "error": "请先安装「GitHub 仓库自动同步与部署」拓展"}
+        res = await self.self_updater.check_updates(settings)
+        return {**res, "status": self.get_self_updater_status()}
+
+    def trigger_self_update(self, *, apply_deploy: bool = True) -> dict:
+        installed, _enabled, settings = self._get_self_updater_plugin_context()
+        if not installed:
+            return {"ok": False, "error": "请先安装「GitHub 仓库自动同步与部署」拓展"}
+        res = self.self_updater.start_background_update(
+            settings,
+            apply_deploy=bool(apply_deploy),
+            trigger="webui",
+        )
+        return {**res, "status": self.get_self_updater_status()}
+
+    async def rollback_self_update(self, *, backup_name: str = "") -> dict:
+        installed, _enabled, settings = self._get_self_updater_plugin_context()
+        if not installed:
+            return {"ok": False, "error": "请先安装「GitHub 仓库自动同步与部署」拓展"}
+        res = await self.self_updater.rollback(settings, backup_name=backup_name)
+        return {**res, "status": self.get_self_updater_status()}
 
     async def _maybe_auto_classify_scope(
         self,
@@ -1321,6 +1429,16 @@ class RuntimeHub:
         confirm_meeting(self.store, observed=payload.get("observed"), chosen=payload.get("chosen"),
                         today=self.get_user_now()[0].date())
         self._prompt_scopes.pop(bound_scopes()[0], None)
+        return {"ok": True, "life": self.get_life_snapshot()}
+
+    def confirm_deployed_date(self, payload: dict) -> dict:
+        if not isinstance(payload, dict) or payload.get("confirm") is not True:
+            raise ValueError("请明确确认上线日期，确认后无法更改")
+        confirm_deployed(self.store, observed=payload.get("observed"), chosen=payload.get("chosen"),
+                         today=self.get_user_now()[0].date())
+        for sc in bound_scopes():
+            if sc:
+                self._prompt_scopes.pop(sc, None)
         return {"ok": True, "life": self.get_life_snapshot()}
 
     def update_life_settings(self, payload: dict) -> dict:

@@ -402,15 +402,21 @@
             <!-- 模式专属槽位画布（由 JS 按模式动态渲染 1 槽 / 2 槽 / 3 档路由策略） -->
             <div id="dispatch-stage" class="dispatch-stage" aria-live="polite"></div>
 
-            <!-- 动态思考强度条（自动模式下强制常开不可关闭；单模型 / 双模型可自由开关） -->
+            <!-- 动态思考强度开关条（采用统一滑动开关；自动模式下强制常开，关闭后才可在选模型时手动指定思考档位） -->
             <div id="dispatch-effort-strip" class="dispatch-effort-strip">
-              <label id="dispatch-effort-toggle-wrap" class="dispatch-inline-toggle">
-                <input id="dyn-effort-enabled" type="checkbox" checked />
-                <span class="dispatch-inline-copy">
-                  <strong id="dispatch-effort-title">路由后再按任务难度动态调思考强度（默认中度 Medium）</strong>
-                  <span id="dispatch-effort-desc">先确定本次使用的模型家族，再按该条消息的具体难度自动调低（Low）或调高（High / XHigh）；同家族原地热切保留热窗，关闭则锁死原档</span>
-                </span>
-              </label>
+              <div class="row-between" style="gap:12px; align-items:center;">
+                <div class="dispatch-inline-copy">
+                  <div class="row" style="gap:8px; flex-wrap:wrap;">
+                    <strong id="dispatch-effort-title">动态思考强度</strong>
+                    <span id="dispatch-effort-badge" class="badge ok">已开启 · 默认 Medium</span>
+                  </div>
+                  <span id="dispatch-effort-desc">先确定本次使用的模型家族，再按任务难度自动调低（Low）或调高（High / XHigh）；关闭后可在更换模型时手动固定思考档位</span>
+                </div>
+                <label class="toggle-switch" title="开启或关闭动态思考强度">
+                  <input id="dyn-effort-enabled" type="checkbox" aria-label="开启动态思考强度" checked />
+                  <span class="toggle-slider"></span>
+                </label>
+              </div>
             </div>
 
             <!-- 高级调度参数（默认折叠） -->
@@ -896,10 +902,14 @@
               <div id="life-meta-desc" class="card-desc">按大肥鱼所在驻地当地时间演化日常、趣事与温和心情，并按你的性格微调自然融入聊天。</div>
             </div>
             <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
-              <label class="mem-pin-check" title="关闭后仅暂停生活与心情注入，不影响基础人设">
-                <input id="life-enabled" type="checkbox" checked />
-                <span>开启生活引擎</span>
-              </label>
+              <div class="life-engine-pill" title="生活引擎已默认常开，按驻地时钟自动推进日程与心情（不可关闭）">
+                <label class="toggle-switch is-locked" aria-label="生活引擎默认常开">
+                  <input id="life-enabled" type="checkbox" checked disabled />
+                  <span class="toggle-slider"></span>
+                </label>
+                <span class="life-engine-pill-label">生活引擎</span>
+                <span class="badge ok">常开</span>
+              </div>
               <button id="btn-life-reroll" class="btn btn-secondary btn-sm" type="button">换一份日程</button>
               <button id="btn-life-llm-enrich" class="btn btn-primary btn-sm" type="button">AI 写今日趣事</button>
             </div>
@@ -934,12 +944,15 @@
                     </div>
                     <p class="bond-caption" id="bond-met-info" aria-live="polite">主人首次发来 QQ 消息后，自动记下初识日期。</p>
                   </div>
-                  <div class="bond-dates">
-                    <label class="field-label">上线日期
-                      <input class="input tabular" id="bond-deployed-input" name="deployed_override" type="date" />
-                    </label>
+                  <div class="bond-confirm bond-confirm-last">
+                    <label class="field-label" for="bond-deployed-input">上线日期</label>
+                    <div class="bond-confirm-row">
+                      <input class="input tabular" id="bond-deployed-input" name="deployed_override" type="date" aria-describedby="bond-deployed-info" />
+                      <button class="btn btn-secondary btn-sm" id="btn-confirm-deployed" type="button">确认并锁定</button>
+                    </div>
+                    <p class="bond-caption" id="bond-deployed-info" aria-live="polite">默认使用自动记录的上线日期（旧库按最早的 QQ 对话估算），确认后永久锁定。</p>
                   </div>
-                  <p class="bond-caption">按主人时区计算，初识当天算第 1 天。上线日期留空时使用自动记录，旧库按最早的 QQ 对话估算。</p>
+                  <p class="bond-caption">按主人时区计算，初识当天与上线当天均算第 1 天。</p>
                 </fieldset>
                 <fieldset id="bond-sharing">
                   <legend>会话之间可以分享什么</legend>
@@ -1291,10 +1304,16 @@
                 </select>
               </div>
 
-              <label class="mem-pin-check">
-                <input id="cog-tune-proactive-care" type="checkbox" />
-                <span>强化主动关怀：聊到出门、降温或下雨时更积极地顺口提醒一句</span>
-              </label>
+              <div class="cog-toggle-strip">
+                <div class="cog-toggle-copy">
+                  <div class="cog-toggle-title">强化主动关怀</div>
+                  <div class="cog-toggle-desc">聊到出门、降温或下雨时更积极地顺口提醒一句（默认开启）</div>
+                </div>
+                <label class="toggle-switch" title="开启或关闭强化主动关怀">
+                  <input id="cog-tune-proactive-care" type="checkbox" checked />
+                  <span class="toggle-slider"></span>
+                </label>
+              </div>
 
               <div>
                 <label class="field-label" for="cog-tune-directives">临时互动偏好（选填，最多 300 字）</label>

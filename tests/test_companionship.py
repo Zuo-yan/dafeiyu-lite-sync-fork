@@ -18,7 +18,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from dafeiyu_lite.backends import LLMBackend, ReplyRequest, ReplyResult
 from dafeiyu_lite.bot import DafeiyuLiteClient
 from dafeiyu_lite.companionship import (
-    BRIDGE_KEYS, MeetingConflict, calendar_snapshot, confirm_meeting, group_pair, incoming_date,
+    BRIDGE_KEYS, MeetingConflict, calendar_snapshot, confirm_deployed, confirm_meeting, group_pair, incoming_date,
     initialize_dates, peer_route, record_meeting, update_dates,
 )
 from dafeiyu_lite.config import AppConfig
@@ -361,10 +361,12 @@ class ConversationFlow(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.be.requests[-1].reset_scope)
         await self.turn("你几岁了", group=True)
         self.assertNotIn("相识第", self.be.requests[-1].prompt_text)
+        # 生活引擎默认常开且不可关闭
         self.hub.update_life_settings({"enabled": False})
+        self.assertTrue(self.hub.life.is_enabled())
         res = await self.turn("你好笨")
-        self.assertIsNone(res["life_mood"])
-        self.assertNotIn("你的鱼龄", self.be.requests[-1].prompt_text)
+        self.assertIsNotNone(res["life_mood"])
+        self.assertIn("你的鱼龄", self.be.requests[-1].prompt_text)
 
     async def test_meeting_confirmation_endpoint_is_separate_and_final(self):
         url = "/api/life/meeting/confirm"
@@ -391,6 +393,27 @@ class ConversationFlow(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await client.post(url, json=payload | {"confirm": True})).status, 409)
             await self.turn("我们认识多久了")
             self.assertIn("相识第15天", self.be.requests[-1].prompt_text)
+
+            # 上线日期也支持默认回填与独立确认锁定，锁定后防篡改且生活引擎固定常开
+            dep_url = "/api/life/deployed/confirm"
+            dep_cur = self.hub.get_life_snapshot()["companion"]
+            self.assertTrue(dep_cur["deployed"])
+            self.assertFalse(dep_cur["deployed_locked"])
+            dep_chosen = (dt.date.fromisoformat(dep_cur["deployed"]) - dt.timedelta(days=10)).isoformat()
+            self.assertEqual((await client.post(dep_url, json={"observed": dep_cur["deployed"], "chosen": dep_chosen})).status, 400)
+            self.assertEqual((await client.post(dep_url, json={"observed": "stale", "chosen": dep_chosen, "confirm": True})).status, 409)
+            dep_saved = await client.post(dep_url, json={"observed": dep_cur["deployed"], "chosen": dep_chosen, "confirm": True})
+            self.assertEqual(dep_saved.status, 200)
+            dep_cal = (await dep_saved.json())["life"]["companion"]
+            self.assertEqual(dep_cal["deployed"], dep_chosen)
+            self.assertTrue(dep_cal["deployed_locked"])
+            self.assertTrue(dep_cal["deployed_corrected"])
+            self.assertFalse(dep_cal["estimated"])
+            self.assertEqual((await client.post(dep_url, json={"observed": dep_chosen, "chosen": dep_cur["deployed"], "confirm": True})).status, 409)
+            # 生活引擎固定常开：即使传 enabled=False 依然保持 True
+            life_res = await client.post("/api/life/settings", json={"enabled": False})
+            self.assertEqual(life_res.status, 200)
+            self.assertTrue((await life_res.json())["life"]["enabled"])
 
     async def test_local_episode_and_trigger_tags_no_vector(self):
         db = self.hub.store
