@@ -991,7 +991,10 @@ class CoreTests(unittest.TestCase):
         asyncio.run(_run())
 
     def test_spacetime_note_bot_oregon_and_user_beijing(self) -> None:
-        cfg = AppConfig()
+        cfg = AppConfig(
+            bot_location_label="美国俄勒冈州 The Dalles（测试机房）",
+            bot_timezone="America/Los_Angeles",
+        )
         # 1) 冬令时基准用例：2026-12-12 02:40 UTC -> 俄勒冈 2026-12-11 周五 18:40 (UTC-8) / 北京 2026-12-12 周六 10:40 (UTC+8)
         now_winter = datetime.datetime(2026, 12, 12, 2, 40, tzinfo=datetime.timezone.utc)
         winter_note = build_spacetime_note(
@@ -4608,7 +4611,12 @@ class CoreTests(unittest.TestCase):
                         self.assertGreaterEqual(d_init["memory_stats"]["total_sampled"], 1)
                         self.assertGreaterEqual(d_init["memory_stats"]["recent_turns"], 1)
                         self.assertEqual(d_init["tuning_overrides_count"], 0)
-                        self.assertEqual(d_init["prompt_preview_private"], "")
+                        self.assertIn("此刻生活", d_init["prompt_preview_private"])
+                        self.assertIn("life", d_init)
+                        # 关闭生活引擎时，私聊预览回到完全零冗余空字符串
+                        hub.life.update_settings({"enabled": False})
+                        self.assertEqual(hub.get_cognition_snapshot()["prompt_preview_private"], "")
+                        hub.life.update_settings({"enabled": True})
                         # 保存双渠道地图 Key（脱敏校验）
                         r_k = await client.post(
                             "/api/cognition/map-keys",

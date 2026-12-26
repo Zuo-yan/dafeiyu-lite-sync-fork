@@ -51,6 +51,7 @@ PERSISTED_FIELDS = (
     "max_sticker_candidates",
     "sticker_cooldown_turns",
     "sticker_min_gap_turns",
+    "owner_name",
     "bot_location_label",
     "bot_timezone",
     "user_location_label",
@@ -225,6 +226,7 @@ class AppConfig:
     integrations_secrets_path: Path = field(default_factory=lambda: PACKAGE_ROOT / "runtime" / "integration_secrets.json")
     owner_profile_path: Path = field(default_factory=lambda: PACKAGE_ROOT / "runtime" / "owner_profile.json")
     cognition_secrets_path: Path = field(default_factory=lambda: PACKAGE_ROOT / "runtime" / "cognition_secrets.json")
+    life_state_path: Path = field(default_factory=lambda: PACKAGE_ROOT / "runtime" / "life_state.json")
     plugins_dir: Path = field(default_factory=lambda: PACKAGE_ROOT / "runtime" / "plugins")
     extensions_local_dir: Path = field(default_factory=lambda: PACKAGE_ROOT / "extensions")
     extensions_catalog_url: str = field(
@@ -308,14 +310,19 @@ class AppConfig:
     sticker_cooldown_turns: int = 3
     sticker_min_gap_turns: int = 2
 
-    # 机器人所在机房位置、时区与群友位置、时区（默认美国俄勒冈州 <-> 中国北京时间）
+    # 主人默认显示名（可由环境变量 DAFEIYU_OWNER_NAME 或 WebUI「认知与印象」覆盖）
+    owner_name: str = field(
+        default_factory=lambda: os.environ.get("DAFEIYU_OWNER_NAME", "主人").strip() or "主人"
+    )
+
+    # 机器人所在机房位置、时区与群友位置、时区（均可由环境变量或 WebUI 自由配置）
     bot_location_label: str = field(
         default_factory=lambda: os.environ.get(
             "DAFEIYU_BOT_LOCATION",
-            "美国俄勒冈州 The Dalles（Google Cloud us-west1 机房）",
+            "云端海屿",
         )
     )
-    bot_timezone: str = field(default_factory=lambda: os.environ.get("DAFEIYU_BOT_TZ", "America/Los_Angeles"))
+    bot_timezone: str = field(default_factory=lambda: os.environ.get("DAFEIYU_BOT_TZ", "Asia/Shanghai"))
     user_location_label: str = field(default_factory=lambda: os.environ.get("DAFEIYU_USER_LOCATION", "中国"))
     user_timezone: str = field(default_factory=lambda: os.environ.get("DAFEIYU_USER_TZ", "Asia/Shanghai"))
 
@@ -331,6 +338,7 @@ class AppConfig:
         default_int_secrets = default_runtime / "integration_secrets.json"
         default_owner_profile = default_runtime / "owner_profile.json"
         default_cog_secrets = default_runtime / "cognition_secrets.json"
+        default_life_state = default_runtime / "life_state.json"
         default_plugins_dir = default_runtime / "plugins"
         default_turn_media = default_runtime / "turn_media"
         if self.runtime_dir != default_runtime and self.api_secrets_path == default_secrets:
@@ -343,6 +351,8 @@ class AppConfig:
             self.owner_profile_path = self.runtime_dir / "owner_profile.json"
         if self.runtime_dir != default_runtime and self.cognition_secrets_path == default_cog_secrets:
             self.cognition_secrets_path = self.runtime_dir / "cognition_secrets.json"
+        if self.runtime_dir != default_runtime and self.life_state_path == default_life_state:
+            self.life_state_path = self.runtime_dir / "life_state.json"
         if self.runtime_dir != default_runtime and self.plugins_dir == default_plugins_dir:
             self.plugins_dir = self.runtime_dir / "plugins"
         if self.runtime_dir != default_runtime and self.turn_media_dir == default_turn_media:

@@ -5068,3 +5068,244 @@ input[type=checkbox],input[type=radio],input[type=range] { accent-color: var(--a
 @media(forced-colors:active) {
   select.select,#catalog-group,#catalog-region { appearance:auto; background-image:none; }
 }
+
+/* ==================== 大肥鱼的此刻生活（驻地生活与动态心境面板） ==================== */
+.life-card .card-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.life-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  gap: 18px;
+  align-items: start;
+}
+.life-status-col,
+.life-timeline-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.life-now-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #f0f9ff 0%, #fffdf5 100%);
+  border: 1.5px solid var(--text);
+}
+.life-weather-tag {
+  font-size: 12px;
+  color: var(--text-soft);
+  font-weight: 600;
+}
+.life-now-activity {
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--text);
+  line-height: 1.5;
+}
+.life-now-story {
+  font-size: 13px;
+  color: var(--text-soft);
+  line-height: 1.6;
+  padding-top: 6px;
+  border-top: 1px dashed rgba(31, 31, 56, 0.18);
+}
+.life-vitals-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.life-vital-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-soft);
+  border: 1.4px solid var(--text);
+}
+.life-vital-lbl {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-soft);
+}
+.life-meter {
+  height: 9px;
+  border-radius: 999px;
+  background: #e9e7f3;
+  border: 1px solid rgba(31, 31, 56, 0.35);
+  overflow: hidden;
+}
+.life-meter-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.life-meter-fill.tone-mood { background: #ff9ec4; }
+.life-meter-fill.tone-energy { background: #7dd8ff; }
+.life-meter-fill.tone-satiety { background: #ffd46b; }
+.life-meter-fill.tone-warmth { background: #7be3ba; }
+.life-interact-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.life-interact-bar .btn {
+  flex: 1 1 118px;
+}
+.life-mood-log-box {
+  padding: 11px 13px;
+  border-radius: 13px;
+  background: #f9fbff;
+  border: 1.4px solid rgba(31, 31, 56, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.life-mood-log-title {
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--text);
+}
+.life-mood-history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 184px;
+  overflow-y: auto;
+}
+.life-mood-log-item {
+  padding: 7px 9px;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1px solid rgba(31, 31, 56, 0.1);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.life-mood-log-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.life-mood-log-src {
+  font-size: 11.5px;
+  color: var(--text-soft);
+}
+.life-mood-log-time {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--muted);
+}
+.life-mood-log-reason {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text);
+}
+.life-mood-empty {
+  font-size: 12px;
+  color: var(--text-soft);
+  padding: 4px 2px;
+}
+.life-dream-box {
+  padding: 12px 14px;
+  border-radius: 13px;
+  background: #f6f2ff;
+  border: 1.4px solid rgba(99, 82, 214, 0.35);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.life-dream-title {
+  font-size: 12px;
+  font-weight: 800;
+  color: #5241be;
+}
+.life-dream-text {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text);
+}
+.life-yesterday-text {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-soft);
+  padding-top: 4px;
+  border-top: 1px dashed rgba(99, 82, 214, 0.25);
+}
+.life-tl-heading {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--text);
+}
+.life-timeline-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 490px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.life-tl-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-soft);
+  border: 1.3px solid rgba(31, 31, 56, 0.16);
+}
+.life-tl-item.is-done {
+  opacity: 0.78;
+}
+.life-tl-item.is-now {
+  background: #fff7d6;
+  border: 1.6px solid var(--text);
+  box-shadow: 2px 2px 0 var(--text);
+}
+.life-tl-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.life-tl-time {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-soft);
+}
+.life-tl-title {
+  font-size: 12.5px;
+  color: var(--text);
+}
+.life-tl-act {
+  font-size: 12.5px;
+  color: var(--text);
+  line-height: 1.5;
+}
+.life-tl-story {
+  font-size: 12px;
+  color: var(--text-soft);
+  line-height: 1.5;
+}
+@media (max-width: 960px) {
+  .life-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .life-timeline-list {
+    max-height: none;
+  }
+}

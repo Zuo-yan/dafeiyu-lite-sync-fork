@@ -178,6 +178,10 @@ class WebUIServer:
         app.router.add_post("/api/cognition/geocode", self._handle_geocode_owner_address)
         app.router.add_post("/api/cognition/nearby-test", self._handle_test_cognition_nearby)
         app.router.add_post("/api/cognition/impression/refresh", self._handle_refresh_cognition_impression)
+        app.router.add_get("/api/life", self._handle_get_life)
+        app.router.add_post("/api/life/interact", self._handle_life_interact)
+        app.router.add_post("/api/life/reroll", self._handle_life_reroll)
+        app.router.add_post("/api/life/settings", self._handle_life_settings)
         app.router.add_post("/api/sandbox/chat", self._handle_sandbox_chat)
         return app
 
@@ -401,7 +405,7 @@ class WebUIServer:
         source = raw_source if raw_source in valid_filters else ""
         if not scope_key:
             scopes = self.hub.store.list_scopes()
-            scope_key = scopes[0]["scope_key"] if scopes else "group:guowang_fuxian"
+            scope_key = scopes[0]["scope_key"] if scopes else "group:default"
         search_mode = "list"
         if q:
             query_vec = None
@@ -589,7 +593,7 @@ class WebUIServer:
         scope_key = request.query.get("scope", "").strip()
         if not scope_key:
             scopes = self.hub.store.list_scopes()
-            scope_key = scopes[0]["scope_key"] if scopes else "group:guowang_fuxian"
+            scope_key = scopes[0]["scope_key"] if scopes else "group:default"
         return web.json_response(self.hub.get_memory_lifecycle_status(scope_key))
 
     async def _handle_compact_memory(self, request: web.Request) -> web.Response:
@@ -1107,6 +1111,35 @@ class WebUIServer:
         except Exception as err:
             return web.json_response({"ok": False, "error": str(err)}, status=500)
 
+    async def _handle_get_life(self, _request: web.Request) -> web.Response:
+        return web.json_response({"ok": True, "life": self.hub.get_life_snapshot()})
+
+    async def _handle_life_interact(self, request: web.Request) -> web.Response:
+        body = await request.json()
+        action = str((body or {}).get("action") or "").strip()
+        try:
+            res = self.hub.interact_with_life(action)
+            return web.json_response(res)
+        except Exception as err:
+            return web.json_response({"ok": False, "error": str(err)}, status=400)
+
+    async def _handle_life_reroll(self, request: web.Request) -> web.Response:
+        body = await request.json() if request.can_read_body else {}
+        use_llm = bool((body or {}).get("use_llm", False))
+        try:
+            res = await self.hub.reroll_life_schedule(use_llm=use_llm)
+            return web.json_response(res)
+        except Exception as err:
+            return web.json_response({"ok": False, "error": str(err)}, status=500)
+
+    async def _handle_life_settings(self, request: web.Request) -> web.Response:
+        body = await request.json()
+        try:
+            res = self.hub.update_life_settings(body if isinstance(body, dict) else {})
+            return web.json_response(res)
+        except Exception as err:
+            return web.json_response({"ok": False, "error": str(err)}, status=400)
+
     async def _handle_sandbox_chat(self, request: web.Request) -> web.Response:
         content_type = request.headers.get("Content-Type", "")
         fields: dict[str, str] = {}
@@ -1131,7 +1164,7 @@ class WebUIServer:
         scope_key = fields.get("scope_key", "sandbox:group") or "sandbox:group"
         scope_type = "private" if scope_key.startswith("private:") else "group"
         is_owner = fields.get("is_owner", "true").lower() in ("1", "true", "yes")
-        sender_label = fields.get("sender_label") or ("佐言" if is_owner else "测试群友")
+        sender_label = fields.get("sender_label") or (self.hub.get_owner_display_name() if is_owner else "测试群友")
         persist = fields.get("persist", "true").lower() in ("1", "true", "yes")
 
         try:
@@ -1148,7 +1181,7 @@ class WebUIServer:
                     channel="webui_sandbox",
                     scope_key=scope_key,
                     scope_type=scope_type,
-                    scope_name="网页试聊沙箱" if scope_key.startswith("sandbox:") else "过往浮现",
+                    scope_name="网页试聊沙箱" if scope_key.startswith("sandbox:") else self.hub.get_default_group_name(),
                     sender_id="webui_owner",
                     sender_label=sender_label,
                     is_owner=is_owner,

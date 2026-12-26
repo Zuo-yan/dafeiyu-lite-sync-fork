@@ -288,13 +288,13 @@ class SteamIntegration(BaseIntegration):
                 {
                     "title": "免费领取 Steam Web API Key",
                     "detail": (
-                        "登录 Steam 网页后，在「域名（Domain Name）」一栏随便填一个域名（例如 dafeiyu.zuoyan.shop），"
+                        "登录 Steam 网页后，在「域名（Domain Name）」一栏随便填一个域名（例如 localhost 或你的控制台域名），"
                         "勾选协议点击「注册」，页面会生成一串 32 位 Key，复制备用。"
                     ),
                     "link_label": "打开 Steam API Key 申请页 ↗",
                     "link_url": "https://steamcommunity.com/dev/apikey",
-                    "copy_label": "复制推荐域名",
-                    "copy_text": "dafeiyu.zuoyan.shop",
+                    "copy_label": "复制示例域名",
+                    "copy_text": "localhost",
                 },
                 {
                     "title": "获取你的 SteamID 或个人主页链接（二选一）",
@@ -325,7 +325,7 @@ class SteamIntegration(BaseIntegration):
             "faq": [
                 {
                     "q": "申请页面里的「域名（Domain Name）」要填什么？需要自己有域名吗？",
-                    "a": "不需要真实拥有的域名，Valve 仅用来备注你的用途标识。直接填 dafeiyu.zuoyan.shop 或 localhost 都可以秒出 Key。",
+                    "a": "不需要真实拥有的域名，Valve 仅用来备注你的用途标识。直接填 localhost 或你自己的任意域名都可以秒出 Key。",
                 },
                 {
                     "q": "提示账号受限无法申请 API Key 怎么办？",

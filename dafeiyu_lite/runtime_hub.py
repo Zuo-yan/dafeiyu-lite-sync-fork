@@ -6,6 +6,7 @@ import asyncio
 import base64
 import datetime
 import logging
+import os
 import secrets
 import statistics
 import time
@@ -21,13 +22,14 @@ from .api_secrets import ApiSecretStore, VALID_GEMINI_PROVIDERS
 from .backends import AgyAcpBackend, CodexAppServerBackend, LLMBackend, ReplyRequest
 from .backends.agy_acp import filter_and_sort_models, is_excluded_model, pool_key_for_model
 from .cognition import OwnerCognitionManager
+from .life_engine import DafeiyuLifeEngine
 from .config import AppConfig, clamp_setting
 from .decision_client import GeminiDecisionClient, PreflightDecision
 from .embedding_client import GeminiEmbeddingClient, content_sha1
 from .guardrails import QuotaSnapshot, RateLimiter
 from .integrations import IntegrationContext, IntegrationHost, IntegrationManager
 from .memory_lifecycle import ContextCompactor, MemoryConsolidator
-from .persona import _extract_json_object, build_delta_turn_prompt, build_turn_prompt, load_persona_text, load_reply_schema
+from .persona import _extract_json_object, build_delta_turn_prompt, build_turn_prompt, extract_mood_op, load_persona_text, load_reply_schema
 from .post_review import PostReviewGateway, VALID_REVIEW_MODES
 from .qq_media import image_extension
 from .spacetime import build_spacetime_note, get_spacetime_snapshot, validate_timezone
@@ -111,6 +113,7 @@ class RuntimeHub:
             default_bot_location=self.config.bot_location_label,
             default_bot_timezone=self.config.bot_timezone,
         )
+        self.life = DafeiyuLifeEngine(self.config.life_state_path)
         self.integrations = IntegrationManager(
             self.config.integrations_config_path,
             self.config.integrations_secrets_path,
@@ -371,6 +374,16 @@ class RuntimeHub:
                         await self._generate_cognition_impression_unlocked()
                 except Exception as err:
                     logger.warning("后台自动刷新大肥鱼印象跳过: %s", err)
+
+            # 6) 推进驻地生活时钟并在空闲期每日轻量润色一次今日趣事与梦境
+            if self._started:
+                try:
+                    lkw = self._life_context_kwargs()
+                    self.life.tick(**lkw)
+                    if not self.limiter.lock.locked() and self.life.needs_daily_llm_enrichment(bot_tz=lkw["bot_tz"]):
+                        await self._enrich_life_schedule_unlocked()
+                except Exception as err:
+                    logger.warning("后台推进大肥鱼生活日程跳过: %s", err)
 
     async def _maybe_auto_classify_scope(
         self,
@@ -854,6 +867,8 @@ class RuntimeHub:
             self.config.sticker_min_gap_turns = clamp_setting("sticker_min_gap_turns", int(payload["sticker_min_gap_turns"]))
         if "model_cooldown_sec" in payload:
             self.config.model_cooldown_sec = clamp_setting("model_cooldown_sec", int(payload["model_cooldown_sec"]))
+        if "owner_name" in payload:
+            self.config.owner_name = str(payload.get("owner_name") or "").strip()[:40] or "主人"
         if "bot_location_label" in payload:
             val = str(payload.get("bot_location_label") or "").strip()
             if not val:
@@ -992,9 +1007,166 @@ class RuntimeHub:
         turns.sort(key=lambda x: x.created_at)
         return mems, turns[-16:]
 
+    def get_owner_display_name(self) -> str:
+        """返回动态配置的主人显示名（优先「认知与印象」昵称，其次环境变量/settings，默认「主人」）。"""
+        return self.cognition.get_owner_display_name(fallback=self.config.owner_name)
+
+    def get_owner_private_label(self) -> str:
+        """返回私聊记录展示用标签（如「某昵称（主人）」，未自定义时直接显示「主人」）。"""
+        name = self.get_owner_display_name()
+        return f"{name}（主人）" if name and name != "主人" else "主人"
+
+    def get_default_group_name(self) -> str:
+        """返回动态配置的默认群聊显示名。"""
+        return os.environ.get("QQ_GROUP_NAME", "").strip() or "默认群聊"
+
+    def _life_context_kwargs(self) -> dict[str, str]:
+        prof = self.cognition.get_profile()
+        bot_info = prof.get("bot") or {}
+        w_snap = self._get_dual_weather_snapshot()
+        return {
+            "bot_tz": str(bot_info.get("timezone") or self.config.bot_timezone or "Asia/Shanghai"),
+            "bot_location": str(bot_info.get("location_label") or self.config.bot_location_label or "云端海屿"),
+            "bot_weather": str(w_snap.get("bot_weather") or ""),
+        }
+
+    def _build_cognition_and_life_note(
+        self,
+        *,
+        scope_type: str,
+        is_owner: bool,
+        user_text: str = "",
+        now_utc: datetime.datetime | None = None,
+    ) -> str:
+        cog_note = self.cognition.build_prompt_note(scope_type=scope_type, is_owner=is_owner)
+        tuning = (self.cognition.get_profile().get("tuning") or {})
+        life_inf = str(tuning.get("life_influence") or "gentle")
+        life_note = self.life.build_prompt_note(
+            life_influence=life_inf,
+            tuning=tuning,
+            scope_type=scope_type,
+            is_owner=is_owner,
+            user_text=user_text,
+            now_utc=now_utc,
+            **self._life_context_kwargs(),
+        )
+        parts = [p.strip() for p in (cog_note, life_note) if p and p.strip()]
+        return "\n".join(parts)
+
+    def get_life_snapshot(self, *, now_utc: datetime.datetime | None = None) -> dict:
+        return self.life.tick(now_utc=now_utc, **self._life_context_kwargs())
+
+    def interact_with_life(self, action: str) -> dict:
+        res = self.life.apply_interaction(action, **self._life_context_kwargs())
+        res["cognition"] = self.get_cognition_snapshot()
+        return res
+
+    async def reroll_life_schedule(self, *, use_llm: bool = False) -> dict:
+        snap = self.life.reroll_today_schedule(**self._life_context_kwargs())
+        enriched = False
+        if use_llm:
+            async with self.limiter.lock:
+                enriched = await self._enrich_life_schedule_unlocked()
+            snap = self.get_life_snapshot()
+        return {"ok": True, "enriched": enriched, "life": snap, "cognition": self.get_cognition_snapshot()}
+
+    def update_life_settings(self, payload: dict) -> dict:
+        self.life.update_settings(payload)
+        return {"ok": True, "life": self.get_life_snapshot(), "cognition": self.get_cognition_snapshot()}
+
+    async def _enrich_life_schedule_unlocked(self) -> bool:
+        lkw = self._life_context_kwargs()
+        snap = self.life.tick(**lkw)
+        day_key = snap["day_key"]
+        slots = [
+            f"- {it['slot_id']}（{it['time_range']} {it['title']}）"
+            for it in snap["timeline"]
+            if it["slot_id"] not in ("sleep_early", "sleep_late")
+        ]
+        prompt = (
+            "你是住在「" + snap["bot_location"] + "」的大肥鱼（蓝色小鲸鱼娘，性格可爱嘴硬心软、贪吃大白饭和零食、像真实异地熟人一样生动过日子）。\n"
+            f"今天是当地 {day_key}，当地天气：{snap['bot_weather'] or '晴朗微风'}。\n"
+            + (f"昨天小记：{snap['yesterday_summary']}\n" if snap.get("yesterday_summary") else "")
+            + f"请结合「{snap['bot_location']}」当地的风土街景与天气，为今天的以下时段编排具体、有烟火气、绝不雷同的生活日常与好玩小趣事（可以包含散步、咖啡店、买菜做大白饭、偶遇小动物、看番打游戏、听歌、逛小店等真实感画面，口语自然不要写动作括号）：\n"
+            + "\n".join(slots)
+            + "\n\n严格输出一个 JSON 对象，不要输出任何额外解释：\n"
+            '{"dream_note":"昨晚做的简短有趣梦境(<=60字)","slots":{"morning_wake":{"activity":"此刻在干嘛(<=45字)","story":"今天遇到的具体小趣事(<=80字)"},...}}'
+        )
+        schema = {
+            "type": "object",
+            "properties": {
+                "dream_note": {"type": "string"},
+                "slots": {"type": "object"},
+            },
+            "required": ["dream_note", "slots"],
+        }
+        try:
+            res = await self.backend.generate(
+                ReplyRequest(
+                    scope_key="system:life_daily",
+                    prompt_text=prompt,
+                    schema=schema,
+                    allow_memory=False,
+                    allow_sticker_hint=False,
+                    timeout_sec=min(45.0, float(self.config.request_timeout_sec)),
+                )
+            )
+            raw = (res.raw_text or res.reply or "").strip()
+            m_start = raw.find("{")
+            if m_start < 0:
+                return False
+            parsed, _ = json.JSONDecoder().raw_decode(raw, m_start)
+            if not isinstance(parsed, dict):
+                return False
+            slot_updates = parsed.get("slots") if isinstance(parsed.get("slots"), dict) else {}
+            dream_note = str(parsed.get("dream_note") or "").strip()
+            return self.life.apply_llm_daily_enrichment(
+                day_key=day_key,
+                slot_updates=slot_updates,
+                dream_note=dream_note,
+            )
+        except Exception as err:
+            logger.debug("每日驻地生活润色跳过（使用本地日程）: %s", err)
+            return False
+
+    async def generate_proactive_life_message(self, candidate: dict) -> str:
+        """为克制主动私聊生成 1 句自然口语化的驻地日常分享。"""
+        snap = candidate["snapshot"]
+        cur = snap["current_slot"]
+        place = snap.get("bot_location") or "这边"
+        fallback = f"嗨呀主人~ {place}这边现在 {snap['bot_clock_hm']}，本鱼刚{cur['activity'][:36]}，{cur.get('story') or '突然想起你来打个招呼啦！'}"
+        prompt = (
+            self.get_persona()
+            + "\n\n## 当前任务：给主人私聊发 1 句简短自然的日常分享\n"
+            f"- 你此刻在 {snap['bot_location']}（当地 {snap['bot_clock_hm']}），天气：{snap['bot_weather'] or '挺舒服'}\n"
+            f"- 此刻在做的事：{cur['activity']}\n"
+            f"- 刚遇到的小趣事：{cur.get('story') or '一切安好'}\n"
+            f"- 当前心情：{snap['mood_label']}\n"
+            "要求：像熟人随手发一条 QQ 消息一样自然口语化、1~2 句话（不超过 75 字），不写括号动作、不催睡觉、不输出网址。直接输出纯 JSON：{\"reply\":\"...\"}"
+        )
+        try:
+            async with self.limiter.lock:
+                res = await self.backend.generate(
+                    ReplyRequest(
+                        scope_key="system:life_proactive",
+                        prompt_text=prompt,
+                        schema={"type": "object", "properties": {"reply": {"type": "string"}}, "required": ["reply"]},
+                        allow_memory=False,
+                        allow_sticker_hint=False,
+                        timeout_sec=min(30.0, float(self.config.request_timeout_sec)),
+                    )
+                )
+            text = (res.reply or "").strip()
+            if text:
+                return text[:140]
+        except Exception as err:
+            logger.debug("主动生活分享生成降级模板: %s", err)
+        return fallback[:140]
+
     def get_cognition_snapshot(self) -> dict:
         mems, turns = self._collect_impression_sources()
         mythos_cnt = sum(1 for m in mems if getattr(m, "tier", 2) == 1 or getattr(m, "pinned", False))
+        life_snap = self.get_life_snapshot()
         return {
             "profile": self.cognition.get_profile(),
             "map_secrets": self.cognition.secret_store.masked_summary(),
@@ -1003,7 +1175,8 @@ class RuntimeHub:
                 and self.cognition.get_profile()["owner"].get("lat") is not None
             ),
             "tuning_overrides_count": self.cognition.count_active_tuning_overrides(),
-            "prompt_preview_private": self.cognition.build_prompt_note(scope_type="private", is_owner=True),
+            "prompt_preview_private": self._build_cognition_and_life_note(scope_type="private", is_owner=True),
+            "life": life_snap,
             "weather": self._get_dual_weather_snapshot(),
             "spacetime": self.get_spacetime_snapshot(),
             "memory_stats": {
@@ -1020,7 +1193,9 @@ class RuntimeHub:
             payload["bot"]["timezone"] = validate_timezone(str(payload["bot"]["timezone"]))
 
         prof = self.cognition.update_profile(payload)
-        # 同步公开城市与双地时区到 config（绝不将详细门牌写入公开 user_location_label）
+        # 同步主人昵称、公开城市与双地时区到 config（绝不将详细门牌写入公开 user_location_label）
+        if isinstance(payload.get("owner"), dict) and "nickname" in payload["owner"]:
+            self.config.owner_name = str(prof["owner"].get("nickname") or "").strip()[:40] or "主人"
         pub_loc = self.cognition.get_public_user_location()
         if pub_loc:
             self.config.user_location_label = pub_loc[:80]
@@ -1331,7 +1506,8 @@ class RuntimeHub:
             if pinned_memories
             else "（无）"
         )
-        target_desc = "主人私聊（佐言）" if scope_type == "private" else f"群聊「{scope_name}」的群友们"
+        owner_lbl = self.get_owner_private_label()
+        target_desc = f"主人私聊（{owner_lbl}）" if scope_type == "private" else f"群聊「{scope_name}」的群友们"
         prompt = (
             f"{persona_text}\n\n"
             f"## 主动节日/纪念日祝福任务\n"
@@ -1374,6 +1550,7 @@ class RuntimeHub:
             "sticker_cooldown_turns": self.config.sticker_cooldown_turns,
             "sticker_min_gap_turns": self.config.sticker_min_gap_turns,
             "model_cooldown_sec": self.config.model_cooldown_sec,
+            "owner_name": self.get_owner_display_name(),
             "bot_location_label": self.config.bot_location_label,
             "bot_timezone": self.config.bot_timezone,
             "user_location_label": self.config.user_location_label,
@@ -1966,7 +2143,11 @@ class RuntimeHub:
                     int_ctx_text, int_actions_guide, int_trace = await self.integrations.build_prompt_context_with_trace(
                         int_ctx, text
                     )
-                    cognition_note = self.cognition.build_prompt_note(scope_type=scope_type, is_owner=is_owner)
+                    cognition_note = self._build_cognition_and_life_note(
+                        scope_type=scope_type,
+                        is_owner=is_owner,
+                        user_text=text,
+                    )
                     private_maps_guide = self.cognition.build_private_maps_actions_guide(
                         scope_type=scope_type,
                         is_owner=is_owner,
@@ -2031,6 +2212,8 @@ class RuntimeHub:
                             integration_context=int_ctx_text,
                             integration_actions_guide=int_actions_guide,
                             cognition_note=cognition_note,
+                            owner_name=self.get_owner_display_name(),
+                            allow_mood_op=self.life.is_enabled(),
                         )
                         is_warm = bool(
                             self.config.incremental_window_enabled
@@ -2068,6 +2251,7 @@ class RuntimeHub:
                                 integration_context=int_ctx_text,
                                 integration_actions_guide=int_actions_guide,
                                 cognition_note=cognition_note,
+                                allow_mood_op=self.life.is_enabled(),
                             )
                             send_prompt = delta_bundle.prompt_text
                             fallback_prompt = full_bundle.prompt_text
@@ -2199,6 +2383,8 @@ class RuntimeHub:
                                     integration_context=int_ctx_text,
                                     integration_result_note=act_res.summary,
                                     cognition_note=cognition_note,
+                                    owner_name=self.get_owner_display_name(),
+                                    allow_mood_op=self.life.is_enabled(),
                                 )
                                 fu_res = await self.backend.generate(
                                     ReplyRequest(
@@ -2295,6 +2481,8 @@ class RuntimeHub:
                             suggest_web_search=bool(allow_native_search and review_res.need_search),
                             rewrite_feedback=review_res.rewrite_feedback,
                             cognition_note=cognition_note,
+                            owner_name=self.get_owner_display_name(),
+                            allow_mood_op=self.life.is_enabled(),
                         )
                         rw_res = await self.backend.generate(
                             ReplyRequest(
@@ -2394,7 +2582,7 @@ class RuntimeHub:
                         if dup_hit is not None:
                             memory_op_label = "语义去重跳过"
                         else:
-                            default_subj = "佐言" if is_owner else sender_label
+                            default_subj = self.get_owner_display_name() if is_owner else sender_label
                             mem_id = self.store.apply_memory_op(scope_key, op, default_subject=default_subj)
                             if mem_id is not None:
                                 memory_saved = True
@@ -2432,6 +2620,19 @@ class RuntimeHub:
                     memory_op_label = ""
                     memory_saved = False
 
+                life_after: dict = {}
+                parsed_mood_op = extract_mood_op(res.raw_text) if self.life.is_enabled() else None
+                try:
+                    life_after = self.life.on_chat_interaction(
+                        user_text=text,
+                        assistant_reply=final_reply,
+                        is_owner=is_owner,
+                        mood_op=parsed_mood_op,
+                        **self._life_context_kwargs(),
+                    )
+                except Exception as err:
+                    logger.debug("更新大肥鱼对话心境跳过: %s", err)
+
                 metric_note = f"已路由({primary_model} -> {res.model_name}: {routed_reason})"[:240] if routed_reason else ""
                 self.metrics.append(
                     TurnMetric(
@@ -2468,7 +2669,23 @@ class RuntimeHub:
                     "decision": preflight_dec.to_dict(),
                     "integration_action": integration_action_info,
                     "integration_media": integration_media_info,
+                    "life_mood": (
+                        {
+                            "mood_key": life_after.get("mood_key", ""),
+                            "mood_label": life_after.get("mood_label", ""),
+                            "mood": (life_after.get("vitals") or {}).get("mood"),
+                            "source": "llm" if parsed_mood_op is not None else "rule",
+                            "reason": (parsed_mood_op or {}).get("reason", ""),
+                        }
+                        if life_after
+                        else None
+                    ),
                     "integrations_trace": list(int_trace),
+                    "life_mood": {
+                        "mood_key": life_after.get("mood_key", ""),
+                        "mood_label": life_after.get("mood_label", ""),
+                        "bot_clock_hm": life_after.get("bot_clock_hm", ""),
+                    } if life_after else None,
                     "vector_search": {
                         "used": query_vec is not None,
                         "latency_ms": round(vec_latency_ms, 1),
@@ -2531,6 +2748,8 @@ class RuntimeHub:
         int_summary = self.integrations.list_summary()
         return {
             "version": __version__,
+            "owner_name": self.get_owner_display_name(),
+            "group_name": self.get_default_group_name(),
             "qq_ready": self.qq_ready,
             "backend": self.config.backend,
             "model": cur_model_id,

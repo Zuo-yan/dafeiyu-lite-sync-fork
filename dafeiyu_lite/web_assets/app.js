@@ -694,6 +694,7 @@ async function refreshAll({ silent = false } = {}) {
     renderMetrics(s.recent_metrics || []);
     const oldScope = state.selectedScope;
     renderScopes(s.scopes || []);
+    renderSandboxSelectors(s);
     if (state.activeTab === 'memories' && oldScope !== state.selectedScope) loadScopeData();
     renderModelsSummary();
 
@@ -1394,7 +1395,7 @@ const MEMORY_SOURCE_META = {
 };
 
 function renderScopes(scopes) {
-  const list = scopes.length ? scopes : [{ scope_key: 'group:guowang_fuxian', memories: 0, learned_memories: 0, turns: 0 }];
+  const list = scopes.length ? scopes : [{ scope_key: 'group:default', memories: 0, learned_memories: 0, turns: 0 }];
   if (!state.selectedScope || !list.some((s) => s.scope_key === state.selectedScope)) {
     state.selectedScope = list[0].scope_key;
   }
@@ -1410,6 +1411,33 @@ function renderScopes(scopes) {
       </button>
     `;
   }).join('');
+}
+
+function renderSandboxSelectors(status) {
+  const ownerName = String(status?.owner_name || '').trim();
+  const ownerOpt = $('sb-owner-opt');
+  if (ownerOpt) {
+    ownerOpt.textContent = (ownerName && ownerName !== '主人') ? `身份：主人（${ownerName}）` : '身份：主人';
+  }
+  const sel = $('sb-scope');
+  if (!sel) return;
+  const prevVal = sel.value || 'sandbox:group';
+  const groupName = String(status?.group_name || '').trim() || '真实群聊';
+  const realGroups = (status?.scopes || []).filter((it) => String(it?.scope_key || '').startsWith('group:'));
+  const opts = [
+    { value: 'sandbox:group', label: '独立试聊群（不污染主群记忆）' },
+  ];
+  for (const g of realGroups) {
+    const sk = String(g.scope_key);
+    const shortId = sk.slice(-8);
+    const label = realGroups.length === 1
+      ? `${groupName}（使用真实群上下文）`
+      : `群聊 · ${shortId}（真实上下文）`;
+    opts.push({ value: sk, label });
+  }
+  opts.push({ value: 'private:sandbox', label: '独立私聊试聊' });
+  sel.innerHTML = opts.map((o) => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('');
+  if (opts.some((o) => o.value === prevVal)) sel.value = prevVal;
 }
 
 async function loadScopeData() {
@@ -1720,7 +1748,7 @@ function startInlineMemoryEdit(mid) {
           <option value="sonnet" ${oldTier === 'sonnet' ? 'selected' : ''}>Sonnet 细节（1~3）</option>
         </select>
         <input class="input tabular" id="mem-edit-imp-${mid}" type="number" min="1" max="10" value="${esc(oldImp)}" title="重要度评分 1~10" aria-label="重要度评分" />
-        <input class="input" id="mem-edit-subject-${mid}" type="text" placeholder="主语（如：佐言 / 群友名 / 全体）" value="${esc(oldSubject)}" />
+        <input class="input" id="mem-edit-subject-${mid}" type="text" placeholder="主语（如：主人 / 群友名 / 全体）" value="${esc(oldSubject)}" />
       </div>
       <input class="input" id="mem-edit-tags-${mid}" type="text" placeholder="可选触发词（选填，逗号分隔，提高特定关键词召回率）" value="${esc(oldTags)}" />
       <div class="row" style="justify-content:flex-end;">
@@ -2167,7 +2195,7 @@ function applyGuardrailFields(g) {
   if ($('gr-consolidate-min-chars')) $('gr-consolidate-min-chars').value = g.consolidate_min_chars ?? 8000;
   if ($('gr-consolidation-model')) $('gr-consolidation-model').value = g.consolidation_model || '';
   $('gr-bot-loc').value = g.bot_location_label || '';
-  setTimezoneField('gr-bot-tz', g.bot_timezone || 'America/Los_Angeles');
+  setTimezoneField('gr-bot-tz', g.bot_timezone || 'Asia/Shanghai');
   $('gr-user-loc').value = g.user_location_label || '';
   setTimezoneField('gr-user-tz', g.user_timezone || 'Asia/Shanghai');
   if ($('gr-proactive-festival-enabled')) $('gr-proactive-festival-enabled').checked = g.proactive_festival_enabled !== false;
@@ -2823,6 +2851,10 @@ async function sendSandbox() {
     const winNote = win ? (win.mode === 'delta' ? ` · 增量窗#${win.turns_in_window || 2}` : ' · 新窗首轮') : '';
     const intAct = res.integration_action;
     const intNote = intAct ? ` · 连接:${intAct.service}.${intAct.action}${intAct.ok ? '' : '(拦截)'}` : '';
+    const lm = res.life_mood;
+    const moodNote = (lm && lm.mood_label)
+      ? ` · 心境:${lm.mood_label}${lm.reason ? `(${lm.reason})` : ''}`
+      : '';
     const traceList = Array.isArray(res.integrations_trace) ? res.integrations_trace : [];
     const hasActivePlugin = traceList.some((t) => t && (t.kind === 'action' || t.kind === 'enriched'));
     const hasWebSearch = !!(res.web_search && res.web_search.ok);
@@ -2838,7 +2870,7 @@ async function sendSandbox() {
       capParts.push('<span class="badge" title="本轮未调用拓展插件与原生联网">纯模型推理</span>');
     }
     const capStripHtml = `<div class="sb-cap-strip">${capParts.join('')}</div>`;
-    const metaHtml = `${capStripHtml}<div class="chat-meta tabular">${esc(res.model)}${esc(routeNote)} · ${res.latency_ms} ms · 召回 ${res.recalled_memories} 条记忆${esc(winNote)}${esc(bubbleNote)}${esc(vecNote)}${esc(intNote)}${esc(revNote)}${esc(memNote)}</div>`;
+    const metaHtml = `${capStripHtml}<div class="chat-meta tabular">${esc(res.model)}${esc(routeNote)} · ${res.latency_ms} ms · 召回 ${res.recalled_memories} 条记忆${esc(winNote)}${esc(bubbleNote)}${esc(vecNote)}${esc(intNote)}${esc(moodNote)}${esc(revNote)}${esc(memNote)}</div>`;
     if (bubbles.length > 1) {
       thinking.innerHTML = `<div>${esc(bubbles[0])}</div>`;
       bubbles.slice(1).forEach((textItem, idx) => {
@@ -3310,8 +3342,16 @@ function bindEvents() {
   ['cog-tune-clinginess', 'cog-tune-teasing', 'cog-tune-warmth'].forEach((id) => {
     $(id)?.addEventListener('input', updateCognitionSliderLabels);
   });
-  ['cog-tune-reply-len', 'cog-tune-sleep-policy', 'cog-tune-proactive-care'].forEach((id) => {
+  ['cog-tune-reply-len', 'cog-tune-sleep-policy', 'cog-tune-life-influence', 'cog-tune-proactive-care'].forEach((id) => {
     $(id)?.addEventListener('change', updateCognitionSliderLabels);
+  });
+  $('btn-life-reroll')?.addEventListener('click', () => rerollLifeSchedule(false));
+  $('btn-life-llm-enrich')?.addEventListener('click', () => rerollLifeSchedule(true));
+  $('btn-life-save-settings')?.addEventListener('click', saveLifeSettings);
+  $('life-enabled')?.addEventListener('change', saveLifeSettings);
+  $('life-interact-bar')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-life-act]');
+    if (btn) interactWithLife(btn.dataset.lifeAct, btn);
   });
   $('cog-tune-directives')?.addEventListener('input', updateCognitionSliderLabels);
   $('cog-region-cascader')?.addEventListener('change', (e) => {
@@ -4715,6 +4755,8 @@ function updateCognitionSliderLabels() {
   if (rl !== 'default') overrides += 1;
   const sp = $('cog-tune-sleep-policy')?.value || 'default';
   if (sp !== 'default') overrides += 1;
+  const li = $('cog-tune-life-influence')?.value || 'gentle';
+  if (li !== 'gentle') overrides += 1;
   if ($('cog-tune-proactive-care')?.checked) overrides += 1;
   if (($('cog-tune-directives')?.value || '').trim()) overrides += 1;
 
@@ -4736,10 +4778,228 @@ function resetCognitionTuningDefaults() {
   if ($('cog-tune-warmth')) $('cog-tune-warmth').value = '0';
   if ($('cog-tune-reply-len')) $('cog-tune-reply-len').value = 'default';
   if ($('cog-tune-sleep-policy')) $('cog-tune-sleep-policy').value = 'default';
+  if ($('cog-tune-life-influence')) $('cog-tune-life-influence').value = 'gentle';
   if ($('cog-tune-proactive-care')) $('cog-tune-proactive-care').checked = false;
   if ($('cog-tune-directives')) $('cog-tune-directives').value = '';
   updateCognitionSliderLabels();
   showToast('已全部恢复为「跟随人设卡默认」，保存后生效', 'ok');
+}
+
+function renderLifePanel(life) {
+  if (!life || typeof life !== 'object') return;
+  const v = life.vitals || {};
+  const cur = life.current_slot || {};
+  const pro = life.proactive || {};
+
+  const placeName = life.bot_location || '驻地';
+  if ($('life-enabled')) $('life-enabled').checked = life.enabled !== false;
+  if ($('life-clock-badge')) {
+    $('life-clock-badge').textContent = `${placeName} ${life.bot_clock_hm || '--:--'}`;
+  }
+  if ($('life-mood-badge')) {
+    $('life-mood-badge').textContent = life.mood_label || '惬意在线';
+    $('life-mood-badge').className = `badge ${life.mood_badge_cls || 'ok'}`;
+  }
+  if ($('life-meta-desc')) {
+    const srcTag = life.day_llm_enriched ? '今日趣事已由大肥鱼亲笔润色' : '今日日程运行中（可点右上角让 AI 写今日趣事）';
+    $('life-meta-desc').textContent = `按 ${placeName} 当地时间推进 · ${srcTag}`;
+  }
+  if ($('life-tl-heading')) {
+    $('life-tl-heading').textContent = `今日 ${placeName} 生活时间轴`;
+  }
+  if ($('life-now-slot')) {
+    $('life-now-slot').textContent = `${cur.time_range || '--:--'} · ${cur.title || '此刻日常'}`;
+  }
+  if ($('life-now-weather')) {
+    $('life-now-weather').textContent = life.bot_weather ? `当地天气：${life.bot_weather}` : `${placeName}当地时钟同步中`;
+  }
+  if ($('life-now-activity')) $('life-now-activity').textContent = cur.activity || '';
+  if ($('life-now-story')) {
+    $('life-now-story').textContent = cur.story ? `今日小趣事：${cur.story}` : '';
+    $('life-now-story').hidden = !cur.story;
+  }
+
+  for (const key of ['mood', 'energy', 'satiety', 'warmth']) {
+    const val = Math.max(0, Math.min(100, Number(v[key] ?? 70)));
+    if ($(`life-val-${key}`)) $(`life-val-${key}`).textContent = String(val);
+    if ($(`life-bar-${key}`)) $(`life-bar-${key}`).style.width = `${val}%`;
+  }
+
+  const mhEl = $('life-mood-history-list');
+  if (mhEl) {
+    const mh = Array.isArray(life.mood_history) ? life.mood_history : [];
+    if (!mh.length) {
+      mhEl.innerHTML = '<li class="life-mood-empty">聊几句或点上方按钮互动后，这里会记录大肥鱼每次心情波动的原因~</li>';
+    } else {
+      const srcNames = { llm: 'AI 语境', rule: '关键词', interact: '控制台互动' };
+      mhEl.innerHTML = mh.slice(0, 6).map((item) => {
+        const dMood = Number(item.mood_delta || 0);
+        const dSat = Number(item.satiety_delta || 0);
+        const dEng = Number(item.energy_delta || 0);
+        let deltaTag = item.empathy === 'caring' ? '暖心陪伴' : (item.mood_label || '心境更新');
+        let deltaCls = item.empathy === 'caring' ? 'claude' : 'gemini';
+        if (dMood > 0) {
+          deltaTag = `心情 +${dMood}`;
+          deltaCls = 'ok';
+        } else if (dMood < 0) {
+          deltaTag = `心情 ${dMood}`;
+          deltaCls = 'warn';
+        } else if (dSat > 0) {
+          deltaTag = `饱食 +${dSat}`;
+          deltaCls = 'ok';
+        } else if (dSat < 0) {
+          deltaTag = `嘴馋 ${dSat}`;
+          deltaCls = 'warn';
+        } else if (dEng > 0) {
+          deltaTag = `精力 +${dEng}`;
+          deltaCls = 'ok';
+        }
+        const hm = item.at ? formatEpoch(item.at).slice(-8, -3) : '--:--';
+        const srcLabel = srcNames[item.source] || '对话';
+        return `
+          <li class="life-mood-log-item">
+            <div class="life-mood-log-top">
+              <span class="badge ${deltaCls}">${esc(deltaTag)}</span>
+              <span class="life-mood-log-src">${esc(srcLabel)} · ${esc(item.mood_label || '')}</span>
+              <span class="life-mood-log-time tabular">${esc(hm)}</span>
+            </div>
+            <div class="life-mood-log-reason">${esc(item.reason || '状态自然波动')}</div>
+          </li>
+        `;
+      }).join('');
+    }
+  }
+
+  if ($('life-dream-note')) $('life-dream-note').textContent = life.dream_note || '昨晚睡得很香，没记住梦到了什么~';
+  if ($('life-yesterday-note')) {
+    $('life-yesterday-note').textContent = life.yesterday_summary || '';
+    $('life-yesterday-note').hidden = !life.yesterday_summary;
+  }
+  if ($('life-day-tag')) $('life-day-tag').textContent = life.day_key || '--';
+
+  const tlEl = $('life-timeline-list');
+  if (tlEl) {
+    const tl = Array.isArray(life.timeline) ? life.timeline : [];
+    if (!tl.length) {
+      tlEl.innerHTML = '<li class="empty-state">今日时间轴正在初始化…</li>';
+    } else {
+      const phaseLabels = { done: '已过', now: '正在进行', upcoming: '稍后' };
+      tlEl.innerHTML = tl.map((item) => {
+        const ph = item.phase || 'upcoming';
+        const sharedTag = item.shared ? '<span class="badge ok">已聊过</span>' : '';
+        return `
+          <li class="life-tl-item is-${esc(ph)}">
+            <div class="life-tl-top">
+              <span class="life-tl-time tabular">${esc(item.time_range)}</span>
+              <strong class="life-tl-title">${esc(item.title)}</strong>
+              <span class="badge ${ph === 'now' ? 'gemini' : ''}">${esc(phaseLabels[ph] || '')}</span>
+              ${sharedTag}
+            </div>
+            <div class="life-tl-act">${esc(item.activity)}</div>
+            ${item.story ? `<div class="life-tl-story">✦ ${esc(item.story)}</div>` : ''}
+          </li>
+        `;
+      }).join('');
+    }
+  }
+
+  if ($('life-proactive-enabled')) $('life-proactive-enabled').checked = !!pro.enabled;
+  if ($('life-proactive-max')) $('life-proactive-max').value = String(pro.max_per_day ?? 1);
+  if ($('life-proactive-idle')) $('life-proactive-idle').value = String(Math.round(Number(pro.min_idle_hours ?? 4)));
+  if ($('life-quiet-start')) $('life-quiet-start').value = String(pro.quiet_start_hour ?? 9);
+  if ($('life-quiet-end')) $('life-quiet-end').value = String(pro.quiet_end_hour ?? 17);
+  if ($('life-proactive-badge')) {
+    $('life-proactive-badge').textContent = pro.enabled ? `已开启 · 今日 ${pro.sent_count || 0}/${pro.max_per_day || 1}` : '默认关闭';
+    $('life-proactive-badge').className = `badge ${pro.enabled ? 'ok' : ''}`;
+  }
+  if ($('life-proactive-status')) {
+    if (pro.last_status === 'ok' && pro.last_sent_text) {
+      $('life-proactive-status').textContent = `最近主动分享：「${pro.last_sent_text}」`;
+    } else if (pro.last_status && pro.last_status.startsWith('fallback:')) {
+      $('life-proactive-status').textContent = `上次主动推送已自动降级为被动聊天（${pro.last_status.slice(9)}）`;
+    } else {
+      $('life-proactive-status').textContent = '默认关闭；按主人所在时区自动避开免打扰时段，无主动权限时自动降级。';
+    }
+  }
+}
+
+async function interactWithLife(action, btnEl) {
+  if (btnEl) btnEl.disabled = true;
+  try {
+    const res = await api('/api/life/interact', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action }),
+    });
+    if (res.cognition) renderCognition(res.cognition);
+    else if (res.life) renderLifePanel(res.life);
+    showToast(res.reply || '大肥鱼收到啦！', 'ok');
+    if (action === 'nap') {
+      window.DafeiyuPet?.enterSleep?.();
+    } else {
+      petReact(`life_${action}`, { targetEl: btnEl });
+    }
+  } catch (e) {
+    showToast(`互动失败：${e.message}`, 'err');
+  } finally {
+    if (btnEl) btnEl.disabled = false;
+  }
+}
+
+async function rerollLifeSchedule(useLlm) {
+  const btn = $(useLlm ? 'btn-life-llm-enrich' : 'btn-life-reroll');
+  const orig = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = useLlm ? '大肥鱼正在构思今日趣事…' : '刷新中…';
+  }
+  try {
+    const res = await api('/api/life/reroll', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ use_llm: !!useLlm }),
+    });
+    if (res.cognition) renderCognition(res.cognition);
+    else if (res.life) renderLifePanel(res.life);
+    showToast(useLlm && res.enriched ? '大肥鱼已写好今天的专属生活趣事啦！' : '已换一份新的今日生活时间轴', 'ok');
+    petReact('life_reroll', { targetEl: btn });
+  } catch (e) {
+    showToast(`刷新日程失败：${e.message}`, 'err');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
+  }
+}
+
+async function saveLifeSettings() {
+  const btn = $('btn-life-save-settings');
+  if (btn) btn.disabled = true;
+  try {
+    const payload = {
+      enabled: !!$('life-enabled')?.checked,
+      proactive: {
+        enabled: !!$('life-proactive-enabled')?.checked,
+        max_per_day: Number($('life-proactive-max')?.value || 1),
+        min_idle_hours: Number($('life-proactive-idle')?.value || 4),
+        quiet_start_hour: Number($('life-quiet-start')?.value ?? 9),
+        quiet_end_hour: Number($('life-quiet-end')?.value ?? 17),
+      },
+    };
+    const res = await api('/api/life/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (res.cognition) renderCognition(res.cognition);
+    else if (res.life) renderLifePanel(res.life);
+    showToast('大肥鱼生活与主动搭话设置已保存', 'ok');
+  } catch (e) {
+    showToast(`保存生活设置失败：${e.message}`, 'err');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 function renderCognition(snap) {
@@ -4753,11 +5013,21 @@ function renderCognition(snap) {
   const imp = prof.impression || {};
   const sec = snap.map_secrets || {};
   const w = snap.weather || {};
+  const life = snap.life || null;
 
   if ($('cog-bond-title')) $('cog-bond-title').textContent = imp.bond_title || '海屿手账的专属主人';
-  if ($('cog-mood-badge')) $('cog-mood-badge').textContent = imp.mood || '元气值班中';
-  if ($('nav-cognition-badge')) $('nav-cognition-badge').textContent = (imp.mood || '手账').slice(0, 6);
-  if ($('cog-mood-note')) $('cog-mood-note').textContent = imp.mood_note || '正在小岛上晃尾巴，等主人随时来聊天~';
+  const liveMood = (life && life.enabled && life.mood_label) ? life.mood_label : (imp.mood || '元气值班中');
+  const liveMoodCls = (life && life.enabled && life.mood_badge_cls) ? life.mood_badge_cls : 'ok';
+  const liveBubble = (life && life.enabled && life.bubble_line)
+    ? life.bubble_line
+    : (imp.mood_note || '正在小岛上晃尾巴，等主人随时来聊天~');
+  if ($('cog-mood-badge')) {
+    $('cog-mood-badge').textContent = liveMood;
+    $('cog-mood-badge').className = `badge ${liveMoodCls}`;
+  }
+  if ($('nav-cognition-badge')) $('nav-cognition-badge').textContent = liveMood.slice(0, 6);
+  if ($('cog-mood-note')) $('cog-mood-note').textContent = liveBubble;
+  if (life) renderLifePanel(life);
   if ($('cog-impression-summary')) $('cog-impression-summary').textContent = imp.summary || '';
   if ($('cog-impression-tags')) {
     const tags = Array.isArray(imp.tags) ? imp.tags : [];
@@ -4783,11 +5053,12 @@ function renderCognition(snap) {
       || (bot.bot_weather_enabled ? '等待刷新大肥鱼所在地天气…' : '已关闭大肥鱼所在地天气感知');
   }
 
+  if ($('cog-owner-nickname')) $('cog-owner-nickname').value = owner.nickname || '';
   if ($('cog-detail-address')) $('cog-detail-address').value = owner.detail_address || '';
   if ($('cog-user-tz')) $('cog-user-tz').value = owner.timezone || 'Asia/Shanghai';
   if ($('cog-group-vis')) $('cog-group-vis').value = owner.group_location_visibility || 'city';
   if ($('cog-bot-loc')) $('cog-bot-loc').value = bot.location_label || '';
-  if ($('cog-bot-tz')) $('cog-bot-tz').value = bot.timezone || 'America/Los_Angeles';
+  if ($('cog-bot-tz')) $('cog-bot-tz').value = bot.timezone || 'Asia/Shanghai';
   if ($('cog-bot-weather-enabled')) $('cog-bot-weather-enabled').checked = bot.bot_weather_enabled !== false;
 
   const cascader = $('cog-region-cascader');
@@ -4839,6 +5110,7 @@ function renderCognition(snap) {
   const spNorm = (tuning.sleep_reminder_policy === 'respect_memory' || !tuning.sleep_reminder_policy) ? 'default' : tuning.sleep_reminder_policy;
   if ($('cog-tune-reply-len')) $('cog-tune-reply-len').value = rlNorm;
   if ($('cog-tune-sleep-policy')) $('cog-tune-sleep-policy').value = spNorm;
+  if ($('cog-tune-life-influence')) $('cog-tune-life-influence').value = tuning.life_influence || 'gentle';
   if ($('cog-tune-proactive-care')) $('cog-tune-proactive-care').checked = !!tuning.proactive_care;
   if ($('cog-tune-directives')) $('cog-tune-directives').value = tuning.custom_directives || '';
   const pvText = String(snap.prompt_preview_private || '').trim();
@@ -4868,6 +5140,7 @@ async function saveCognitionProfile() {
     const payload = {
       sync_weather: !!$('cog-sync-weather')?.checked,
       owner: {
+        nickname: $('cog-owner-nickname')?.value.trim() || '',
         region_value: $('cog-region-value')?.value.trim() || '',
         detail_address: $('cog-detail-address')?.value.trim() || '',
         timezone: $('cog-user-tz')?.value.trim() || 'Asia/Shanghai',
@@ -4875,7 +5148,7 @@ async function saveCognitionProfile() {
       },
       bot: {
         location_label: $('cog-bot-loc')?.value.trim() || '',
-        timezone: $('cog-bot-tz')?.value.trim() || 'America/Los_Angeles',
+        timezone: $('cog-bot-tz')?.value.trim() || 'Asia/Shanghai',
         bot_weather_enabled: !!$('cog-bot-weather-enabled')?.checked,
       },
       maps: {
@@ -4888,6 +5161,7 @@ async function saveCognitionProfile() {
         warmth: Number($('cog-tune-warmth')?.value || 0),
         reply_length: $('cog-tune-reply-len')?.value || 'default',
         sleep_reminder_policy: $('cog-tune-sleep-policy')?.value || 'default',
+        life_influence: $('cog-tune-life-influence')?.value || 'gentle',
         proactive_care: !!$('cog-tune-proactive-care')?.checked,
         custom_directives: $('cog-tune-directives')?.value.trim() || '',
       },

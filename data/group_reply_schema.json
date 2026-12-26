@@ -31,6 +31,18 @@
       },
       "required": ["service", "action"],
       "additionalProperties": false
+    },
+    "mood_op": {
+      "type": ["object", "null"],
+      "properties": {
+        "mood": { "type": "integer", "minimum": -12, "maximum": 15 },
+        "energy": { "type": "integer", "minimum": -8, "maximum": 8 },
+        "satiety": { "type": "integer", "minimum": -8, "maximum": 10 },
+        "warmth": { "type": "integer", "minimum": -6, "maximum": 12 },
+        "empathy": { "type": "string", "enum": ["none", "caring"] },
+        "reason": { "type": "string" }
+      },
+      "additionalProperties": false
     }
   },
   "required": ["reply", "sticker", "memory_op"],

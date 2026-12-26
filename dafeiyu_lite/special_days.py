@@ -368,18 +368,19 @@ _ARABIC_DATE_RE = re.compile(
 )
 
 
-def _infer_event_name(text: str, cue: str) -> str:
-    """从文本上下文推断简洁清晰的事件名称（如 主人生日 / 佐言生日 / 纪念日）。"""
+def _infer_event_name(text: str, cue: str, *, owner_name: str = "") -> str:
+    """从文本上下文推断简洁清晰的事件名称（如 主人生日 / 某人生日 / 纪念日）。"""
     clean = text.strip()
     if cue in ("生日", "过生日", "破壳日", "诞辰"):
-        # 优先识别主人/佐言/大肥鱼/具体称呼
-        m_sub = re.search(r"(主人|佐言|大肥鱼|我|[\u4e00-\u9fffA-Za-z0-9_]{1,8})(?:的)?(?:阳历|公历|农历|阴历)?(?:生日|过生日|破壳日|诞辰)", clean)
+        # 优先识别主人/大肥鱼/具体称呼
+        m_sub = re.search(r"(主人|大肥鱼|我|[\u4e00-\u9fffA-Za-z0-9_]{1,8})(?:的)?(?:阳历|公历|农历|阴历)?(?:生日|过生日|破壳日|诞辰)", clean)
         if m_sub:
             subj = m_sub.group(1)
             if subj in ("我", "用户", "主人"):
                 return "主人生日"
             return f"{subj}生日"
-        if "主人" in clean or "佐言" in clean:
+        clean_owner = (owner_name or "").strip()
+        if "主人" in clean or (clean_owner and clean_owner in clean):
             return "主人生日"
         return "生日"
     m_anniv = re.search(r"([\u4e00-\u9fffA-Za-z0-9]{1,8}?(?:纪念日|周年))", clean)

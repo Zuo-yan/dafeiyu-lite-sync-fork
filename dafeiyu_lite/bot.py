@@ -133,7 +133,7 @@ class DafeiyuLiteClient(botpy.Client):
         self.owner_private_openid = os.environ.get("QQ_OWNER_PRIVATE_OPENID", "").strip()
         self.owner_group_openid = os.environ.get("QQ_OWNER_GROUP_OPENID", "").strip()
         self.allowed_group_openid = os.environ.get("QQ_GROUP_OPENID", "").strip()
-        self.group_name = os.environ.get("QQ_GROUP_NAME", "过往浮现").strip()
+        self.group_name = os.environ.get("QQ_GROUP_NAME", "默认群聊").strip() or "默认群聊"
         self.media_token = None
 
     async def on_ready(self) -> None:
@@ -177,6 +177,12 @@ class DafeiyuLiteClient(botpy.Client):
                     raise
                 except Exception as err:
                     print(f"Proactive festival watcher error: {type(err).__name__}: {err}", flush=True)
+                try:
+                    await self._check_and_send_proactive_life()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as err:
+                    print(f"Proactive life watcher error: {type(err).__name__}: {err}", flush=True)
                 await asyncio.sleep(float(self.FESTIVAL_POLL_INTERVAL_SEC))
         except asyncio.CancelledError:
             return
@@ -245,6 +251,64 @@ class DafeiyuLiteClient(botpy.Client):
                 results.append({"scope_key": scope_key, "status": "fallback_passive", "reason": reason})
         return results
 
+    async def _check_and_send_proactive_life(self, *, now_utc=None) -> dict | None:
+        """克制主动私聊分享驻地生活趣事（默认关闭；受日上限、免打扰与静默时长保护，失败自动记录降级）。"""
+        if not self.hub.qq_ready or not self.owner_private_openid:
+            return None
+        scope_key = f"private:{self.owner_private_openid}"
+        latest_ts = self.hub.store.latest_turn_time(scope_key)
+        lkw = self.hub._life_context_kwargs()
+        cand = self.hub.life.check_proactive_candidate(
+            user_tz=self.hub.config.user_timezone,
+            latest_owner_turn_ts=latest_ts,
+            now_utc=now_utc,
+            **lkw,
+        )
+        if not cand:
+            return None
+        text = await self.hub.generate_proactive_life_message(cand)
+        try:
+            resp = await self.api.post_c2c_message(openid=self.owner_private_openid, msg_type=0, content=text)
+            if isinstance(resp, dict) and (resp.get("id") or resp.get("timestamp")):
+                msg_id = str(resp.get("id") or "")
+                self.hub.life.record_proactive_result(
+                    today_user=cand["today_user"],
+                    slot_id=cand["slot_id"],
+                    ok=True,
+                    text=text,
+                    now_utc=now_utc,
+                )
+                self.hub.store.append_turn(
+                    scope_key,
+                    role="assistant",
+                    sender_id="dafeiyu",
+                    sender_label="大肥鱼",
+                    msg_id=msg_id,
+                    content=text,
+                )
+                print(f"QQ private proactive life share delivered ({cand['slot_id']})", flush=True)
+                return {"status": "ok", "slot_id": cand["slot_id"], "text": text}
+            reason = "empty_response"
+            self.hub.life.record_proactive_result(
+                today_user=cand["today_user"],
+                slot_id=cand["slot_id"],
+                ok=False,
+                reason=reason,
+                now_utc=now_utc,
+            )
+            return {"status": "fallback", "reason": reason}
+        except Exception as err:
+            reason = f"{type(err).__name__}: {str(err)[:120]}"
+            self.hub.life.record_proactive_result(
+                today_user=cand["today_user"],
+                slot_id=cand["slot_id"],
+                ok=False,
+                reason=reason,
+                now_utc=now_utc,
+            )
+            print(f"QQ private proactive life share fallback ({cand['slot_id']}: {reason})", flush=True)
+            return {"status": "fallback", "reason": reason}
+
     async def _bot_login(self, token) -> None:
         await super()._bot_login(token)
         self.media_token = token
@@ -299,7 +363,7 @@ class DafeiyuLiteClient(botpy.Client):
             scope_type="private",
             scope_name="主人私聊",
             sender_id=sender,
-            sender_label="佐言（主人）",
+            sender_label=self.hub.get_owner_private_label(),
             is_owner=True,
             msg_id=getattr(message, "id", "") or "",
             content=content,
@@ -339,7 +403,7 @@ class DafeiyuLiteClient(botpy.Client):
         if len(content) > 500:
             return
         is_owner = bool(self.owner_group_openid and sender == self.owner_group_openid)
-        sender_label = "佐言" if is_owner else f"群友({sender[-6:]})"
+        sender_label = self.hub.get_owner_display_name() if is_owner else f"群友({sender[-6:]})"
         await self._handle_message(
             message=message,
             scope_key=f"group:{group}",

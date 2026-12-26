@@ -111,12 +111,16 @@ def build_turn_prompt(
     integration_actions_guide: str = "",
     integration_result_note: str = "",
     cognition_note: str = "",
+    owner_name: str = "",
+    allow_mood_op: bool = False,
 ) -> PromptBundle:
     """将人设、隔离边界、记忆、短期上下文、引用和图片状态组装为高可读 Prompt。"""
     sections: list[str] = [persona_text]
 
     # 1. 当前会话与身份边界
-    role_desc = "已确认的唯一主人（佐言）" if is_owner else "普通群友/熟人"
+    clean_owner = (owner_name or "").strip()
+    owner_tag = f"（{clean_owner}）" if (clean_owner and clean_owner != "主人") else ""
+    role_desc = f"已确认的唯一主人{owner_tag}" if is_owner else "普通群友/熟人"
     if scope_type == "private":
         if allow_memory_write:
             scope_line = (
@@ -309,7 +313,7 @@ def build_turn_prompt(
 
     mem_rule = (
         "主动学习、三级记忆分级与纠错规则（Mythos / Opus / Sonnet）："
-        "(1) 值得记住的信息请主动填 action=\"add\"、target_id=null、content=简短自足陈述，并标注 tier（\"mythos\"|\"opus\"|\"sonnet\"）、importance（1~10）与 subject（相关人称如佐言/群友昵称）：\n"
+        "(1) 值得记住的信息请主动填 action=\"add\"、target_id=null、content=简短自足陈述，并标注 tier（\"mythos\"|\"opus\"|\"sonnet\"）、importance（1~10）与 subject（相关人称如主人昵称/群友昵称）：\n"
         "   - mythos（9~10分，极度克制，单作用域上限12条）：仅限主人或核心成员的生日/纪念日（带具体阳历或农历月日）、固定作息、核心身份称呼、雷区/过敏与重大长期约定（未满12条时自动生效；普通喜欢/夸奖勿标 mythos）；\n"
         "   - opus（4~7分，默认层）：主力设备配置、长期项目、常玩游戏、固定消费偏好、稳定群梗与长期习惯，或对方明确说「帮我记住」；\n"
         "   - sonnet（1~3分，真人感小细节）：鲜活有趣的生活小事、刚听的歌/买的小物件/吐槽的细节或近期小计划，适度捕捉让聊天像老朋友一样有温度；\n"
@@ -336,6 +340,14 @@ def build_turn_prompt(
             "把结构清晰、完整的回答放进 1 条完整长文本（[\"完整的一整段回答...\"]），不要拆碎。"
         )
 
+    mood_rule = (
+        "\n动态心境反馈（可选）：可附带 \"mood_op\": {\"mood\": -10~12, \"energy\": -6~6, \"satiety\": -6~8, \"warmth\": -4~10, \"empathy\": \"none|caring\", \"reason\": \"简短中文原因(<=28字)\"}；"
+        "仅在聊天让你真正开心、馋了、轻微傲娇委屈或察觉对方累/难过/吐槽倒霉事需要暖心陪伴（empathy=\"caring\"）时填写，平淡闲聊可省略。"
+        "注意区分「对方吐槽外部烦心事（应填 empathy=\"caring\" 安慰而非自己委屈）」与「直接夸你/嫌弃你」。"
+        if allow_mood_op
+        else ""
+    )
+
     sections.append(
         "## 本轮用户消息与输出要求\n"
         f"{sticker_section}\n"
@@ -345,7 +357,7 @@ def build_turn_prompt(
         "请只输出一个合法 JSON 对象（不要加额外前后缀说明），严格匹配字段：\n"
         "{\"reply\": [\"第一条气泡（正经长答时只放1条完整长文）\"], \"sticker\": \"\", \"memory_op\": {\"action\": \"none|add|update\", \"target_id\": null, \"content\": \"\"}}\n"
         f"{PLAIN_TEXT_RULE}\n"
-        f"记忆规则：{mem_rule}"
+        f"记忆规则：{mem_rule}{mood_rule}"
     )
 
     return PromptBundle(prompt_text="\n\n".join(sections), schema=schema)
@@ -377,6 +389,7 @@ def build_delta_turn_prompt(
     integration_actions_guide: str = "",
     integration_result_note: str = "",
     cognition_note: str = "",
+    allow_mood_op: bool = False,
 ) -> PromptBundle:
     """同热窗口第 2~N 轮增量瘦身提示词：只发动态变化量，避免人设与历史对话叠罗汉。"""
     lines: list[str] = []
@@ -478,12 +491,17 @@ def build_delta_turn_prompt(
         if allow_memory_write
         else "本轮禁写记忆，action 必须为 \"none\""
     )
+    mood_delta_hint = (
+        "；情绪明显波动或对方难过/疲惫需安慰时可附可选 mood_op({mood,energy,satiety,warmth,empathy:\"none|caring\",reason})，平淡时省略"
+        if allow_mood_op
+        else ""
+    )
     lines.append(f"【当前消息（{sender_label}）】{current_text}")
     lines.append(
         "沿用人设与前文约定（回复正文禁止输出 http:// 或 https:// 裸链接），仅输出合法 JSON："
         "{\"reply\": [\"气泡（闲聊自然分1~3条或单条饱满，正经问答仅1条完整长文）\"], "
         "\"sticker\": \"\", \"memory_op\": {\"action\": \"none|add|update\", \"target_id\": null, \"content\": \"\"}}"
-        f"（记忆：{mem_hint}）。"
+        f"（记忆：{mem_hint}{mood_delta_hint}）。"
         f"{PLAIN_TEXT_RULE_SHORT}"
     )
     return PromptBundle(prompt_text="\n".join(lines), schema=schema)
@@ -652,6 +670,47 @@ def extract_integration_op(raw_text: str) -> dict | None:
         "service": service,
         "action": action,
         "params": params if isinstance(params, dict) else {},
+    }
+
+
+def extract_mood_op(raw_text: str) -> dict | None:
+    """从模型原始 JSON 响应中安全提取可选的语义 mood_op（服务端硬钳位防崩坏，无则返回 None）。"""
+    try:
+        data = _extract_json_object(raw_text)
+    except Exception:
+        return None
+    raw_op = data.get("mood_op")
+    if not isinstance(raw_op, dict):
+        return None
+
+    def _int_clamp(key: str, lo: int, hi: int) -> int:
+        val = raw_op.get(key)
+        if isinstance(val, bool) or val is None:
+            return 0
+        try:
+            num = int(round(float(val)))
+        except (TypeError, ValueError):
+            return 0
+        return max(lo, min(hi, num))
+
+    d_mood = _int_clamp("mood", -12, 15)
+    d_energy = _int_clamp("energy", -8, 8)
+    d_satiety = _int_clamp("satiety", -8, 10)
+    d_warmth = _int_clamp("warmth", -6, 12)
+    empathy = str(raw_op.get("empathy") or "none").strip().lower()
+    if empathy not in ("none", "caring"):
+        empathy = "none"
+    reason = str(raw_op.get("reason") or "").strip()[:60]
+
+    if d_mood == 0 and d_energy == 0 and d_satiety == 0 and d_warmth == 0 and empathy == "none" and not reason:
+        return None
+    return {
+        "mood": d_mood,
+        "energy": d_energy,
+        "satiety": d_satiety,
+        "warmth": d_warmth,
+        "empathy": empathy,
+        "reason": reason,
     }
 
 

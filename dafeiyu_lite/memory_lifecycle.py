@@ -480,17 +480,18 @@ class MemoryConsolidator:
         }
 
     @staticmethod
-    def build_tier_classification_prompt(memories: Sequence[MemoryRecord]) -> str:
+    def build_tier_classification_prompt(memories: Sequence[MemoryRecord], *, owner_name: str = "主人") -> str:
         lines = "\n".join(f"- [#{m.id}] {m.content}" for m in memories)
+        owner_sample = (owner_name or "主人").strip() or "主人"
         return (
             "你是记忆架构分级助手，正在把现有长期记忆全自动分类到三层金字塔（绝不改写原文，只返回分级与主语）。\n"
             "严格只输出一个合法 JSON 对象（无 markdown 围栏）：\n"
-            '{"items": [{"id": 1, "tier": "mythos|opus|sonnet", "importance": 5, "subject": "佐言"}]}\n\n'
+            f'{{"items": [{{"id": 1, "tier": "mythos|opus|sonnet", "importance": 5, "subject": "{owner_sample}"}}]}}\n\n'
             "严格分级标准（请极度克制 mythos 数量）：\n"
             "1. mythos（9~10分，极度克制，整批通常仅 0~4 条，宁缺毋滥）：仅限高价值核心锚点——生日/纪念日（带具体日期）、固定作息规律（如夜班/睡眠时间）、核心身份关系与关键称呼、绝不可违反的雷区/过敏/硬性规则。普通表白、夸奖、泛泛的「喜欢某人/某物」或普通偏好严禁标为 mythos，应归入 opus 或 sonnet。\n"
             "2. opus（4~7分，主力稳定层）：电脑/手机/耳机/网络等主力设备配置、长期在做的项目、常玩游戏、固定消费与饮食习惯、稳定人物关系与长期群梗。\n"
             "3. sonnet（1~3分，日常小细节与人情味）：一次性的小吐槽、某次购买小物件/皮肤、听歌/刷视频感受、临时想法/计划或有趣的生活小习惯。\n"
-            "4. subject：该记忆主要关于谁（如「佐言」「没事勿扰」「群友(5799A3)」「大肥鱼」，多人共享或不确定留空字符串 \"\"）。\n\n"
+            f'4. subject：该记忆主要关于谁（如「{owner_sample}」「群友昵称」「大肥鱼」，多人共享或不确定留空字符串 ""）。\n\n'
             f"## 待分级记忆清单\n{lines}"
         )
 
@@ -558,7 +559,10 @@ class MemoryConsolidator:
         for start in range(0, len(targets), batch_size):
             batch = targets[start : start + batch_size]
             allowed = {m.id for m in batch}
-            prompt = self.build_tier_classification_prompt(batch)
+            prompt = self.build_tier_classification_prompt(
+                batch,
+                owner_name=hub.get_owner_display_name() if hasattr(hub, "get_owner_display_name") else "主人",
+            )
             raw_text, ret_model, _lat, _usage = await hub.backend.complete_text(
                 scope_key=f"classify:{scope_key}",
                 prompt_text=prompt,

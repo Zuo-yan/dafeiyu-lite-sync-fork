@@ -732,6 +732,139 @@
           </div>
         </div>
 
+        <!-- 中部：大肥鱼的此刻生活（随驻地当地时间 · 今日趣事时间轴 · 动态心境 · 互动投喂） -->
+        <div class="card life-card" id="cog-life-card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">
+                <span>大肥鱼的此刻生活</span>
+                <span id="life-clock-badge" class="badge gemini tabular">驻地 --:--</span>
+                <span id="life-mood-badge" class="badge ok">惬意在线</span>
+              </h2>
+              <div id="life-meta-desc" class="card-desc">按大肥鱼所在驻地当地时间演化日常、趣事与温和心情，并按你的性格微调自然融入聊天。</div>
+            </div>
+            <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
+              <label class="mem-pin-check" title="关闭后仅暂停生活与心情注入，不影响基础人设">
+                <input id="life-enabled" type="checkbox" checked />
+                <span>开启生活引擎</span>
+              </label>
+              <button id="btn-life-reroll" class="btn btn-secondary btn-sm" type="button">换一份日程</button>
+              <button id="btn-life-llm-enrich" class="btn btn-primary btn-sm" type="button">AI 写今日趣事</button>
+            </div>
+          </div>
+
+          <div class="life-grid">
+            <!-- 左侧：此刻活动、四维心境、一键互动、梦境与主动私聊设置 -->
+            <div class="life-status-col">
+              <div class="life-now-box">
+                <div class="row-between" style="gap:8px; flex-wrap:wrap;">
+                  <span id="life-now-slot" class="badge gemini">此刻正在</span>
+                  <span id="life-now-weather" class="life-weather-tag">驻地实时天气同步中</span>
+                </div>
+                <div id="life-now-activity" class="life-now-activity">正在读取大肥鱼此刻的日常…</div>
+                <div id="life-now-story" class="life-now-story"></div>
+              </div>
+
+              <div class="life-vitals-grid">
+                <div class="life-vital-item">
+                  <div class="row-between"><span class="life-vital-lbl">心情</span><strong id="life-val-mood" class="tabular">76</strong></div>
+                  <div class="life-meter"><div id="life-bar-mood" class="life-meter-fill tone-mood" style="width:76%;"></div></div>
+                </div>
+                <div class="life-vital-item">
+                  <div class="row-between"><span class="life-vital-lbl">精力</span><strong id="life-val-energy" class="tabular">78</strong></div>
+                  <div class="life-meter"><div id="life-bar-energy" class="life-meter-fill tone-energy" style="width:78%;"></div></div>
+                </div>
+                <div class="life-vital-item">
+                  <div class="row-between"><span class="life-vital-lbl">饱食度</span><strong id="life-val-satiety" class="tabular">72</strong></div>
+                  <div class="life-meter"><div id="life-bar-satiety" class="life-meter-fill tone-satiety" style="width:72%;"></div></div>
+                </div>
+                <div class="life-vital-item">
+                  <div class="row-between"><span class="life-vital-lbl">陪伴感</span><strong id="life-val-warmth" class="tabular">75</strong></div>
+                  <div class="life-meter"><div id="life-bar-warmth" class="life-meter-fill tone-warmth" style="width:75%;"></div></div>
+                </div>
+              </div>
+
+              <div class="life-interact-bar" id="life-interact-bar">
+                <button type="button" class="btn btn-secondary btn-sm" data-life-act="feed_rice">🍚 投喂大白饭</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-life-act="feed_snack">🍪 塞小零食</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-life-act="praise">✨ 夸夸摸头</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-life-act="nap">💤 哄她小睡</button>
+              </div>
+
+              <div class="life-mood-log-box">
+                <div class="row-between" style="gap:8px;">
+                  <span class="life-mood-log-title">近期心情变动手账</span>
+                  <span id="life-mood-log-hint" class="muted" style="font-size:11.5px;">随聊天语境与互动实时演化</span>
+                </div>
+                <ul id="life-mood-history-list" class="life-mood-history-list">
+                  <li class="life-mood-empty">聊几句或点上方按钮互动后，这里会记录大肥鱼每次心情波动的原因~</li>
+                </ul>
+              </div>
+
+              <div class="life-dream-box">
+                <div class="life-dream-title">昨晚的梦境与小记</div>
+                <div id="life-dream-note" class="life-dream-text">正在翻看枕边梦境本…</div>
+                <div id="life-yesterday-note" class="life-yesterday-text" hidden></div>
+              </div>
+
+              <details class="advanced-fold">
+                <summary class="advanced-fold-summary">
+                  <span>主动私聊分享生活趣事</span>
+                  <span id="life-proactive-badge" class="badge">默认关闭</span>
+                </summary>
+                <div class="advanced-fold-body cognition-form-stack">
+                  <label class="mem-pin-check">
+                    <input id="life-proactive-enabled" type="checkbox" />
+                    <span>允许大肥鱼在当地日常节点主动发 1 句 QQ 私聊分享趣事</span>
+                  </label>
+                  <div class="spacetime-form-grid">
+                    <div>
+                      <label class="field-label" for="life-proactive-max">每日最多主动次数</label>
+                      <select id="life-proactive-max" class="select">
+                        <option value="1" selected>每天最多 1 次（克制）</option>
+                        <option value="2">每天最多 2 次</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label class="field-label" for="life-proactive-idle">至少静默多久后才搭话</label>
+                      <select id="life-proactive-idle" class="select">
+                        <option value="3">静默满 3 小时</option>
+                        <option value="4" selected>静默满 4 小时（推荐）</option>
+                        <option value="6">静默满 6 小时</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="spacetime-form-grid">
+                    <div>
+                      <label class="field-label" for="life-quiet-start">主人免打扰开始（小时）</label>
+                      <input id="life-quiet-start" class="input tabular" type="number" min="0" max="23" value="9" />
+                    </div>
+                    <div>
+                      <label class="field-label" for="life-quiet-end">主人免打扰结束（小时）</label>
+                      <input id="life-quiet-end" class="input tabular" type="number" min="0" max="23" value="17" />
+                    </div>
+                  </div>
+                  <div class="row-between" style="gap:8px; flex-wrap:wrap;">
+                    <span id="life-proactive-status" class="card-desc">默认关闭；按主人所在时区自动避开免打扰时段，无主动权限时自动降级。</span>
+                    <button id="btn-life-save-settings" class="btn btn-primary btn-sm" type="button">保存生活设置</button>
+                  </div>
+                </div>
+              </details>
+            </div>
+
+            <!-- 右侧：驻地今日生活时间轴 -->
+            <div class="life-timeline-col">
+              <div class="row-between" style="gap:8px; margin-bottom:10px;">
+                <strong id="life-tl-heading" class="life-tl-heading">今日生活时间轴</strong>
+                <span id="life-day-tag" class="badge tabular">--</span>
+              </div>
+              <ol id="life-timeline-list" class="life-timeline-list">
+                <li class="empty-state">正在加载今日时间轴…</li>
+              </ol>
+            </div>
+          </div>
+        </div>
+
         <!-- 下方双栏配置区：左栏主人档案/住址/地图 API，右栏性格与互动调教 -->
         <div class="cognition-workbench">
           <!-- 左栏：统一住址、双地天气与双渠道地图 API -->
@@ -745,6 +878,11 @@
             </div>
 
             <div class="cognition-form-stack">
+              <div>
+                <label class="field-label" for="cog-owner-nickname">主人显示名（用于聊天记录、记忆主语与试聊沙箱）</label>
+                <input id="cog-owner-nickname" class="input" type="text" maxlength="40" placeholder="留空默认显示「主人」，填入昵称后按你的称呼动态展示" />
+              </div>
+
               <div>
                 <label class="field-label">常驻地区</label>
                 <div id="cog-region-cascader" class="world-cascader" data-wc-url="/api/cognition/regions" data-wc-value="" data-wc-exclude-sync="true">
@@ -794,12 +932,12 @@
 
               <div class="cognition-form-stack">
                 <div>
-                  <label class="field-label" for="cog-bot-loc">大肥鱼所在位置</label>
-                  <input id="cog-bot-loc" class="input" type="text" maxlength="80" placeholder="美国俄勒冈州 The Dalles" />
+                  <label class="field-label" for="cog-bot-loc">大肥鱼所在位置（机房 / 驻地城市，改后生活轴自动切换）</label>
+                  <input id="cog-bot-loc" class="input" type="text" maxlength="80" placeholder="例如：日本东京 / 新加坡 / 美国俄勒冈州 / 上海" />
                 </div>
                 <div>
                   <label class="field-label" for="cog-bot-tz">大肥鱼所在时区</label>
-                  <input id="cog-bot-tz" class="input tabular" type="text" placeholder="America/Los_Angeles" />
+                  <input id="cog-bot-tz" class="input tabular" type="text" placeholder="例如：Asia/Shanghai 或 America/Los_Angeles" />
                 </div>
               </div>
               <label class="mem-pin-check">
@@ -923,6 +1061,15 @@
                     <option value="gentle">非夜班时轻声提醒</option>
                   </select>
                 </div>
+              </div>
+
+              <div>
+                <label class="field-label" for="cog-tune-life-influence">生活与动态心情对聊天的影响（与上方性格微调融合）</label>
+                <select id="cog-tune-life-influence" class="select">
+                  <option value="gentle" selected>轻度自然融合（性格微调管底色，心情自然流露，正事优先 · 推荐）</option>
+                  <option value="vivid">生动入戏（更鲜明表达此刻心情并主动分享当地生活趣事）</option>
+                  <option value="off">仅面板展示（不把生活与心情写入聊天提示词）</option>
+                </select>
               </div>
 
               <label class="mem-pin-check">
@@ -1260,12 +1407,12 @@
             <div class="spacetime-form-grid">
               <div>
                 <label class="field-label" for="gr-bot-loc">机器人所在地点</label>
-                <input id="gr-bot-loc" class="input" type="text" maxlength="80" placeholder="例如：美国俄勒冈州 The Dalles（Google Cloud us-west1 机房）" />
+                <input id="gr-bot-loc" class="input" type="text" maxlength="80" placeholder="例如：日本东京 / 新加坡 / 美国俄勒冈州 / 上海" />
               </div>
               <div>
                 <label class="field-label" for="gr-bot-tz-preset">机器人 IANA 时区</label>
                 <select id="gr-bot-tz-preset" class="select"></select>
-                <input id="gr-bot-tz" hidden class="input tabular custom-timezone" aria-label="机器人自定义 IANA 时区" type="text" placeholder="例如：America/Los_Angeles" />
+                <input id="gr-bot-tz" hidden class="input tabular custom-timezone" aria-label="机器人自定义 IANA 时区" type="text" placeholder="例如：Asia/Shanghai 或 America/Los_Angeles" />
               </div>
               <div>
                 <label class="field-label" for="gr-user-loc">群友 / 主人所在地点</label>
@@ -1349,11 +1496,10 @@
           <div class="row" style="margin-bottom:12px;">
             <select aria-label="试聊作用域" id="sb-scope" class="select" style="max-width:250px;">
               <option value="sandbox:group">独立试聊群（不污染主群记忆）</option>
-              <option value="group:guowang_fuxian">过往浮现群（使用真实群上下文）</option>
               <option value="private:sandbox">独立私聊试聊</option>
             </select>
             <select aria-label="发送身份" id="sb-owner" class="select" style="max-width:155px;">
-              <option value="true">身份：主人佐言</option>
+              <option id="sb-owner-opt" value="true">身份：主人</option>
               <option value="false">身份：普通群友</option>
             </select>
             <label class="row" style="gap:6px; cursor:pointer; font-size:13px; color:var(--text-soft);">
