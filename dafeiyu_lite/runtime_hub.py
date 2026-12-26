@@ -41,9 +41,11 @@ from .config import AppConfig, clamp_setting
 from .decision_client import GeminiDecisionClient, PreflightDecision
 from .dynamic_router import (
     DynamicRoutePlan,
+    VALID_AUTO_STRATEGIES,
     VALID_DYNAMIC_MODES,
     VALID_EFFORT_TARGETS,
     decide_dynamic_model,
+    resolve_auto_balanced_tiers,
 )
 from .embedding_client import GeminiEmbeddingClient, content_sha1
 from .guardrails import QuotaSnapshot, RateLimiter
@@ -157,6 +159,7 @@ class RuntimeHub:
             ),
         )
         self._last_integration_refresh: float = 0.0
+        self._last_catalog_refresh: float = 0.0
         self._lifecycle_lock = asyncio.Lock()
         self._lifecycle_task: asyncio.Task[None] | None = None
         self._compact_pending_tasks: dict[str, asyncio.Task[None]] = {}
@@ -339,6 +342,15 @@ class RuntimeHub:
                 await self.integrations.refresh_ambient_caches()
             except Exception as err:
                 logger.warning("后台刷新第三方集成缓存跳过: %s", err)
+        if (ts - self._last_catalog_refresh) >= 21600.0 and isinstance(self.backend, AgyAcpBackend):
+            if self._started and not self.limiter.lock.locked():
+                self._last_catalog_refresh = ts
+                try:
+                    refreshed = await self.backend.refresh_catalog()
+                    if refreshed:
+                        self.agy_model_catalog = filter_and_sort_models(refreshed)
+                except Exception as err:
+                    logger.debug("后台刷新 ACP 模型目录跳过: %s", err)
         max_age_sec = max(1, int(self.config.window_max_age_hours)) * 3600.0
         idle_sec = max(1, int(self.config.compact_idle_minutes)) * 60.0
         async with self._lifecycle_lock:
@@ -957,6 +969,14 @@ class RuntimeHub:
         async with self.limiter.lock:
             _, snap = await self.backend.check_quota(force=True)
             self.last_quota = snap
+            if isinstance(self.backend, AgyAcpBackend):
+                try:
+                    refreshed = await self.backend.refresh_catalog()
+                    if refreshed:
+                        self.agy_model_catalog = filter_and_sort_models(refreshed)
+                        self._last_catalog_refresh = time.time()
+                except Exception:
+                    pass
             return snap
 
     async def reset_sessions(self, scope_key: str = "") -> None:
@@ -1925,6 +1945,14 @@ class RuntimeHub:
             }
             for mid, (until, reason) in self._model_cooldowns.items()
         ]
+        live_catalog = self.agy_model_catalog or (
+            self.backend.model_catalog if isinstance(self.backend, AgyAcpBackend) else {}
+        )
+        auto_tiers = resolve_auto_balanced_tiers(
+            live_catalog,
+            base_model=self.config.agy_model,
+            default_effort=self.config.dynamic_standard_effort or "medium",
+        )
         return {
             "enabled": self.config.model_routing_enabled,
             "primary": self.config.agy_model,
@@ -1938,7 +1966,13 @@ class RuntimeHub:
             "active_cooldowns": cooldowns,
             "dynamic": {
                 "mode": self.config.dynamic_routing_mode,
-                "effort_enabled": self.config.dynamic_effort_enabled,
+                "auto_strategy": "balanced",
+                "auto_resolved": {
+                    k: {"model": mid, "label": self._model_display_name(mid)}
+                    for k, mid in auto_tiers.items()
+                },
+                "effort_enabled": True if self.config.dynamic_routing_mode == "auto" else self.config.dynamic_effort_enabled,
+                "effort_locked": self.config.dynamic_routing_mode == "auto",
                 "deep_model": self.config.dynamic_deep_model,
                 "deep_model_label": self._model_display_name(self.config.dynamic_deep_model) if self.config.dynamic_deep_model else "",
                 "deep_threshold": self.config.dynamic_deep_threshold,
@@ -1976,8 +2010,12 @@ class RuntimeHub:
                 if m_val not in VALID_DYNAMIC_MODES:
                     raise ValueError(f"不支持的动态路由模式：{m_val}")
                 self.config.dynamic_routing_mode = m_val
+            if "auto_strategy" in dyn:
+                self.config.dynamic_auto_strategy = "balanced"
             if "effort_enabled" in dyn:
-                self.config.dynamic_effort_enabled = bool(dyn["effort_enabled"])
+                self.config.dynamic_effort_enabled = True if self.config.dynamic_routing_mode == "auto" else bool(dyn["effort_enabled"])
+            elif self.config.dynamic_routing_mode == "auto":
+                self.config.dynamic_effort_enabled = True
             for f_name, d_key, label_cn in (
                 ("dynamic_deep_model", "deep_model", "正经任务强模型"),
                 ("quota_saver_model", "quota_saver_model", "低额度省电模型"),
@@ -2414,7 +2452,10 @@ class RuntimeHub:
                     allow_native_search = bool(self.config.web_search_enabled and self.config.backend == "agy_acp")
                     want_dynamic_d2 = bool(
                         self.config.backend == "agy_acp"
-                        and str(self.config.dynamic_routing_mode or "fixed").strip().lower() in ("dual", "auto")
+                        and (
+                            str(self.config.dynamic_routing_mode or "fixed").strip().lower() in ("dual", "auto")
+                            or bool(self.config.dynamic_effort_enabled)
+                        )
                     )
                     preflight_dec = PreflightDecision(used=False)
                     suggest_web_search = False
@@ -2491,6 +2532,9 @@ class RuntimeHub:
                             d2_used=bool(preflight_dec.used),
                             d2_complexity=preflight_dec.task_complexity,
                             d2_confidence=preflight_dec.complexity_confidence,
+                            d2_effort=preflight_dec.thinking_effort,
+                            d2_effort_confidence=preflight_dec.effort_confidence,
+                            auto_strategy=self.config.dynamic_auto_strategy,
                             dynamic_effort_enabled=bool(self.config.dynamic_effort_enabled),
                             deep_model=self.config.dynamic_deep_model,
                             deep_threshold=float(self.config.dynamic_deep_threshold),
@@ -2737,6 +2781,18 @@ class RuntimeHub:
                             reset_prompt = True
                             err_brief = f"{type(model_err).__name__}: {model_err}" if str(model_err) else type(model_err).__name__
                             attempt_errors.append(f"{cand_model}({err_brief[:120]})")
+                            # 若模型下架或目录变动导致调用失败，立即静默重拉最新 ACP 目录以便后续自动适配
+                            err_low = err_brief.lower()
+                            if isinstance(self.backend, AgyAcpBackend) and any(
+                                kw in err_low for kw in ("未提供模型", "not found", "deprecated", "unsupported model", "invalid model")
+                            ):
+                                try:
+                                    refreshed = await self.backend.refresh_catalog()
+                                    if refreshed:
+                                        self.agy_model_catalog = filter_and_sort_models(refreshed)
+                                        self._last_catalog_refresh = time.time()
+                                except Exception:
+                                    pass
                             if self.config.backend == "agy_acp" and self.config.model_cooldown_sec > 0:
                                 self._model_cooldowns[cand_model] = (
                                     time.monotonic() + self.config.model_cooldown_sec,

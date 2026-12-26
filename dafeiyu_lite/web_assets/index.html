@@ -345,36 +345,182 @@
           </div>
         </div>
 
-        <!-- 子面板 1：主模型与容灾路由 -->
+        <!-- 子面板 1：主模型与容灾路由（模式驱动工作台） -->
         <div id="models-sub-dispatch" class="models-subpanel active" role="tabpanel">
-          <div class="overview-grid">
-            <div class="card model-dispatch-card">
-              <div class="card-header">
-                <div>
-                  <h2 class="card-title">模型调度矩阵</h2>
-                  <div class="card-desc">选择官方协议、模型家族与推理档位</div>
+          <!-- 1. 调度工作台主卡：先选协议与模式，下方自动切换专属槽位画布 -->
+          <div class="card dispatch-workbench-card">
+            <div class="dispatch-workbench-head">
+              <div class="dispatch-head-title">
+                <div class="row" style="gap:8px; flex-wrap:wrap;">
+                  <h2 class="card-title">模型调度工作台</h2>
+                  <span id="dyn-status-badge" class="badge">固定单模型</span>
                 </div>
-                <button id="btn-reset-sessions" class="btn btn-secondary btn-sm" type="button">重置会话</button>
+                <div class="card-desc">先选调度模式，再点槽位卡挑选模型；所有改动在底部一键保存生效</div>
               </div>
-
-              <div id="backend-pills" class="backend-pills"></div>
-              <div id="model-matrix"></div>
-
-              <div class="switch-bar">
-                <div id="switch-summary" class="switch-summary">正在加载可用模型...</div>
-                <button id="btn-switch-backend" class="btn btn-primary" type="button" disabled>立即热切换并持久化</button>
+              <div class="dispatch-head-actions">
+                <div id="backend-pills" class="backend-pills compact" role="group" aria-label="运行协议"></div>
+                <button id="btn-reset-sessions" class="btn btn-secondary btn-sm" type="button">重置会话</button>
               </div>
             </div>
 
-            <div class="card failover-panel">
-              <div class="routing-box">
-                <div class="row-between" style="margin-bottom:12px;">
+            <!-- 三大调度模式一级切换台 -->
+            <div class="dyn-mode-grid" id="dyn-mode-group" role="radiogroup" aria-label="模型调度模式">
+              <label class="dyn-mode-card" data-mode-card="fixed">
+                <input type="radio" name="dyn-mode" id="dyn-mode-fixed" value="fixed" checked />
+                <div class="dyn-mode-body">
+                  <div class="dyn-mode-title">
+                    <strong>固定单模型</strong>
+                    <span class="dyn-mode-pill">语感最稳</span>
+                  </div>
+                  <span>全天锁定同一模型家族，100% 保留热窗（可搭配动态思考升降）</span>
+                </div>
+              </label>
+              <label class="dyn-mode-card" data-mode-card="dual">
+                <input type="radio" name="dyn-mode" id="dyn-mode-dual" value="dual" />
+                <div class="dyn-mode-body">
+                  <div class="dyn-mode-title">
+                    <strong>双模型分工</strong>
+                    <span class="dyn-mode-pill rec">推荐</span>
+                  </div>
+                  <span>自定「日常闲聊」与「正经任务」两套模型，遇到重活自动升舱</span>
+                </div>
+              </label>
+              <label class="dyn-mode-card" data-mode-card="auto">
+                <input type="radio" name="dyn-mode" id="dyn-mode-auto" value="auto" />
+                <div class="dyn-mode-body">
+                  <div class="dyn-mode-title">
+                    <strong>全权智能调度</strong>
+                    <span class="dyn-mode-pill ai">最省心</span>
+                  </div>
+                  <span>随账号最新模型目录自动均衡排班，新模型上线自动跟进、全程动态思考</span>
+                </div>
+              </label>
+            </div>
+
+            <div id="dispatch-mode-note" class="dispatch-mode-note" hidden></div>
+
+            <!-- 模式专属槽位画布（由 JS 按模式动态渲染 1 槽 / 2 槽 / 3 档路由策略） -->
+            <div id="dispatch-stage" class="dispatch-stage" aria-live="polite"></div>
+
+            <!-- 动态思考强度条（自动模式下强制常开不可关闭；单模型 / 双模型可自由开关） -->
+            <div id="dispatch-effort-strip" class="dispatch-effort-strip">
+              <label id="dispatch-effort-toggle-wrap" class="dispatch-inline-toggle">
+                <input id="dyn-effort-enabled" type="checkbox" checked />
+                <span class="dispatch-inline-copy">
+                  <strong id="dispatch-effort-title">路由后再按任务难度动态调思考强度（默认中度 Medium）</strong>
+                  <span id="dispatch-effort-desc">先确定本次使用的模型家族，再按该条消息的具体难度自动调低（Low）或调高（High / XHigh）；同家族原地热切保留热窗，关闭则锁死原档</span>
+                </span>
+              </label>
+            </div>
+
+            <!-- 高级调度参数（默认折叠） -->
+            <details id="dispatch-advanced-fold" class="advanced-fold dispatch-adv-fold">
+              <summary class="advanced-fold-summary">
+                <span>高级调度参数（难度思考档位映射 / 升级阈值 / 附图与联网加权）</span>
+                <span class="badge">可选调优</span>
+              </summary>
+              <div class="advanced-fold-body cognition-form-stack">
+                <div class="dyn-effort-grid">
                   <div>
-                    <div class="row" style="gap:8px;">
-                      <h2 class="card-title">容灾路由拓扑</h2>
+                    <label class="field-label" for="dyn-effort-casual">低难度 / 极简互动（调低档）</label>
+                    <select id="dyn-effort-casual" class="select">
+                      <option value="low" selected>Low（推荐 · 秒回省额）</option>
+                      <option value="medium">Medium</option>
+                      <option value="keep">保持模型原档位</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="field-label" for="dyn-effort-standard">普通难度（默认中枢基准）</label>
+                    <select id="dyn-effort-standard" class="select">
+                      <option value="low">Low</option>
+                      <option value="medium" selected>Medium（推荐 · 均衡）</option>
+                      <option value="high">High</option>
+                      <option value="keep">保持模型原档位</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="field-label" for="dyn-effort-deep">高难推理 / 多约束（调高档）</label>
+                    <select id="dyn-effort-deep" class="select">
+                      <option value="medium">Medium</option>
+                      <option value="high" selected>High（推荐 · 强推理）</option>
+                      <option value="xhigh">XHigh（若模型支持）</option>
+                      <option value="keep">保持模型原档位</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="spacetime-form-grid">
+                  <div>
+                    <label class="field-label" for="dyn-deep-threshold">深度任务升级置信度阈值（0.40 ~ 0.95）</label>
+                    <input id="dyn-deep-threshold" class="input tabular" type="number" min="0.40" max="0.95" step="0.02" value="0.68" />
+                  </div>
+                  <div style="display:flex; align-items:flex-end;">
+                    <label class="mem-pin-check" style="margin-bottom:6px;">
+                      <input id="dyn-boost-media-search" type="checkbox" checked />
+                      <span>附图或触发联网查证时保底使用「常规问答」档</span>
+                    </label>
+                  </div>
+                </div>
+                <div class="row-between" style="gap:8px; flex-wrap:wrap;">
+                  <span class="card-desc">决策服务未配置或暂时不可用时，自动用本地规则判断任务复杂度。</span>
+                  <button id="btn-dyn-reset-defaults" class="btn btn-secondary btn-sm" type="button">恢复推荐默认值</button>
+                </div>
+              </div>
+            </details>
+          </div>
+
+          <!-- 2. 独立护栏与容灾区：低额度自动省电 + 容灾路由拓扑 -->
+          <div class="dispatch-lower-grid">
+            <!-- 低额度自动省电护栏 -->
+            <div class="card dispatch-saver-card" id="dispatch-saver-card">
+              <div class="row-between" style="gap:10px;">
+                <div style="min-width:0;">
+                  <div class="row" style="gap:8px; flex-wrap:wrap;">
+                    <h2 class="card-title">低额度自动省电</h2>
+                    <span id="dispatch-saver-badge" class="badge">未开启</span>
+                  </div>
+                  <div class="card-desc">独立护栏 · 任意调度模式均生效，池余量偏低时自动压低思考档或借道</div>
+                </div>
+                <label class="toggle-switch" title="开启或关闭低额度自动省电">
+                  <input type="checkbox" aria-label="启用低额度自动省电" id="dyn-saver-enabled" />
+                  <span class="toggle-slider"></span>
+                </label>
+              </div>
+
+              <div id="dispatch-saver-body" class="dispatch-saver-body" hidden>
+                <div class="dispatch-saver-fields">
+                  <div>
+                    <label class="field-label" for="dyn-saver-threshold">省电触发阈值（当前池 5h 或本周剩余 ≤）</label>
+                    <select id="dyn-saver-threshold" class="select">
+                      <option value="10">≤ 10%（临近见底时省电）</option>
+                      <option value="15">≤ 15%</option>
+                      <option value="20" selected>≤ 20%（推荐平衡）</option>
+                      <option value="25">≤ 25%</option>
+                      <option value="30">≤ 30%（较早开启省电）</option>
+                      <option value="40">≤ 40%（保守续航）</option>
+                    </select>
+                  </div>
+                  <div>
+                    <span class="field-label">省电目标模型（可选）</span>
+                    <div id="dispatch-saver-slot"></div>
+                  </div>
+                </div>
+                <label class="mem-pin-check" style="margin-top:10px;">
+                  <input id="dyn-saver-cross-pool" type="checkbox" checked />
+                  <span>允许切往指定省电模型或借道余量充裕的另一模型池（关闭则仅压低当前模型思考档至 Low，保持一致语感）</span>
+                </label>
+              </div>
+            </div>
+
+            <!-- 容灾路由拓扑 & 执勤脉搏 -->
+            <div class="card failover-panel" id="dispatch-failover-card">
+              <div class="routing-box">
+                <div class="row-between" style="margin-bottom:12px; gap:10px;">
+                  <div style="min-width:0;">
+                    <div class="row" style="gap:8px; flex-wrap:wrap;">
+                      <h2 class="card-title">容灾路由与执勤脉搏</h2>
                       <span id="rt-status-badge" class="badge ok">已开启</span>
                     </div>
-                    <div class="muted" style="margin-top:3px;">主模型超时、报错或额度池触线时，自动按链路回退并短熔断冷却</div>
+                    <div class="muted" style="margin-top:3px;">主模型超时、报错或额度池 0% 耗尽时，自动按链路跨池接管并短熔断冷却</div>
                   </div>
                   <label class="toggle-switch" title="开启或关闭自动容灾路由">
                     <input type="checkbox" aria-label="启用自动容灾路由" id="rt-enabled" checked />
@@ -385,19 +531,7 @@
                 <div id="rt-chain-visual" class="routing-chain"></div>
                 <div id="rt-cooldown-bar" class="routing-cooldowns" style="display:none;"></div>
 
-                <div class="routing-controls">
-                  <div>
-                    <label class="field-label" for="rt-fallback-1">一级备选（跨池首选）</label>
-                    <select id="rt-fallback-1" class="select"></select>
-                  </div>
-                  <div>
-                    <label class="field-label" for="rt-fallback-2">二级保底模型</label>
-                    <select id="rt-fallback-2" class="select"></select>
-                  </div>
-                  <div class="row" style="align-self:end;">
-                    <button id="btn-save-routing" class="btn btn-secondary" type="button">保存路由链</button>
-                  </div>
-                </div>
+                <div id="dispatch-fallback-slots" class="dispatch-fallback-slots"></div>
 
                 <div class="routing-health-panel" aria-label="链路执勤脉搏">
                   <div class="routing-health-head">
@@ -431,140 +565,16 @@
             </div>
           </div>
 
-          <div class="card" id="dyn-routing-card" style="margin-top:16px;">
-            <div class="card-header">
-              <div>
-                <div class="row" style="gap:8px; flex-wrap:wrap;">
-                  <h2 class="card-title">智能动态调度与低额度省电</h2>
-                  <span id="dyn-status-badge" class="badge">固定单模型</span>
-                </div>
-                <div class="card-desc">决策模型在同一次请求中判断任务复杂度、筛选记忆。可按任务切换模型或思考强度，在额度偏低时自动降档。</div>
-              </div>
-              <button id="btn-save-dynamic-routing" class="btn btn-primary btn-sm" type="button">保存动态调度</button>
+          <!-- 3. 整页统一保存浮动条 -->
+          <div id="dispatch-save-bar" class="dispatch-save-bar" role="region" aria-label="模型调度保存控制">
+            <div class="dispatch-save-info">
+              <span class="dispatch-save-dot" aria-hidden="true"></span>
+              <span id="dispatch-save-summary" class="dispatch-save-summary">正在加载模型调度配置…</span>
             </div>
-
-            <div class="dyn-mode-grid" id="dyn-mode-group" role="radiogroup" aria-label="模型动态调度模式">
-              <label class="dyn-mode-card">
-                <input type="radio" name="dyn-mode" id="dyn-mode-fixed" value="fixed" checked />
-                <div class="dyn-mode-body">
-                  <strong>固定单模型</strong>
-                  <span>全部对话统一使用上方主力模型，经典稳定零切换（仍可单独开启低额度省电）</span>
-                </div>
-              </label>
-              <label class="dyn-mode-card">
-                <input type="radio" name="dyn-mode" id="dyn-mode-dual" value="dual" />
-                <div class="dyn-mode-body">
-                  <strong>双模型分工（推荐）</strong>
-                  <span>日常闲聊用上方主模型，遇到代码/分析/长文等正经任务自动升舱至强模型</span>
-                </div>
-              </label>
-              <label class="dyn-mode-card">
-                <input type="radio" name="dyn-mode" id="dyn-mode-auto" value="auto" />
-                <div class="dyn-mode-body">
-                  <strong>全权决策动态调优</strong>
-                  <span>按任务复杂度，从账号可用的模型与思考档位中选择</span>
-                </div>
-              </label>
+            <div class="dispatch-save-actions">
+              <button id="btn-dispatch-discard" class="btn btn-secondary btn-sm" type="button" hidden>放弃修改</button>
+              <button id="btn-dispatch-apply" class="btn btn-primary" type="button" disabled>已是当前配置</button>
             </div>
-
-            <div id="dyn-routing-body" class="dyn-section-box" style="margin-top:14px;">
-              <div class="grid-2" style="gap:12px;">
-                <div>
-                  <label class="field-label" for="dyn-deep-model">正经任务强模型（深度任务自动升舱）</label>
-                  <select id="dyn-deep-model" class="select"></select>
-                </div>
-                <div style="display:flex; align-items:flex-end;">
-                  <label class="mem-pin-check" style="margin-bottom:6px;">
-                    <input id="dyn-effort-enabled" type="checkbox" checked />
-                    <span>开启动态思考强度（同家族 Low ⇄ Medium ⇄ High 自动调节并保留热窗）</span>
-                  </label>
-                </div>
-              </div>
-            </div>
-
-            <div class="dyn-section-box" style="margin-top:12px;">
-              <div class="row-between" style="gap:10px; flex-wrap:wrap; margin-bottom:10px;">
-                <label class="mem-pin-check">
-                  <input id="dyn-saver-enabled" type="checkbox" />
-                  <strong>低额度自动省电降档（独立护栏 · 任意模式均生效）</strong>
-                </label>
-                <span class="muted" style="font-size:12px;">触发时先自动将思考强度封顶压低至 Low，减少思考消耗</span>
-              </div>
-              <div class="grid-2" style="gap:12px;">
-                <div>
-                  <label class="field-label" for="dyn-saver-threshold">省电触发阈值（当前模型池 5h 或本周剩余 ≤）</label>
-                  <select id="dyn-saver-threshold" class="select">
-                    <option value="10">≤ 10%（临近见底时省电）</option>
-                    <option value="15">≤ 15%</option>
-                    <option value="20" selected>≤ 20%（推荐平衡）</option>
-                    <option value="25">≤ 25%</option>
-                    <option value="30">≤ 30%（较早开启省电）</option>
-                    <option value="40">≤ 40%（保守续航）</option>
-                  </select>
-                </div>
-                <div>
-                  <label class="field-label" for="dyn-saver-model">低额度省电模型（可选，留空自动压低档位或借道富余池）</label>
-                  <select id="dyn-saver-model" class="select"></select>
-                </div>
-              </div>
-              <label class="mem-pin-check" style="margin-top:10px;">
-                <input id="dyn-saver-cross-pool" type="checkbox" checked />
-                <span>允许切往指定省电模型或借道余量充裕的另一模型池（关闭则仅压低当前模型思考档至 Low，保持绝对一致语感）</span>
-              </label>
-            </div>
-
-            <details class="advanced-fold" style="margin-top:12px;">
-              <summary class="advanced-fold-summary">
-                <span>高级调度参数（三档思考强度映射 / 升级阈值 / 看图与联网加权）</span>
-                <span class="badge">可选调优</span>
-              </summary>
-              <div class="advanced-fold-body cognition-form-stack">
-                <div class="dyn-effort-grid">
-                  <div>
-                    <label class="field-label" for="dyn-effort-casual">日常闲聊思考强度</label>
-                    <select id="dyn-effort-casual" class="select">
-                      <option value="low" selected>Low（推荐·秒回省额）</option>
-                      <option value="medium">Medium</option>
-                      <option value="keep">保持模型原档位</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label class="field-label" for="dyn-effort-standard">常规问答思考强度</label>
-                    <select id="dyn-effort-standard" class="select">
-                      <option value="low">Low</option>
-                      <option value="medium" selected>Medium（推荐·均衡）</option>
-                      <option value="high">High</option>
-                      <option value="keep">保持模型原档位</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label class="field-label" for="dyn-effort-deep">深度任务思考强度</label>
-                    <select id="dyn-effort-deep" class="select">
-                      <option value="medium">Medium</option>
-                      <option value="high" selected>High（推荐·强推理）</option>
-                      <option value="xhigh">XHigh（若模型支持）</option>
-                      <option value="keep">保持模型原档位</option>
-                    </select>
-                  </div>
-                </div>
-                <div class="spacetime-form-grid">
-                  <div>
-                    <label class="field-label" for="dyn-deep-threshold">深度任务升级置信度阈值（0.40 ~ 0.95）</label>
-                    <input id="dyn-deep-threshold" class="input tabular" type="number" min="0.40" max="0.95" step="0.02" value="0.68" />
-                  </div>
-                  <div style="display:flex; align-items:flex-end;">
-                    <label class="mem-pin-check" style="margin-bottom:6px;">
-                      <input id="dyn-boost-media-search" type="checkbox" checked />
-                      <span>附图或触发联网查证时保底使用「常规问答」档</span>
-                    </label>
-                  </div>
-                </div>
-                <div class="row-between" style="gap:8px; flex-wrap:wrap;">
-                  <span class="card-desc">决策服务未配置或暂时不可用时，自动用本地规则判断任务复杂度。</span>
-                  <button id="btn-dyn-reset-defaults" class="btn btn-secondary btn-sm" type="button">恢复推荐默认值</button>
-                </div>
-              </div>
-            </details>
           </div>
         </div>
 
@@ -1771,16 +1781,16 @@
             <button id="btn-sb-clear" class="btn btn-secondary btn-sm" type="button">清空当前画布</button>
           </div>
 
-          <div class="row" style="margin-bottom:12px;">
-            <select aria-label="试聊作用域" id="sb-scope" class="select" style="max-width:250px;">
+          <div class="sb-toolbar">
+            <select aria-label="试聊作用域" id="sb-scope" class="select">
               <option value="sandbox:group">独立试聊群（不污染主群记忆）</option>
               <option value="private:sandbox">独立私聊试聊</option>
             </select>
-            <select aria-label="发送身份" id="sb-owner" class="select" style="max-width:155px;">
+            <select aria-label="发送身份" id="sb-owner" class="select">
               <option id="sb-owner-opt" value="true">身份：主人</option>
               <option value="false">身份：普通群友</option>
             </select>
-            <label class="row" style="gap:6px; cursor:pointer; font-size:13px; color:var(--text-soft);">
+            <label class="sb-persist-toggle">
               <input type="checkbox" id="sb-persist" checked />
               <span id="sb-persist-label">保留沙箱多轮上下文</span>
             </label>
@@ -1800,16 +1810,21 @@
                 <span id="sb-img-name"></span>
                 <button id="btn-sb-rm-img" class="btn btn-ghost btn-sm" type="button" style="padding:2px 6px;">移除</button>
               </div>
-              <div class="row">
+              <div class="sb-composer-box">
                 <input id="sb-image" type="file" accept=".jpg,.jpeg,.png,.gif,.webp" style="display:none;" />
-                <button id="btn-sb-pick-img" class="btn btn-secondary" type="button" title="附带图片或直接在输入框 Ctrl+V 粘贴">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                    <rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m21 15-4.5-4.5L7 20"/>
-                  </svg>
-                  <span>图片</span>
-                </button>
-                <input aria-label="试聊消息" id="sb-text" class="input" type="text" placeholder="输入测试消息（Enter 发送，支持 Ctrl+V 贴图）..." style="flex:1; min-width:0;" />
-                <button id="sb-send-btn" class="btn btn-primary" type="button">发送</button>
+                <textarea aria-label="试聊消息" id="sb-text" class="sb-textarea" rows="1" autocomplete="off" placeholder="输入测试消息，支持直接粘贴图片..."></textarea>
+                <div class="sb-composer-actions">
+                  <div class="row" style="gap:8px;">
+                    <button id="btn-sb-pick-img" class="btn btn-secondary btn-sm" type="button" title="附带图片或直接在输入框 Ctrl+V 粘贴">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m21 15-4.5-4.5L7 20"/>
+                      </svg>
+                      <span>图片</span>
+                    </button>
+                    <span class="sb-desktop-hint">Enter 发送 · Shift+Enter 换行</span>
+                  </div>
+                  <button id="sb-send-btn" class="btn btn-primary btn-sm" type="button">发送</button>
+                </div>
               </div>
             </div>
           </div>
@@ -1980,6 +1995,22 @@
     </div>
   </div>
 </aside>
+
+<!-- 统一模型选择器弹窗（桌面居中卡片 / 手机底部抽屉） -->
+<div id="model-picker-modal" inert aria-labelledby="model-picker-title" aria-describedby="model-picker-desc" class="modal-wrap model-picker-wrap" role="dialog" aria-modal="true" aria-hidden="true">
+  <div class="modal-box model-picker-box">
+    <div class="model-picker-handle" aria-hidden="true"></div>
+    <div class="model-picker-head">
+      <div style="min-width:0;">
+        <h3 id="model-picker-title" class="modal-title" style="margin:0;">选择模型</h3>
+        <p id="model-picker-desc" class="model-picker-desc"></p>
+      </div>
+      <button id="btn-close-model-picker" class="btn btn-secondary btn-sm" type="button" aria-label="关闭模型选择器">关闭</button>
+    </div>
+    <div id="model-picker-pools" class="model-picker-pools"></div>
+    <div id="model-picker-body" class="model-picker-body"></div>
+  </div>
+</div>
 
 <!-- 优雅确认弹窗（替代原生 confirm） -->
 <div id="confirm-modal" inert aria-labelledby="confirm-title" aria-describedby="confirm-desc" class="modal-wrap" role="dialog" aria-modal="true" aria-hidden="true">

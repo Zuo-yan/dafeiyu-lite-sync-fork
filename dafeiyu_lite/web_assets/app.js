@@ -50,7 +50,10 @@ const state = {
   editingMemoryId: null,
   sandboxFile: null,
   sandboxPreview: '',
-  routingDirty: false,
+  dispatchDraft: null,
+  dispatchDirty: false,
+  pickerSlot: null,
+  pickerReturnFocus: null,
   personaSaving: false,
   statusRequest: 0,
   confirmResolve: null,
@@ -380,109 +383,863 @@ function renderQuota(quota) {
   }).join('');
 }
 
-/* ==================== 可视化后端与模型家族矩阵（彻底隐藏 Orchestrator） ==================== */
+/* ==================== 模式驱动模型调度工作台 & 统一模型选择器 ==================== */
+const DISPATCH_MODE_LABELS = {
+  fixed: '固定单模型',
+  dual: '双模型分工',
+  auto: '全权智能调度',
+};
+
+// 能力标签展示（排序顺序直接尊重后端按版本代数与 Antigravity 服务端下发的新旧序）
+const MODEL_FAMILY_BADGE_RULES = [
+  { prefix: 'gemini-neon', badge: '旗舰推理' },
+  { prefix: 'gemini-carbon', badge: '前沿重型' },
+  { prefix: 'gemini-argon', badge: '企业旗舰' },
+  { prefix: 'gemini-helium', badge: '高能效主力' },
+  { prefix: 'gemini-hydrogen', badge: '已迭代旧版' },
+  { prefix: 'claude-opus', badge: '旗舰推理' },
+  { prefix: 'claude-sonnet', badge: '均衡主力' },
+];
+
+function getModelBadgeText(modelId) {
+  const norm = String(modelId || '').toLowerCase().replace(/^gemini-\d+(?:[.-]\d+)?-/, 'gemini-');
+  for (const item of MODEL_FAMILY_BADGE_RULES) {
+    if (norm.startsWith(item.prefix)) return item.badge;
+  }
+  return '';
+}
+
+function isLegacyGeminiFamily(modelId, allModels) {
+  const low = String(modelId || '').toLowerCase();
+  const norm = low.replace(/^gemini-\d+(?:[.-]\d+)?-/, 'gemini-');
+  if (norm.startsWith('gemini-hydrogen')) {
+    return allModels.some((m) => !String(m).toLowerCase().replace(/^gemini-\d+(?:[.-]\d+)?-/, 'gemini-').startsWith('gemini-hydrogen'));
+  }
+  const m = low.match(/^gemini-(\d+)(?:[.-](\d+))?-/);
+  if (m && Number(m[1]) <= 3) {
+    return allModels.some((o) => {
+      const om = String(o).toLowerCase().match(/^gemini-(\d+)(?:[.-](\d+))?-/);
+      return om && Number(om[1]) > Number(m[1]);
+    });
+  }
+  return false;
+}
+
+function resolveAutoBalancedPreviewJs(s, effort = 'medium') {
+  const agy = getBackendCatalog(s, 'agy_acp');
+  const serverResolved = s?.routing?.dynamic?.auto_resolved;
+  if (serverResolved && serverResolved.casual?.model && serverResolved.standard?.model && serverResolved.deep?.model) {
+    return {
+      casual: resolveEffortVariantJs(serverResolved.casual.model, effort, agy.models),
+      standard: resolveEffortVariantJs(serverResolved.standard.model, effort, agy.models),
+      deep: resolveEffortVariantJs(serverResolved.deep.model, effort, agy.models),
+    };
+  }
+  const geminiModels = agy.models.filter((m) => getPoolKeyForModel(m) === 'gemini');
+  const poolModels = geminiModels.length ? geminiModels : agy.models;
+  const fams = [];
+  const seen = new Set();
+  for (const mid of poolModels) {
+    const [fam] = splitModelEffortId(mid);
+    const key = fam.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      fams.push(mid);
+    }
+  }
+  const active = fams.filter((mid) => !isLegacyGeminiFamily(mid, fams));
+  const list = active.length ? active : fams;
+  if (!list.length) return { casual: '', standard: '', deep: '' };
+  const deepRep = list[0];
+  const casualRep = list[list.length - 1];
+  const standardRep = list.length >= 3 ? list[Math.floor(list.length / 2)] : list[list.length - 1];
+  return {
+    casual: resolveEffortVariantJs(casualRep, effort, agy.models),
+    standard: resolveEffortVariantJs(standardRep, effort, agy.models),
+    deep: resolveEffortVariantJs(deepRep, effort, agy.models),
+  };
+}
+
+const DISPATCH_EFFORT_LABELS = {
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'XHigh',
+  keep: '保持原档',
+};
+
 function parseModelFamily(modelId, label) {
-  const cleanLabel = label || modelId;
+  const cleanLabel = label || modelId || '';
   const m = cleanLabel.match(/^(.+?)\s*\(([^)]+)\)\s*$/);
   const family = m ? m[1].trim() : cleanLabel;
-  const tier = m ? m[2].trim() : modelId;
-  const low = modelId.toLowerCase();
+  const tier = m ? m[2].trim() : (modelId || '');
+  const low = String(modelId || '').toLowerCase();
   const group = (low.startsWith('claude-') || low.startsWith('gpt-')) ? 'claude' : 'gemini';
   return { id: modelId, label: cleanLabel, family, tier, group };
 }
 
-function renderBackends(s) {
-  const backends = s.available_backends || {};
-  if (!state.selectedBackend || !backends[state.selectedBackend]) {
-    state.selectedBackend = s.backend;
-    state.selectedModel = backends[s.backend]?.current_model || s.model;
-  }
-
-  const pills = $('backend-pills');
-  pills.innerHTML = Object.entries(backends).map(([key, info]) => {
-    const isSel = key === state.selectedBackend;
-    const isLive = key === s.backend;
-    const shortTitle = key === 'agy_acp' ? 'Google AI Plan' : 'OpenAI GPT Plan';
-    const proto = key === 'agy_acp' ? 'agy acp' : 'app-server';
-    const brand = key === 'codex_app_server' ? 'gpt' : 'gemini';
-    return `
-      <button type="button" class="backend-pill ${isSel ? 'selected' : ''} ${info.available ? '' : 'unavailable'}" data-backend="${esc(key)}">
-        <span class="backend-pill-name">
-          <span class="dot ${info.available ? (isLive ? 'ok' : 'warn') : 'off'}"></span>
-          ${brandIconHtml(brand, 'sm')}
-          <span>${esc(shortTitle)}</span>
-        </span>
-        <span class="backend-pill-sub">${esc(proto)} · ${info.available ? (isLive ? '运行中' : '就绪') : '未安装'}</span>
-      </button>
-    `;
-  }).join('');
-
-  renderModelMatrix();
+function getBackendCatalog(s, backendKey) {
+  const info = s?.available_backends?.[backendKey] || {};
+  const labels = info.model_labels || {};
+  const models = (info.models || []).filter((mid) => {
+    const lbl = labels[mid] || mid;
+    return !mid.toLowerCase().includes('orchestrator') && !lbl.toLowerCase().includes('orchestrator');
+  });
+  return { info, models, labels };
 }
 
-function renderModelMatrix() {
-  if (!state.status) return;
-  const info = state.status.available_backends?.[state.selectedBackend];
-  const container = $('model-matrix');
-  if (!info) {
-    container.innerHTML = '<div class="empty-state">未找到后端信息</div>';
+function splitModelEffortId(modelId) {
+  const clean = String(modelId || '').trim();
+  const low = clean.toLowerCase();
+  for (const suf of ['xhigh', 'medium', 'high', 'low']) {
+    if (low.endsWith(`-${suf}`) && clean.length > suf.length + 1) {
+      return [clean.slice(0, -(suf.length + 1)), suf];
+    }
+  }
+  return [clean, ''];
+}
+
+function resolveEffortVariantJs(modelId, effort, models) {
+  const clean = String(modelId || '').trim();
+  const eff = String(effort || 'keep').toLowerCase();
+  if (!clean || !eff || eff === 'keep' || !models.length) return clean;
+  const [family] = splitModelEffortId(clean);
+  const exact = `${family}-${eff}`;
+  if (models.includes(exact)) return exact;
+  const fallbacks = {
+    low: ['medium', 'high'],
+    medium: ['low', 'high'],
+    high: ['xhigh', 'medium', 'low'],
+    xhigh: ['high', 'medium', 'low'],
+  }[eff] || [];
+  for (const cand of fallbacks) {
+    const alt = `${family}-${cand}`;
+    if (models.includes(alt)) return alt;
+  }
+  return clean;
+}
+
+function buildServerDispatchSnapshot(s) {
+  const rt = s?.routing || {};
+  const dyn = rt.dynamic || {};
+  const backend = s?.backend || 'agy_acp';
+  const bInfo = s?.available_backends?.[backend] || {};
+  const primaryModel = bInfo.current_model || s?.model || '';
+  const mode = dyn.mode || 'fixed';
+  return {
+    backend,
+    primaryModel,
+    mode,
+    effortEnabled: mode === 'auto' ? true : dyn.effort_enabled !== false,
+    deepModel: dyn.deep_model || '',
+    deepThreshold: Number(dyn.deep_threshold ?? 0.68),
+    casualEffort: dyn.casual_effort || 'low',
+    standardEffort: dyn.standard_effort || 'medium',
+    deepEffort: dyn.deep_effort || 'high',
+    boostOnMediaSearch: dyn.boost_on_media_search !== false,
+    saverEnabled: !!dyn.quota_saver_enabled,
+    saverThresholdPct: Number(dyn.quota_saver_threshold_pct ?? 20),
+    saverCrossPool: dyn.quota_saver_cross_pool !== false,
+    saverModel: dyn.quota_saver_model || '',
+    rtEnabled: rt.enabled !== false,
+    fallback1: rt.fallback_1 || '',
+    fallback2: rt.fallback_2 || '',
+  };
+}
+
+function getModelDisplayLabel(s, modelId, backendKey = 'agy_acp') {
+  if (!modelId) return '';
+  const labels = s?.available_backends?.[backendKey]?.model_labels
+    || s?.available_backends?.agy_acp?.model_labels
+    || {};
+  return labels[modelId] || modelId;
+}
+
+function computeDispatchDiff(draft, live, s) {
+  if (!draft || !live) {
+    return { hasBackendChange: false, hasRoutingChange: false, hasAnyChange: false, items: [] };
+  }
+  const items = [];
+  const hasBackendChange = draft.backend !== live.backend || draft.primaryModel !== live.primaryModel;
+  if (draft.backend !== live.backend) {
+    const bLabel = draft.backend === 'agy_acp' ? 'Google AI Plan' : 'OpenAI GPT Plan';
+    items.push(`协议 → ${bLabel}`);
+  }
+  if (draft.primaryModel !== live.primaryModel) {
+    items.push(`主模型 → ${getModelDisplayLabel(s, draft.primaryModel, draft.backend)}`);
+  }
+
+  let hasRoutingChange = false;
+  if (draft.mode !== live.mode) {
+    hasRoutingChange = true;
+    items.push(`模式 → ${DISPATCH_MODE_LABELS[draft.mode] || draft.mode}`);
+  }
+  if (draft.deepModel !== live.deepModel) {
+    hasRoutingChange = true;
+    items.push(`强模型 → ${draft.deepModel ? getModelDisplayLabel(s, draft.deepModel) : '自动择优'}`);
+  }
+  const effDraft = draft.mode === 'auto' ? true : !!draft.effortEnabled;
+  const effLive = live.mode === 'auto' ? true : !!live.effortEnabled;
+  if (effDraft !== effLive) {
+    hasRoutingChange = true;
+    items.push(`动态思考 → ${effDraft ? '开启（默认 Medium）' : '关闭（固定档位）'}`);
+  }
+  if (
+    Math.abs(Number(draft.deepThreshold) - Number(live.deepThreshold)) > 1e-4
+    || draft.casualEffort !== live.casualEffort
+    || draft.standardEffort !== live.standardEffort
+    || draft.deepEffort !== live.deepEffort
+    || draft.boostOnMediaSearch !== live.boostOnMediaSearch
+  ) {
+    hasRoutingChange = true;
+    items.push('高级参数已调优');
+  }
+  if (
+    draft.saverEnabled !== live.saverEnabled
+    || Number(draft.saverThresholdPct) !== Number(live.saverThresholdPct)
+    || draft.saverCrossPool !== live.saverCrossPool
+    || draft.saverModel !== live.saverModel
+  ) {
+    hasRoutingChange = true;
+    items.push(draft.saverEnabled ? `低额度省电 → ≤${draft.saverThresholdPct}%` : '低额度省电 → 关闭');
+  }
+  if (draft.rtEnabled !== live.rtEnabled || draft.fallback1 !== live.fallback1 || draft.fallback2 !== live.fallback2) {
+    hasRoutingChange = true;
+    items.push(draft.rtEnabled ? '容灾路由链已调整' : '容灾路由 → 关闭');
+  }
+  return {
+    hasBackendChange,
+    hasRoutingChange,
+    hasAnyChange: hasBackendChange || hasRoutingChange,
+    items,
+  };
+}
+
+function renderSlotCardHtml({
+  slotKey,
+  roleTag,
+  roleHint,
+  modelId,
+  backendKey = 'agy_acp',
+  autoPreviewId = '',
+  autoLabel = '',
+  isLive = false,
+  isModified = false,
+  effortTag = '',
+  compact = false,
+  disabled = false,
+  readonly = false,
+  actionLabel = '更换',
+}) {
+  const s = state.status;
+  const effectiveId = modelId || autoPreviewId;
+  const label = effectiveId ? getModelDisplayLabel(s, effectiveId, backendKey) : '';
+  const parsed = effectiveId ? parseModelFamily(effectiveId, label) : null;
+  const brand = effectiveId ? getModelBrand(effectiveId, backendKey) : 'gemini';
+  const poolCls = parsed ? parsed.group : '';
+  const poolText = parsed ? (parsed.group === 'claude' ? 'Claude & GPT 池' : 'Gemini 池') : '';
+
+  const badges = [];
+  if (isModified) badges.push('<span class="slot-pill changed">待保存</span>');
+  else if (isLive) badges.push('<span class="slot-pill live">运行中</span>');
+  if (effortTag) badges.push(`<span class="slot-pill effort">${esc(effortTag)}</span>`);
+  if (!modelId && autoLabel) badges.push('<span class="slot-pill auto">自动择优</span>');
+
+  const mainTitle = modelId
+    ? `${brandIconHtml(brand, compact ? 'xs' : 'sm')}<strong class="slot-model-name">${esc(parsed.family)}</strong>${parsed.tier && parsed.tier !== parsed.family ? `<span class="slot-tier-tag ${poolCls}">${esc(parsed.tier)}</span>` : ''}`
+    : (autoPreviewId
+      ? `${brandIconHtml(brand, compact ? 'xs' : 'sm')}<strong class="slot-model-name">${esc(autoLabel || '自动择优')}</strong><span class="slot-tier-tag ${poolCls}">预览：${esc(label)}</span>`
+      : `<strong class="slot-model-name is-empty">${esc(autoLabel || '未指定')}</strong>`);
+
+  const tagName = readonly ? 'div' : 'button';
+  const btnAttrs = readonly
+    ? ''
+    : `type="button" data-pick-slot="${esc(slotKey)}" ${disabled ? 'disabled' : ''}`;
+
+  return `
+    <${tagName} class="model-slot-card ${compact ? 'compact' : ''} ${poolCls} ${isModified ? 'is-modified' : ''} ${readonly ? 'is-readonly' : ''} ${disabled ? 'is-disabled' : ''}" ${btnAttrs}>
+      <div class="slot-card-top">
+        <span class="slot-role-tag">${esc(roleTag)}</span>
+        <div class="slot-badges">${badges.join('')}</div>
+      </div>
+      <div class="slot-model-line">${mainTitle}</div>
+      <div class="slot-card-foot">
+        <span class="slot-hint">${esc(roleHint)}${poolText ? ` · ${poolText}` : ''}</span>
+        ${readonly ? '' : `<span class="slot-action">${esc(actionLabel)} ›</span>`}
+      </div>
+    </${tagName}>
+  `;
+}
+
+function renderDispatchWorkbench(s, { syncFromServer = false } = {}) {
+  if (!s) return;
+  const live = buildServerDispatchSnapshot(s);
+  if (syncFromServer || !state.dispatchDraft || !state.dispatchDirty) {
+    state.dispatchDraft = { ...live };
+    state.dispatchDirty = false;
+  }
+  const draft = state.dispatchDraft;
+  const isAgy = draft.backend === 'agy_acp';
+  const { info: curBackendInfo, models: curModels } = getBackendCatalog(s, draft.backend);
+  if (curModels.length && !curModels.includes(draft.primaryModel)) {
+    draft.primaryModel = curModels.includes(curBackendInfo.current_model) ? curBackendInfo.current_model : curModels[0];
+  }
+  state.selectedBackend = draft.backend;
+  state.selectedModel = draft.primaryModel;
+
+  // 1. 顶部协议胶囊
+  const backends = s.available_backends || {};
+  const pills = $('backend-pills');
+  if (pills) {
+    pills.innerHTML = Object.entries(backends).map(([key, info]) => {
+      const isSel = key === draft.backend;
+      const isLive = key === s.backend;
+      const shortTitle = key === 'agy_acp' ? 'Google AI Plan' : 'OpenAI GPT Plan';
+      const brand = key === 'codex_app_server' ? 'gpt' : 'gemini';
+      return `
+        <button type="button" class="backend-pill compact ${isSel ? 'selected' : ''} ${info.available ? '' : 'unavailable'}" data-backend="${esc(key)}" title="${esc(info.label || shortTitle)}">
+          <span class="dot ${info.available ? (isLive ? 'ok' : 'warn') : 'off'}"></span>
+          ${brandIconHtml(brand, 'xs')}
+          <span>${esc(shortTitle)}</span>
+        </button>
+      `;
+    }).join('');
+  }
+
+  // 2. 顶部状态徽章 & 模式单选状态
+  const effectiveMode = isAgy ? draft.mode : 'fixed';
+  const badge = $('dyn-status-badge');
+  if (badge) {
+    const liveMode = live.mode || 'fixed';
+    const effPart = (liveMode === 'auto' || live.effortEnabled) ? ' · 动态思考' : '';
+    const saverPart = live.saverEnabled ? ` · 省电≤${live.saverThresholdPct}%` : '';
+    badge.textContent = `${DISPATCH_MODE_LABELS[liveMode] || liveMode}${effPart}${saverPart}`;
+    badge.className = `badge tabular ${liveMode !== 'fixed' || live.effortEnabled || live.saverEnabled ? 'ok' : ''}`;
+  }
+  ['fixed', 'dual', 'auto'].forEach((m) => {
+    const radio = $(`dyn-mode-${m}`);
+    if (!radio) return;
+    radio.checked = effectiveMode === m;
+    radio.disabled = !isAgy && m !== 'fixed';
+    const card = radio.closest('.dyn-mode-card');
+    if (card) card.classList.toggle('is-disabled', radio.disabled);
+  });
+
+  // 模式说明条（仅在非 agy_acp 或未配 Decision Key 时提示）
+  const modeNote = $('dispatch-mode-note');
+  if (modeNote) {
+    const decisionConfigured = !!(state.lastGuardrails?.gemini_api_key_configured ?? s.guardrails?.gemini_api_key_configured);
+    if (!isAgy) {
+      modeNote.hidden = false;
+      modeNote.textContent = '当前所选 OpenAI GPT Plan（codex app-server）为单协议通道，固定使用下方所选模型；双模型分工、全权智能调度与动态思考请切回 Google AI Plan（agy acp）。';
+    } else if ((effectiveMode !== 'fixed' || draft.effortEnabled) && !decisionConfigured) {
+      modeNote.hidden = false;
+      modeNote.textContent = '未检测到 Gemini Decision 2 凭据：动态模型调度与动态思考仍可正常运作，将自动使用 0ms 本地规则识别闲聊与深度任务。';
+    } else {
+      modeNote.hidden = true;
+      modeNote.textContent = '';
+    }
+  }
+
+  // 3. 模式专属槽位画布
+  const stage = $('dispatch-stage');
+  const agyCatalog = getBackendCatalog(s, 'agy_acp');
+  const lowEffLabel = DISPATCH_EFFORT_LABELS[draft.casualEffort] || 'Low';
+  const midEffLabel = DISPATCH_EFFORT_LABELS[draft.standardEffort] || 'Medium';
+  const highEffLabel = DISPATCH_EFFORT_LABELS[draft.deepEffort] || 'High';
+
+  if (stage) {
+    if (!curBackendInfo.available && !curModels.length) {
+      stage.innerHTML = `<div class="empty-state"><strong>${esc(curBackendInfo.label || draft.backend)}</strong> 尚未在当前服务器安装或登录，无法切换。</div>`;
+    } else if (effectiveMode === 'fixed') {
+      const primaryChanged = draft.backend !== live.backend || draft.primaryModel !== live.primaryModel;
+      const effOn = isAgy && draft.effortEnabled;
+      const fixedDisplayId = effOn
+        ? resolveEffortVariantJs(draft.primaryModel, draft.standardEffort, curModels)
+        : draft.primaryModel;
+      stage.innerHTML = `
+        <div class="dispatch-stage-grid single">
+          ${renderSlotCardHtml({
+            slotKey: 'primary',
+            roleTag: effOn ? '单模型家族 · 动态思考中枢' : '全场景固定主力模型',
+            roleHint: effOn
+              ? `锁定同一模型家族（100% 保留热窗）：默认 ${midEffLabel}，闲聊自动降 ${lowEffLabel}，难题自动升 ${highEffLabel}`
+              : '所有日常闲聊与正经问答严格锁死使用此模型与固定思考档位',
+            modelId: fixedDisplayId || draft.primaryModel,
+            backendKey: draft.backend,
+            isLive: !primaryChanged && live.mode === 'fixed',
+            isModified: primaryChanged,
+            effortTag: effOn ? `动态 ${lowEffLabel}⇄${midEffLabel}⇄${highEffLabel}` : '固定思考档位',
+            actionLabel: effOn ? '更换模型家族' : '更换模型',
+          })}
+        </div>
+      `;
+    } else if (effectiveMode === 'dual') {
+      const primaryChanged = draft.backend !== live.backend || draft.primaryModel !== live.primaryModel;
+      const deepChanged = draft.deepModel !== live.deepModel;
+      const effOn = draft.effortEnabled;
+      const autoBalanced = resolveAutoBalancedPreviewJs(s, effOn ? draft.standardEffort : 'medium');
+      const autoDeepPreview = autoBalanced.deep || draft.primaryModel;
+      const primaryDisplayId = effOn
+        ? resolveEffortVariantJs(draft.primaryModel, draft.standardEffort, agyCatalog.models)
+        : draft.primaryModel;
+      const deepDisplayId = draft.deepModel
+        ? (effOn ? resolveEffortVariantJs(draft.deepModel, draft.standardEffort, agyCatalog.models) : draft.deepModel)
+        : '';
+      const dynRangeTag = `动态 ${lowEffLabel}⇄${midEffLabel}⇄${highEffLabel}`;
+      stage.innerHTML = `
+        <div class="dispatch-stage-grid dual">
+          ${renderSlotCardHtml({
+            slotKey: 'primary',
+            roleTag: '日常闲聊主模型',
+            roleHint: effOn
+              ? `路由到此模型后默认 ${midEffLabel}，按难度自动调低/调高`
+              : '闲聊陪伴与常规对话固定走此模型与档位',
+            modelId: primaryDisplayId || draft.primaryModel,
+            backendKey: draft.backend,
+            isLive: !primaryChanged && live.mode === 'dual',
+            isModified: primaryChanged,
+            effortTag: effOn ? dynRangeTag : '固定思考档位',
+            actionLabel: '更换闲聊模型',
+          })}
+          ${renderSlotCardHtml({
+            slotKey: 'deep',
+            roleTag: '正经任务强模型',
+            roleHint: effOn
+              ? `重活升舱后默认 ${midEffLabel}，高难自动调高至 ${highEffLabel}`
+              : '遇到正经重活自动升舱至此模型',
+            modelId: deepDisplayId,
+            backendKey: 'agy_acp',
+            autoPreviewId: autoDeepPreview,
+            autoLabel: '自动择优旗舰',
+            isLive: !deepChanged && live.mode === 'dual' && !!draft.deepModel,
+            isModified: deepChanged,
+            effortTag: effOn ? dynRangeTag : '固定思考档位',
+            actionLabel: '更换任务模型',
+          })}
+        </div>
+      `;
+    } else {
+      // 全权智能调度（均衡）：完全由账号实时目录自动分级，新模型上架/下架自动跟进，动态思考常开不可关闭
+      const autoTiers = resolveAutoBalancedPreviewJs(s, draft.standardEffort || 'medium');
+      const dynTag = `动态 ${lowEffLabel}⇄${midEffLabel}⇄${highEffLabel}`;
+      stage.innerHTML = `
+        <div class="auto-live-banner">
+          <span class="auto-live-pill">实时目录自适应 · 均衡排班</span>
+          <span>系统每 6 小时及遇目录变动时自动同步账号最新模型（新模型上线自动上位、旧模型下架自动淘汰，已自动跳过旧版 Hydrogen）</span>
+        </div>
+        <div class="dispatch-stage-grid triple">
+          ${renderSlotCardHtml({
+            slotKey: 'auto-casual',
+            roleTag: '① 日常闲聊档',
+            roleHint: `自动选用最新高速主力；选定后默认 ${midEffLabel}，极简互动自动调低至 ${lowEffLabel}`,
+            modelId: autoTiers.casual,
+            backendKey: 'agy_acp',
+            readonly: true,
+            effortTag: dynTag,
+          })}
+          ${renderSlotCardHtml({
+            slotKey: 'auto-standard',
+            roleTag: '② 常规问答档',
+            roleHint: `自动选用均衡主力；选定后默认 ${midEffLabel}，按具体难度动态调低或调高`,
+            modelId: autoTiers.standard,
+            backendKey: 'agy_acp',
+            readonly: true,
+            effortTag: dynTag,
+          })}
+          ${renderSlotCardHtml({
+            slotKey: 'auto-deep',
+            roleTag: '③ 深度任务档',
+            roleHint: `自动选用当前目录最高旗舰；选定后默认 ${midEffLabel}，高难推理拉高至 ${highEffLabel}`,
+            modelId: autoTiers.deep,
+            backendKey: 'agy_acp',
+            readonly: true,
+            effortTag: dynTag,
+          })}
+        </div>
+      `;
+    }
+  }
+
+  // 4. 动态思考条 & 高级参数折叠区（自动模式下强制常开、不可关闭）
+  const showEffortControls = isAgy;
+  const isAutoLocked = isAgy && effectiveMode === 'auto';
+  if ($('dispatch-effort-strip')) {
+    $('dispatch-effort-strip').hidden = !showEffortControls;
+    $('dispatch-effort-strip').classList.toggle('is-locked', isAutoLocked);
+  }
+  if ($('dispatch-advanced-fold')) $('dispatch-advanced-fold').hidden = !showEffortControls;
+  if ($('dyn-effort-enabled')) {
+    $('dyn-effort-enabled').checked = isAutoLocked ? true : !!draft.effortEnabled;
+    $('dyn-effort-enabled').disabled = isAutoLocked;
+  }
+  if ($('dispatch-effort-title')) {
+    $('dispatch-effort-title').textContent = isAutoLocked
+      ? '动态思考强度已常开（自动模式强制启用 · 默认中度 Medium）'
+      : '路由后再按任务难度动态调思考强度（默认中度 Medium）';
+  }
+  if ($('dispatch-effort-desc')) {
+    $('dispatch-effort-desc').textContent = isAutoLocked
+      ? '自动模式下不可关闭：先按实时目录选定模型等级，再按每条消息难度自动调低（Low）或调高（High / XHigh），同家族原地热切保留热窗'
+      : '先确定本次使用的模型家族，再按该条消息的具体难度自动调低（Low）或调高（High / XHigh）；同家族原地热切保留热窗，关闭则锁死原档';
+  }
+  if ($('dyn-effort-casual')) $('dyn-effort-casual').value = draft.casualEffort || 'low';
+  if ($('dyn-effort-standard')) $('dyn-effort-standard').value = draft.standardEffort || 'medium';
+  if ($('dyn-effort-deep')) $('dyn-effort-deep').value = draft.deepEffort || 'high';
+  if ($('dyn-deep-threshold')) $('dyn-deep-threshold').value = String(draft.deepThreshold ?? 0.68);
+  if ($('dyn-boost-media-search')) $('dyn-boost-media-search').checked = !!draft.boostOnMediaSearch;
+
+  // 5. 低额度自动省电护栏（关闭时紧凑折叠为 1 行）
+  if ($('dyn-saver-enabled')) $('dyn-saver-enabled').checked = !!draft.saverEnabled;
+  if ($('dyn-saver-threshold')) $('dyn-saver-threshold').value = String(draft.saverThresholdPct ?? 20);
+  if ($('dyn-saver-cross-pool')) $('dyn-saver-cross-pool').checked = !!draft.saverCrossPool;
+  const saverBadge = $('dispatch-saver-badge');
+  if (saverBadge) {
+    saverBadge.textContent = draft.saverEnabled ? `≤ ${draft.saverThresholdPct}% 触发` : '未开启';
+    saverBadge.className = `badge tabular ${draft.saverEnabled ? 'ok' : ''}`;
+  }
+  if ($('dispatch-saver-body')) $('dispatch-saver-body').hidden = !draft.saverEnabled;
+  const saverSlotEl = $('dispatch-saver-slot');
+  if (saverSlotEl) {
+    saverSlotEl.innerHTML = renderSlotCardHtml({
+      slotKey: 'saver',
+      roleTag: '省电降档模型',
+      roleHint: draft.saverCrossPool ? '池余量偏低时优先切往此模型或借道富余池' : '已关闭跨池切模型，仅压低当前模型思考档至 Low',
+      modelId: draft.saverModel,
+      backendKey: 'agy_acp',
+      autoLabel: '自动压低档位 / 借道富余池',
+      isModified: draft.saverModel !== live.saverModel,
+      compact: true,
+      disabled: !draft.saverEnabled || !draft.saverCrossPool,
+      actionLabel: '选择',
+    });
+  }
+
+  // 6. 容灾路由拓扑、冷却条与备选槽位卡
+  renderFailoverSection(s, draft, live);
+
+  // 7. 整页统一保存条 & 配额池预览联动
+  renderDispatchSaveBar(draft, live, s);
+  renderQuota(s.quota);
+}
+
+function renderFailoverSection(s, draft, live) {
+  const rt = s?.routing || {};
+  if ($('rt-enabled')) $('rt-enabled').checked = !!draft.rtEnabled;
+  const badge = $('rt-status-badge');
+  if (badge) {
+    badge.textContent = draft.rtEnabled ? `已开启 · 短熔断 ${rt.cooldown_sec ?? 120}s` : '已关闭';
+    badge.className = `badge tabular ${draft.rtEnabled ? 'ok' : ''}`;
+  }
+
+  // 根据当前草稿实时预览容灾链路（让用户改完主模型或备选后立刻看到新拓扑）
+  const chainBox = $('rt-chain-visual');
+  if (chainBox) {
+    if (!draft.rtEnabled) {
+      chainBox.innerHTML = '<span class="muted">自动容灾路由已关闭，仅使用当前调度选中的模型。</span>';
+    } else {
+      const previewNodes = [];
+      const pushNode = (mid, role) => {
+        if (!mid || previewNodes.some((n) => n.model === mid)) return;
+        previewNodes.push({
+          model: mid,
+          role,
+          label: getModelDisplayLabel(s, mid, draft.backend),
+          pool: getPoolKeyForModel(mid),
+        });
+      };
+      const autoPrev = resolveAutoBalancedPreviewJs(s, draft.standardEffort || 'medium');
+      const headModel = (draft.backend === 'agy_acp' && draft.mode === 'auto')
+        ? (autoPrev.standard || draft.primaryModel)
+        : draft.primaryModel;
+      const headRole = draft.mode === 'auto'
+        ? '智能均衡主档'
+        : draft.mode === 'dual' ? '日常主模型' : '主模型';
+      pushNode(headModel, headRole);
+      pushNode(draft.fallback1, '一级备选');
+      pushNode(draft.fallback2, '二级保底');
+      if (!previewNodes.length) {
+        chainBox.innerHTML = '<span class="muted">暂无可用模型节点。</span>';
+      } else {
+        chainBox.innerHTML = previewNodes.map((node, idx) => {
+          const theme = node.pool === 'claude' ? 'claude' : 'gemini';
+          const brand = getModelBrand(node.model, draft.backend);
+          const poolText = theme === 'claude' ? 'Claude/GPT 池' : 'Gemini 池';
+          const arrow = idx > 0 ? '<span class="routing-arrow" aria-hidden="true">›</span>' : '';
+          return `
+            ${arrow}
+            <div class="route-node ${theme}">
+              <div class="route-node-top">
+                <span class="route-step"><i>${idx + 1}</i>${esc(node.role)}</span>
+                <span class="route-pool-tag ${theme}">${poolText}</span>
+              </div>
+              <div class="route-model-line">${brandIconHtml(brand, 'xs')}<strong>${esc(node.label)}</strong></div>
+            </div>
+          `;
+        }).join('');
+      }
+    }
+  }
+
+  const cdBar = $('rt-cooldown-bar');
+  const cds = rt.active_cooldowns || [];
+  if (cdBar) {
+    if (cds.length) {
+      const summary = cds.map((c) => `${c.label}（剩余 ${c.remaining_sec}s）`).join(' · ');
+      cdBar.style.display = 'flex';
+      cdBar.innerHTML = `
+        <span class="tabular">短熔断冷却中：${esc(summary)}</span>
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-clear-cooldown">立即恢复探活</button>
+      `;
+      $('btn-clear-cooldown').addEventListener('click', clearRoutingCooldown);
+    } else {
+      cdBar.style.display = 'none';
+      cdBar.innerHTML = '';
+    }
+  }
+
+  const fbWrap = $('dispatch-fallback-slots');
+  if (fbWrap) {
+    fbWrap.innerHTML = [
+      renderSlotCardHtml({
+        slotKey: 'fallback1',
+        roleTag: '一级备选（跨池首选）',
+        roleHint: '主模型失败或 0% 耗尽时优先接管',
+        modelId: draft.fallback1,
+        backendKey: 'agy_acp',
+        autoLabel: '不启用一级备选',
+        isModified: draft.fallback1 !== live.fallback1,
+        compact: true,
+        disabled: !draft.rtEnabled,
+        actionLabel: '选择',
+      }),
+      renderSlotCardHtml({
+        slotKey: 'fallback2',
+        roleTag: '二级保底模型',
+        roleHint: '一级备选也不可用时的最后兜底',
+        modelId: draft.fallback2,
+        backendKey: 'agy_acp',
+        autoLabel: '不启用二级保底',
+        isModified: draft.fallback2 !== live.fallback2,
+        compact: true,
+        disabled: !draft.rtEnabled,
+        actionLabel: '选择',
+      }),
+    ].join('');
+  }
+}
+
+function renderDispatchSaveBar(draft, live, s) {
+  const bar = $('dispatch-save-bar');
+  const summary = $('dispatch-save-summary');
+  const applyBtn = $('btn-dispatch-apply');
+  const discardBtn = $('btn-dispatch-discard');
+  if (!bar || !summary || !applyBtn || !discardBtn) return;
+
+  const { info } = getBackendCatalog(s, draft.backend);
+  const diff = computeDispatchDiff(draft, live, s);
+  state.dispatchDirty = diff.hasAnyChange;
+
+  if (!info.available && diff.hasBackendChange) {
+    bar.classList.add('has-changes');
+    summary.innerHTML = `<strong>${esc(info.label || draft.backend)}</strong> 尚未在当前服务器安装或登录，无法切换。`;
+    applyBtn.disabled = true;
+    applyBtn.textContent = 'CLI 未就绪';
+    discardBtn.hidden = false;
     return;
   }
 
-  // 前端兜底过滤 Orchestrator，确保模型选择器绝不出现 Orchestrator
-  const models = (info.models || []).filter((mid) => {
-    const lbl = info.model_labels?.[mid] || mid;
-    return !mid.toLowerCase().includes('orchestrator') && !lbl.toLowerCase().includes('orchestrator');
-  });
+  bar.classList.toggle('has-changes', diff.hasAnyChange);
+  discardBtn.hidden = !diff.hasAnyChange;
+  if (!diff.hasAnyChange) {
+    const modeName = DISPATCH_MODE_LABELS[live.mode] || live.mode;
+    const effSuffix = (live.mode === 'auto' || live.effortEnabled) ? ' · 动态思考(默认 Medium)' : '';
+    if (live.mode === 'auto') {
+      summary.innerHTML = `当前已生效：<strong>${esc(modeName)}</strong>（均衡自适应）${esc(effSuffix)}`;
+    } else {
+      const liveLabel = getModelDisplayLabel(s, live.primaryModel, live.backend);
+      summary.innerHTML = `当前已生效：<strong>${esc(modeName)}</strong> · 主模型 <strong>${esc(liveLabel || '—')}</strong>${esc(effSuffix)}`;
+    }
+    applyBtn.disabled = true;
+    applyBtn.textContent = '已是当前配置';
+  } else {
+    const preview = diff.items.slice(0, 3).join(' · ') + (diff.items.length > 3 ? ` 等 ${diff.items.length} 项` : '');
+    summary.innerHTML = `有未保存修改：<strong>${esc(preview)}</strong>`;
+    applyBtn.disabled = false;
+    applyBtn.textContent = '一键应用并保存';
+  }
+}
 
-  if (!models.includes(state.selectedModel)) {
-    state.selectedModel = models.includes(info.current_model) ? info.current_model : (models[0] || '');
+/* ==================== 统一模型选择器弹窗（桌面居中 / 手机底部抽屉） ==================== */
+const PICKER_SLOT_META = {
+  primary: {
+    title: '选择主力模型',
+    desc: '在「固定单模型」中承担全场景对话；在「双模型分工」中作为日常闲聊主模型；在「智能调度」中作为常规问答基准锚点。',
+    allowEmpty: false,
+  },
+  deep: {
+    title: '选择正经任务强模型',
+    desc: '遇到写代码、长文分析、复杂推演时自动升舱至此模型；留空则由系统自动挑选旗舰模型。',
+    allowEmpty: true,
+    emptyTitle: '自动择优旗舰模型（推荐）',
+    emptyDesc: '按账号目录自动挑选最强推理旗舰（或同主模型 High 档）',
+  },
+  saver: {
+    title: '选择低额度省电模型',
+    desc: '当当前池剩余额度低于省电阈值且允许跨池切换时，优先切往此模型以延长续航。',
+    allowEmpty: true,
+    emptyTitle: '自动压低档位 / 借道富余池（推荐）',
+    emptyDesc: '不强制锁死某个省电模型，优先压低思考档至 Low 或借道另一余量充裕的模型池',
+  },
+  fallback1: {
+    title: '选择一级容灾备选模型',
+    desc: '建议选择与主模型不同配额池的模型，以便在主池耗尽或接口超时时无缝跨池接管。',
+    allowEmpty: true,
+    emptyTitle: '不启用一级备选',
+    emptyDesc: '清空该级容灾槽位',
+  },
+  fallback2: {
+    title: '选择二级容灾保底模型',
+    desc: '主模型与一级备选均短暂冷却或异常时的最后保底通道。',
+    allowEmpty: true,
+    emptyTitle: '不启用二级保底',
+    emptyDesc: '清空该级容灾槽位',
+  },
+};
+
+function getPickerSlotValue(slotKey) {
+  const d = state.dispatchDraft;
+  if (!d) return '';
+  if (slotKey === 'primary') return d.primaryModel;
+  if (slotKey === 'deep') return d.deepModel;
+  if (slotKey === 'saver') return d.saverModel;
+  if (slotKey === 'fallback1') return d.fallback1;
+  if (slotKey === 'fallback2') return d.fallback2;
+  return '';
+}
+
+function setPickerSlotValue(slotKey, modelId) {
+  const d = state.dispatchDraft;
+  if (!d) return;
+  if (slotKey === 'primary') d.primaryModel = modelId;
+  else if (slotKey === 'deep') d.deepModel = modelId;
+  else if (slotKey === 'saver') d.saverModel = modelId;
+  else if (slotKey === 'fallback1') d.fallback1 = modelId;
+  else if (slotKey === 'fallback2') d.fallback2 = modelId;
+  state.dispatchDirty = true;
+}
+
+function renderPickerQuotaStrip(quota) {
+  const el = $('model-picker-pools');
+  if (!el) return;
+  const pools = quota?.pools || [];
+  if (!pools.length) {
+    el.innerHTML = '';
+    el.hidden = true;
+    return;
+  }
+  el.hidden = false;
+  el.innerHTML = ['gemini', 'claude'].map((key) => {
+    const p = pools.find((x) => x.key === key);
+    const five = quotaPercent(p?.five_hour_remaining_pct);
+    const week = quotaPercent(p?.weekly_remaining_pct);
+    const name = key === 'gemini' ? 'Gemini 池' : 'Claude & GPT 池';
+    const logo = key === 'gemini' ? brandIconHtml('gemini', 'xs') : brandPairHtml(['claude', 'gpt'], 'xs');
+    const txt = (five === null && week === null)
+      ? '待同步'
+      : `5h ${five ?? '—'}% · 周 ${week ?? '—'}%`;
+    const low = (five !== null && five <= 20) || (week !== null && week <= 20);
+    return `
+      <span class="picker-pool-pill ${key} ${low ? 'is-low' : ''}">
+        ${logo}<strong>${name}</strong><span class="tabular">${txt}</span>
+      </span>
+    `;
+  }).join('');
+}
+
+function openModelPicker(slotKey, triggerEl = null) {
+  if (!state.status || !state.dispatchDraft) return;
+  const meta = PICKER_SLOT_META[slotKey];
+  if (!meta) return;
+  state.pickerSlot = slotKey;
+  state.pickerReturnFocus = triggerEl || document.activeElement;
+
+  const backendKey = slotKey === 'primary' ? state.dispatchDraft.backend : 'agy_acp';
+  const { info, models, labels } = getBackendCatalog(state.status, backendKey);
+  const currentVal = getPickerSlotValue(slotKey);
+  const livePrimary = state.status.available_backends?.[state.status.backend]?.current_model || state.status.model;
+
+  // 根据当前模式与动态思考开关微调说明更直观
+  let titleText = meta.title;
+  let descText = meta.desc;
+  if (slotKey === 'primary') {
+    if (state.dispatchDraft.mode === 'dual' && backendKey === 'agy_acp') titleText = '选择日常闲聊主模型';
+    else if (state.dispatchDraft.effortEnabled && backendKey === 'agy_acp') titleText = '选择主力模型家族';
+  }
+  if ((slotKey === 'primary' || slotKey === 'deep') && backendKey === 'agy_acp' && state.dispatchDraft.effortEnabled) {
+    descText += '（当前已开启动态思考：将锁定所选模型家族，默认以 Medium 为中枢按任务自动调低或调高）';
+  }
+  $('model-picker-title').textContent = titleText;
+  $('model-picker-desc').textContent = descText;
+  renderPickerQuotaStrip(backendKey === 'agy_acp' ? state.status.quota : null);
+
+  const parts = [];
+  if (meta.allowEmpty) {
+    const isSel = !currentVal;
+    parts.push(`
+      <button type="button" class="picker-auto-option ${isSel ? 'selected' : ''}" data-pick-model="">
+        <div>
+          <strong>${esc(meta.emptyTitle)}</strong>
+          <span>${esc(meta.emptyDesc)}</span>
+        </div>
+        <span class="picker-check">${isSel ? '✓ 已选' : '选择'}</span>
+      </button>
+    `);
   }
 
-  const liveBackend = state.status.backend;
-  const liveModel = state.status.available_backends?.[liveBackend]?.current_model || state.status.model;
-
-  if (state.selectedBackend === 'agy_acp') {
-    const parsed = models.map((mid) => parseModelFamily(mid, info.model_labels?.[mid] || mid));
+  if (!models.length) {
+    parts.push(`<div class="empty-state">当前协议（${esc(info.label || backendKey)}）暂无可选模型目录。</div>`);
+  } else if (backendKey === 'agy_acp') {
+    const parsed = models.map((mid) => parseModelFamily(mid, labels[mid] || mid));
     const sections = [
       { key: 'gemini', title: 'Gemini 系列', badgeClass: 'gemini', items: parsed.filter((x) => x.group === 'gemini') },
       { key: 'claude', title: 'Claude 与 GPT 系列', badgeClass: 'claude', items: parsed.filter((x) => x.group === 'claude') },
     ].filter((sec) => sec.items.length > 0);
 
-    container.innerHTML = sections.map((sec) => {
+    sections.forEach((sec) => {
       const byFamily = new Map();
       sec.items.forEach((item) => {
         if (!byFamily.has(item.family)) byFamily.set(item.family, []);
         byFamily.get(item.family).push(item);
       });
-
+      // 保持后端按版本代数与能力层级排好的从高到低顺序，新模型自动靠前
       const rowsHtml = Array.from(byFamily.entries()).map(([familyName, variants]) => {
-        const hasSelected = variants.some((v) => v.id === state.selectedModel);
+        const hasSel = variants.some((v) => v.id === currentVal);
         const famBrand = getModelBrand(variants[0]?.id, 'agy_acp');
+        const tierBadge = getModelBadgeText(variants[0]?.id);
         const chipsHtml = variants.map((v) => {
-          const isSel = v.id === state.selectedModel;
-          const isLive = state.selectedBackend === liveBackend && v.id === liveModel;
+          const isSel = v.id === currentVal;
+          const isLive = state.status.backend === 'agy_acp' && v.id === livePrimary;
           return `
             <button type="button"
               class="tier-chip ${sec.key === 'claude' ? 'claude' : ''} ${isSel ? 'selected' : ''} ${isLive ? 'live' : ''}"
-              data-model="${esc(v.id)}"
-              title="${esc(v.label)}${isLive ? '（当前运行中）' : ''}">
+              data-pick-model="${esc(v.id)}"
+              title="${esc(v.label)}${isLive ? '（当前运行主力）' : ''}">
               ${esc(v.tier)}${isLive && !isSel ? ' · 当前' : ''}
             </button>
           `;
         }).join('');
         return `
-          <div class="family-row ${sec.key === 'claude' ? 'claude-family' : ''} ${hasSelected ? 'active-family' : ''}">
+          <div class="family-row ${sec.key === 'claude' ? 'claude-family' : ''} ${hasSel ? 'active-family' : ''}">
             <div class="family-info">
-              <span class="family-name">${brandIconHtml(famBrand, 'sm')}<span>${esc(familyName)}</span></span>
+              <span class="family-name">${brandIconHtml(famBrand, 'sm')}<span>${esc(familyName)}</span>${tierBadge ? `<span class="family-tier-pill">${esc(tierBadge)}</span>` : ''}</span>
             </div>
             <div class="tier-group">${chipsHtml}</div>
           </div>
         `;
       }).join('');
-
       const secLogo = sec.key === 'claude' ? brandPairHtml(['claude', 'gpt'], 'sm') : brandIconHtml('gemini', 'sm');
-      return `
+      parts.push(`
         <div class="model-section">
           <div class="model-section-head">
             <span class="model-with-icon">${secLogo}<span>${sec.title}</span></span>
@@ -490,67 +1247,137 @@ function renderModelMatrix() {
           </div>
           <div class="family-list">${rowsHtml}</div>
         </div>
-      `;
-    }).join('');
+      `);
+    });
   } else {
-    const cliBrand = getModelBrand(state.selectedModel, state.selectedBackend);
+    const cliBrand = getModelBrand(currentVal, backendKey);
     const chipsHtml = models.map((mid) => {
-      const lbl = info.model_labels?.[mid] || mid;
-      const isSel = mid === state.selectedModel;
-      const isLive = state.selectedBackend === liveBackend && mid === liveModel;
+      const lbl = labels[mid] || mid;
+      const isSel = mid === currentVal;
+      const isLive = state.status.backend === backendKey && mid === livePrimary;
       return `
-        <button type="button" class="tier-chip ${isSel ? 'selected' : ''} ${isLive ? 'live' : ''}" data-model="${esc(mid)}">
+        <button type="button" class="tier-chip ${isSel ? 'selected' : ''} ${isLive ? 'live' : ''}" data-pick-model="${esc(mid)}">
           ${esc(lbl)}${isLive && !isSel ? ' · 当前' : ''}
         </button>
       `;
     }).join('');
-    container.innerHTML = `
+    parts.push(`
       <div class="model-section">
         <div class="model-section-head">
           <span>可选档位 / 模型</span>
           <span class="muted">${info.available ? 'CLI 已就绪' : '该服务器未安装此 CLI'}</span>
         </div>
         <div class="family-row active-family">
-          <div class="family-info"><span class="family-name">${brandIconHtml(cliBrand, 'sm')}<span>${esc(info.label)}</span></span></div>
+          <div class="family-info"><span class="family-name">${brandIconHtml(cliBrand, 'sm')}<span>${esc(info.label || backendKey)}</span></span></div>
           <div class="tier-group">${chipsHtml}</div>
         </div>
-        <div class="codex-note-card">
-          <strong>OpenAI GPT Plan（codex app-server 常驻协议）</strong>
-          通过单常驻进程复用 5 小时 / 本周独立配额查询与对话上下文，切换后自动隔离沙箱目录，支持与 Gemini 池独立运行。
-        </div>
       </div>
-    `;
+    `);
   }
 
-  updateSwitchBar(info);
-  // 联动刷新右侧配额高亮（预览所选模型对应的额度池）
-  renderQuota(state.status.quota);
+  $('model-picker-body').innerHTML = parts.join('');
+  const modal = $('model-picker-modal');
+  modal.removeAttribute('inert');
+  modal.classList.add('open');
+  modal.setAttribute('aria-hidden', 'false');
+  $('btn-close-model-picker')?.focus();
 }
 
-function updateSwitchBar(info) {
-  const s = state.status;
-  const btn = $('btn-switch-backend');
-  const summary = $('switch-summary');
-  const liveBackend = s.backend;
-  const liveModel = s.available_backends?.[liveBackend]?.current_model || s.model;
-  const targetLabel = info.model_labels?.[state.selectedModel] || state.selectedModel;
-  const isSame = state.selectedBackend === liveBackend && state.selectedModel === liveModel;
-
-  if (!state.selectedModel || !info.available) {
-    summary.innerHTML = `<strong>${esc(info.label)}</strong> 尚未在当前服务器安装或登录，无法切换。`;
-    btn.disabled = true;
-    btn.textContent = 'CLI 未就绪';
-    return;
+function closeModelPicker() {
+  const modal = $('model-picker-modal');
+  if (!modal) return;
+  modal.classList.remove('open');
+  modal.setAttribute('aria-hidden', 'true');
+  modal.setAttribute('inert', '');
+  state.pickerSlot = null;
+  if (state.pickerReturnFocus && typeof state.pickerReturnFocus.focus === 'function') {
+    state.pickerReturnFocus.focus();
   }
+  state.pickerReturnFocus = null;
+}
 
-  if (isSame) {
-    summary.innerHTML = `当前已运行 <strong>${esc(targetLabel)}</strong>，无需重复切换。`;
+function resetDynamicRoutingDefaults() {
+  if (!state.dispatchDraft) return;
+  state.dispatchDraft.effortEnabled = true;
+  state.dispatchDraft.casualEffort = 'low';
+  state.dispatchDraft.standardEffort = 'medium';
+  state.dispatchDraft.deepEffort = 'high';
+  state.dispatchDraft.deepThreshold = 0.68;
+  state.dispatchDraft.boostOnMediaSearch = true;
+  state.dispatchDraft.saverThresholdPct = 20;
+  state.dispatchDraft.saverCrossPool = true;
+  state.dispatchDirty = true;
+  renderDispatchWorkbench(state.status);
+  showToast('已填入推荐默认值（默认 Medium 中枢），点击底部「一键应用并保存」生效', 'ok');
+}
+
+function discardDispatchDraft() {
+  if (!state.status) return;
+  state.dispatchDirty = false;
+  renderDispatchWorkbench(state.status, { syncFromServer: true });
+  showToast('已撤销未保存的模型调度修改', 'info');
+}
+
+async function applyDispatchConfig() {
+  const s = state.status;
+  const draft = state.dispatchDraft;
+  if (!s || !draft) return;
+  const live = buildServerDispatchSnapshot(s);
+  const diff = computeDispatchDiff(draft, live, s);
+  if (!diff.hasAnyChange) return;
+
+  const btn = $('btn-dispatch-apply');
+  const discardBtn = $('btn-dispatch-discard');
+  if (btn) {
     btn.disabled = true;
-    btn.textContent = '已是当前配置';
-  } else {
-    summary.innerHTML = `准备热切换至 <strong>${esc(targetLabel)}</strong>（持久化到 settings.json）`;
-    btn.disabled = false;
-    btn.textContent = '立即热切换并持久化';
+    btn.textContent = '正在应用并保存…';
+  }
+  if (discardBtn) discardBtn.disabled = true;
+  petReact('model_switching', { targetEl: btn });
+
+  try {
+    if (diff.hasBackendChange) {
+      await api('/api/backend', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ backend: draft.backend, model: draft.primaryModel }),
+      });
+    }
+    if (diff.hasRoutingChange) {
+      await api('/api/routing', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enabled: !!draft.rtEnabled,
+          fallback_1: draft.fallback1 || '',
+          fallback_2: draft.fallback2 || '',
+          dynamic: {
+            mode: draft.mode || 'fixed',
+            effort_enabled: draft.mode === 'auto' ? true : !!draft.effortEnabled,
+            deep_model: draft.deepModel || '',
+            deep_threshold: Number(draft.deepThreshold || 0.68),
+            casual_effort: draft.casualEffort || 'low',
+            standard_effort: draft.standardEffort || 'medium',
+            deep_effort: draft.deepEffort || 'high',
+            boost_on_media_search: !!draft.boostOnMediaSearch,
+            quota_saver_enabled: !!draft.saverEnabled,
+            quota_saver_threshold_pct: Number(draft.saverThresholdPct || 20),
+            quota_saver_cross_pool: !!draft.saverCrossPool,
+            quota_saver_model: draft.saverModel || '',
+          },
+        }),
+      });
+    }
+    state.dispatchDirty = false;
+    showToast(`模型调度配置已生效（${DISPATCH_MODE_LABELS[draft.mode] || draft.mode}）`, 'ok');
+    await refreshAll({ silent: true });
+    petReact(diff.hasBackendChange ? 'model_switched' : 'routing_saved', { targetEl: btn });
+  } catch (e) {
+    showToast(`保存失败：${e.message}`, 'err');
+    petReact('error', { targetEl: btn, text: `模型调度保存失败：${e.message}` });
+    renderDispatchWorkbench(state.status);
+  } finally {
+    if (discardBtn) discardBtn.disabled = false;
   }
 }
 
@@ -683,10 +1510,7 @@ async function refreshAll({ silent = false } = {}) {
     $('kpi-hour-sub').textContent = `每小时上限 ${s.guardrails.max_requests_per_hour} 次`;
     $('kpi-stickers').textContent = `${s.stickers_enabled} / ${s.stickers_total}`;
 
-    const catalogChanged = JSON.stringify(previous?.available_backends) !== JSON.stringify(s.available_backends);
-    if (catalogChanged || prevBackend !== s.backend || prevModel !== s.model) renderBackends(s);
-    else renderQuota(s.quota);
-    renderRouting(s);
+    renderDispatchWorkbench(s, { syncFromServer: !state.dispatchDirty });
     renderDutySummary(s);
     renderSpacetime(s.spacetime);
     $('sync-time').textContent = new Date().toLocaleTimeString('zh-CN', {hour12: false}) + ' 更新';
@@ -711,29 +1535,6 @@ async function refreshAll({ silent = false } = {}) {
       document.querySelector('.topbar').removeAttribute('aria-busy');
       svg?.classList.remove('spin');
     }
-  }
-}
-
-async function applyBackendSwitch() {
-  const btn = $('btn-switch-backend');
-  btn.disabled = true;
-  const orig = btn.textContent;
-  btn.textContent = '切换并校验配额中...';
-  petReact('model_switching', { targetEl: btn });
-  try {
-    await api('/api/backend', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ backend: state.selectedBackend, model: state.selectedModel }),
-    });
-    showToast(`已热切换至 ${state.selectedModel}`, 'ok');
-    await refreshAll({ silent: true });
-    petReact('model_switched', { targetEl: btn });
-  } catch (e) {
-    showToast(`切换失败：${e.message}`, 'err');
-    petReact('error', { targetEl: btn, text: `切换引擎没成功：${e.message}` });
-    btn.disabled = false;
-    btn.textContent = orig;
   }
 }
 
@@ -771,199 +1572,6 @@ async function resetSessions() {
     showToast('已重置全部后端对话 Session', 'ok');
   } catch (e) {
     showToast(`重置失败：${e.message}`, 'err');
-  }
-}
-
-function renderRouting(s) {
-  const rt = s.routing;
-  if (!rt) return;
-  const agyInfo = s.available_backends?.agy_acp || {};
-  const models = (agyInfo.models || []).filter((mid) => {
-    const lbl = agyInfo.model_labels?.[mid] || mid;
-    return !mid.toLowerCase().includes('orchestrator') && !lbl.toLowerCase().includes('orchestrator');
-  });
-
-  if (!state.routingDirty) $('rt-enabled').checked = !!rt.enabled;
-  const badge = $('rt-status-badge');
-  badge.textContent = rt.enabled ? `已开启 · 短熔断 ${rt.cooldown_sec}s` : '已关闭';
-  badge.className = `badge tabular ${rt.enabled ? 'ok' : ''}`;
-
-  const chainBox = $('rt-chain-visual');
-  const chain = rt.effective_chain || [];
-  if (!rt.enabled || !chain.length) {
-    chainBox.innerHTML = '<span class="muted">自动容灾路由已关闭，仅使用当前主模型。</span>';
-  } else {
-    chainBox.innerHTML = chain.map((node, idx) => {
-      const role = idx === 0 ? '主模型' : node.model === rt.fallback_1 ? '备选 1' : '保底';
-      const theme = node.pool === 'claude' ? 'claude' : 'gemini';
-      const brand = getModelBrand(node.model);
-      const poolText = theme === 'claude' ? 'Claude/GPT 池' : 'Gemini 池';
-      const stepNum = idx + 1;
-      const arrow = idx > 0 ? '<span class="routing-arrow" aria-hidden="true">›</span>' : '';
-      return `
-        ${arrow}
-        <div class="route-node ${theme}">
-          <div class="route-node-top">
-            <span class="route-step"><i>${stepNum}</i>${role}</span>
-            <span class="route-pool-tag ${theme}">${poolText}</span>
-          </div>
-          <div class="route-model-line">${brandIconHtml(brand, 'xs')}<strong>${esc(node.label)}</strong></div>
-        </div>
-      `;
-    }).join('');
-  }
-
-  const cdBar = $('rt-cooldown-bar');
-  const cds = rt.active_cooldowns || [];
-  if (cds.length) {
-    const summary = cds.map((c) => `${c.label}（剩余 ${c.remaining_sec}s）`).join(' · ');
-    cdBar.style.display = 'flex';
-    cdBar.innerHTML = `
-      <span class="tabular">短熔断冷却中：${esc(summary)}</span>
-      <button type="button" class="btn btn-secondary btn-sm" id="btn-clear-cooldown">立即恢复探活</button>
-    `;
-    $('btn-clear-cooldown').addEventListener('click', clearRoutingCooldown);
-  } else {
-    cdBar.style.display = 'none';
-    cdBar.innerHTML = '';
-  }
-
-  if (state.routingDirty) return;
-  const fillSelect = (elId, selectedVal) => {
-    const sel = $(elId);
-    const opts = ['<option value="">（不启用该级备选）</option>'].concat(
-      models.map((mid) => `<option value="${esc(mid)}">${esc(agyInfo.model_labels?.[mid] || mid)}</option>`)
-    );
-    sel.innerHTML = opts.join('');
-    sel.value = selectedVal || '';
-    sel.disabled = !rt.enabled;
-  };
-  fillSelect('rt-fallback-1', rt.fallback_1);
-  fillSelect('rt-fallback-2', rt.fallback_2);
-  renderDynamicRouting(rt.dynamic, models, agyInfo.model_labels || {});
-}
-
-function syncDynamicModeVisuals() {
-  const mode = document.querySelector('input[name="dyn-mode"]:checked')?.value || 'fixed';
-  const body = $('dyn-routing-body');
-  if (body) body.classList.toggle('is-muted', mode === 'fixed');
-  const saverOn = !!$('dyn-saver-enabled')?.checked;
-  if ($('dyn-saver-threshold')) $('dyn-saver-threshold').disabled = !saverOn;
-  if ($('dyn-saver-cross-pool')) $('dyn-saver-cross-pool').disabled = !saverOn;
-  if ($('dyn-saver-model')) $('dyn-saver-model').disabled = !saverOn || !$('dyn-saver-cross-pool')?.checked;
-}
-
-function renderDynamicRouting(dyn, models, modelLabels) {
-  if (!dyn || typeof dyn !== 'object') return;
-  const mode = dyn.mode || 'fixed';
-  const modeLabels = { fixed: '固定单模型', dual: '双模型分工', auto: '全权决策动态调优' };
-  const badge = $('dyn-status-badge');
-  if (badge) {
-    const saverPart = dyn.quota_saver_enabled ? ` · 省电≤${dyn.quota_saver_threshold_pct ?? 20}%` : '';
-    badge.textContent = `${modeLabels[mode] || mode}${saverPart}`;
-    badge.className = `badge tabular ${mode !== 'fixed' || dyn.quota_saver_enabled ? 'ok' : ''}`;
-  }
-  if (state.dynamicRoutingDirty) return;
-
-  const radio = $(`dyn-mode-${mode}`);
-  if (radio) radio.checked = true;
-  if ($('dyn-effort-enabled')) $('dyn-effort-enabled').checked = dyn.effort_enabled !== false;
-  if ($('dyn-saver-enabled')) $('dyn-saver-enabled').checked = !!dyn.quota_saver_enabled;
-  if ($('dyn-saver-threshold')) $('dyn-saver-threshold').value = String(dyn.quota_saver_threshold_pct ?? 20);
-  if ($('dyn-saver-cross-pool')) $('dyn-saver-cross-pool').checked = dyn.quota_saver_cross_pool !== false;
-  if ($('dyn-effort-casual')) $('dyn-effort-casual').value = dyn.casual_effort || 'low';
-  if ($('dyn-effort-standard')) $('dyn-effort-standard').value = dyn.standard_effort || 'medium';
-  if ($('dyn-effort-deep')) $('dyn-effort-deep').value = dyn.deep_effort || 'high';
-  if ($('dyn-deep-threshold')) $('dyn-deep-threshold').value = String(dyn.deep_threshold ?? 0.68);
-  if ($('dyn-boost-media-search')) $('dyn-boost-media-search').checked = dyn.boost_on_media_search !== false;
-
-  const populateOptSelect = (elId, emptyLabel, selectedVal) => {
-    const sel = $(elId);
-    if (!sel) return;
-    const opts = [`<option value="">${esc(emptyLabel)}</option>`].concat(
-      models.map((mid) => `<option value="${esc(mid)}">${esc(modelLabels[mid] || mid)}</option>`)
-    );
-    sel.innerHTML = opts.join('');
-    sel.value = selectedVal || '';
-  };
-  populateOptSelect('dyn-deep-model', '（自动择优旗舰模型 / 同主模型高档）', dyn.deep_model);
-  populateOptSelect('dyn-saver-model', '（自动压低档位或借道富余池）', dyn.quota_saver_model);
-  syncDynamicModeVisuals();
-}
-
-function resetDynamicRoutingDefaults() {
-  if ($('dyn-effort-enabled')) $('dyn-effort-enabled').checked = true;
-  if ($('dyn-effort-casual')) $('dyn-effort-casual').value = 'low';
-  if ($('dyn-effort-standard')) $('dyn-effort-standard').value = 'medium';
-  if ($('dyn-effort-deep')) $('dyn-effort-deep').value = 'high';
-  if ($('dyn-deep-threshold')) $('dyn-deep-threshold').value = '0.68';
-  if ($('dyn-boost-media-search')) $('dyn-boost-media-search').checked = true;
-  if ($('dyn-saver-threshold')) $('dyn-saver-threshold').value = '20';
-  if ($('dyn-saver-cross-pool')) $('dyn-saver-cross-pool').checked = true;
-  state.dynamicRoutingDirty = true;
-  syncDynamicModeVisuals();
-  showToast('已填入推荐动态调度默认值，点击「保存动态调度」生效', 'ok');
-}
-
-async function saveDynamicRoutingConfig() {
-  const btn = $('btn-save-dynamic-routing');
-  if (btn) btn.disabled = true;
-  try {
-    const mode = document.querySelector('input[name="dyn-mode"]:checked')?.value || 'fixed';
-    await api('/api/routing', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        dynamic: {
-          mode,
-          effort_enabled: !!$('dyn-effort-enabled')?.checked,
-          deep_model: $('dyn-deep-model')?.value || '',
-          deep_threshold: Number($('dyn-deep-threshold')?.value || 0.68),
-          casual_effort: $('dyn-effort-casual')?.value || 'low',
-          standard_effort: $('dyn-effort-standard')?.value || 'medium',
-          deep_effort: $('dyn-effort-deep')?.value || 'high',
-          boost_on_media_search: !!$('dyn-boost-media-search')?.checked,
-          quota_saver_enabled: !!$('dyn-saver-enabled')?.checked,
-          quota_saver_threshold_pct: Number($('dyn-saver-threshold')?.value || 20),
-          quota_saver_cross_pool: !!$('dyn-saver-cross-pool')?.checked,
-          quota_saver_model: $('dyn-saver-model')?.value || '',
-        },
-      }),
-    });
-    state.dynamicRoutingDirty = false;
-    showToast('动态模型调度与省电策略已保存生效', 'ok');
-    await refreshAll({ silent: true });
-    petReact('routing_saved', { targetEl: btn });
-  } catch (e) {
-    showToast(`保存动态调度失败：${e.message}`, 'err');
-    petReact('error', { targetEl: btn });
-  } finally {
-    if (btn) btn.disabled = false;
-  }
-}
-
-async function saveRoutingConfig() {
-  const btn = $('btn-save-routing');
-  btn.disabled = true;
-  try {
-    await api('/api/routing', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        enabled: $('rt-enabled').checked,
-        fallback_1: $('rt-fallback-1').value,
-        fallback_2: $('rt-fallback-2').value,
-      }),
-    });
-    state.routingDirty = false;
-    showToast('容灾路由链已保存并生效', 'ok');
-    await refreshAll({ silent: true });
-    petReact('routing_saved', { targetEl: btn });
-  } catch (e) {
-    showToast(`保存路由失败：${e.message}`, 'err');
-    petReact('error', { targetEl: btn });
-  } finally {
-    btn.disabled = false;
   }
 }
 
@@ -2470,7 +3078,15 @@ function renderModelsSummary() {
   const primaryEl = $('models-summary-primary');
   if (primaryEl && s) {
     const raw = /orchestrator/i.test(`${s.model} ${s.model_display}`) ? '调度模型' : (s.model_display || s.model || '—');
-    primaryEl.textContent = raw;
+    const dyn = s.routing?.dynamic || {};
+    const mode = dyn.mode || 'fixed';
+    if (mode === 'auto') {
+      primaryEl.textContent = '全权智能调度 · 均衡自适应';
+    } else if (mode === 'dual') {
+      primaryEl.textContent = `双模型 · ${raw}`;
+    } else {
+      primaryEl.textContent = dyn.effort_enabled ? `${raw} · 动态思考` : raw;
+    }
   }
 
   const reviewEl = $('models-summary-review');
@@ -3134,6 +3750,7 @@ async function sendSandbox() {
 
   btn.disabled = true;
   txtEl.value = '';
+  resizeSandboxTextarea();
   setSandboxImage(null);
   petReact('sandbox_thinking', { targetEl: btn });
 
@@ -3244,8 +3861,17 @@ async function sendSandbox() {
     petReact('error', { targetEl: btn, text: `试聊出错啦：${e.message}` });
   } finally {
     btn.disabled = false;
-    txtEl.focus();
+    if (!window.matchMedia('(pointer: coarse)').matches) {
+      txtEl.focus();
+    }
   }
+}
+
+function resizeSandboxTextarea() {
+  const el = $('sb-text');
+  if (!el) return;
+  el.style.height = 'auto';
+  el.style.height = `${Math.min(el.scrollHeight, 132)}px`;
 }
 
 /* ==================== 事件绑定初始化 ==================== */
@@ -3270,7 +3896,7 @@ function bindEvents() {
   }
   const controls = $('console-controls');
   document.addEventListener('pointerdown', e => {
-    if (!controls.contains(e.target)) controls.open = false;
+    if (controls.open && !controls.contains(e.target)) controls.open = false;
   });
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && controls.open) {
@@ -3303,43 +3929,83 @@ function bindEvents() {
   $('btn-mobile-menu').addEventListener('click', () => setMobileSidebar(true));
   $('btn-refresh-all').addEventListener('click', () => refreshAll());
 
-  // 总览：后端卡片 & 模型矩阵（事件委托）
+  // 模型调度工作台：协议切换、模式切换、槽位弹窗选型与统一保存
   $('backend-pills').addEventListener('click', (e) => {
     const pill = e.target.closest('[data-backend]');
-    if (!pill) return;
+    if (!pill || !state.dispatchDraft) return;
     const key = pill.dataset.backend;
-    state.selectedBackend = key;
-    state.selectedModel = state.status?.available_backends?.[key]?.current_model || '';
-    renderBackends(state.status);
-    petReact('model_pick', { targetEl: pill, text: `切到 ${pill.querySelector('.backend-pill-name span:last-child')?.textContent || key} 看看可选模型~` });
+    state.dispatchDraft.backend = key;
+    const { info, models } = getBackendCatalog(state.status, key);
+    state.dispatchDraft.primaryModel = models.includes(info.current_model) ? info.current_model : (models[0] || '');
+    state.dispatchDirty = true;
+    renderDispatchWorkbench(state.status);
+    petReact('model_pick', { targetEl: pill, text: `切到 ${pill.textContent.trim()} 看看可选模型~` });
   });
 
-  $('model-matrix').addEventListener('click', (e) => {
-    const chip = e.target.closest('[data-model]');
-    if (!chip) return;
-    state.selectedModel = chip.dataset.model;
-    renderModelMatrix();
-    petReact('model_pick', { targetEl: $('btn-switch-backend'), text: `选中 ${state.selectedModel} 了呀，点按钮就能立即生效！` });
-  });
-
-  $('btn-switch-backend').addEventListener('click', applyBackendSwitch);
-  $('btn-save-routing').addEventListener('click', saveRoutingConfig);
-  $('btn-save-dynamic-routing')?.addEventListener('click', saveDynamicRoutingConfig);
-  $('btn-dyn-reset-defaults')?.addEventListener('click', resetDynamicRoutingDefaults);
-  ['dyn-mode-fixed', 'dyn-mode-dual', 'dyn-mode-auto', 'dyn-deep-model', 'dyn-effort-enabled', 'dyn-saver-enabled', 'dyn-saver-threshold', 'dyn-saver-cross-pool', 'dyn-saver-model', 'dyn-effort-casual', 'dyn-effort-standard', 'dyn-effort-deep', 'dyn-deep-threshold', 'dyn-boost-media-search'].forEach((id) => {
-    $(id)?.addEventListener('change', () => {
-      state.dynamicRoutingDirty = true;
-      syncDynamicModeVisuals();
+  ['dyn-mode-fixed', 'dyn-mode-dual', 'dyn-mode-auto'].forEach((id) => {
+    $(id)?.addEventListener('change', (e) => {
+      if (!state.dispatchDraft || !e.target.checked) return;
+      state.dispatchDraft.mode = e.target.value;
+      state.dispatchDirty = true;
+      renderDispatchWorkbench(state.status);
     });
   });
-  ['rt-enabled', 'rt-fallback-1', 'rt-fallback-2'].forEach((id) => $(id).addEventListener('change', (e) => {
-    state.routingDirty = true;
-    petReact('routing_edit', { targetEl: e.target });
-  }));
-  $('rt-enabled').addEventListener('change', (e) => {
-    $('rt-fallback-1').disabled = !e.target.checked;
-    $('rt-fallback-2').disabled = !e.target.checked;
+
+  // 槽位卡片统一事件委托 -> 呼出统一模型选择器弹窗
+  [$('dispatch-stage'), $('dispatch-saver-slot'), $('dispatch-fallback-slots')].forEach((zone) => {
+    zone?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-pick-slot]');
+      if (!btn || btn.disabled) return;
+      openModelPicker(btn.dataset.pickSlot, btn);
+    });
   });
+
+  // 统一模型选择器弹窗事件
+  $('btn-close-model-picker')?.addEventListener('click', closeModelPicker);
+  $('model-picker-modal')?.addEventListener('click', (e) => {
+    if (e.target === $('model-picker-modal')) {
+      closeModelPicker();
+      return;
+    }
+    const pick = e.target.closest('[data-pick-model]');
+    if (!pick || !state.pickerSlot) return;
+    const val = pick.dataset.pickModel ?? '';
+    const slotKey = state.pickerSlot;
+    setPickerSlotValue(slotKey, val);
+    closeModelPicker();
+    renderDispatchWorkbench(state.status);
+    petReact('model_pick', {
+      targetEl: $('btn-dispatch-apply'),
+      text: val ? `选好 ${getModelDisplayLabel(state.status, val, state.dispatchDraft?.backend)} 了，点底下一键保存就生效！` : '已切回自动择优/清空该槽位，点保存生效！',
+    });
+  });
+
+  // 动态思考 / 高级参数 / 省电 / 容灾开关同步到草稿状态
+  const syncDispatchInput = (id, applyFn) => {
+    $(id)?.addEventListener('change', (e) => {
+      if (!state.dispatchDraft) return;
+      applyFn(e.target);
+      state.dispatchDirty = true;
+      renderDispatchWorkbench(state.status);
+    });
+  };
+  syncDispatchInput('dyn-effort-enabled', (el) => { state.dispatchDraft.effortEnabled = !!el.checked; });
+  syncDispatchInput('dyn-effort-casual', (el) => { state.dispatchDraft.casualEffort = el.value; });
+  syncDispatchInput('dyn-effort-standard', (el) => { state.dispatchDraft.standardEffort = el.value; });
+  syncDispatchInput('dyn-effort-deep', (el) => { state.dispatchDraft.deepEffort = el.value; });
+  syncDispatchInput('dyn-deep-threshold', (el) => { state.dispatchDraft.deepThreshold = Number(el.value || 0.68); });
+  syncDispatchInput('dyn-boost-media-search', (el) => { state.dispatchDraft.boostOnMediaSearch = !!el.checked; });
+  syncDispatchInput('dyn-saver-enabled', (el) => { state.dispatchDraft.saverEnabled = !!el.checked; });
+  syncDispatchInput('dyn-saver-threshold', (el) => { state.dispatchDraft.saverThresholdPct = Number(el.value || 20); });
+  syncDispatchInput('dyn-saver-cross-pool', (el) => { state.dispatchDraft.saverCrossPool = !!el.checked; });
+  syncDispatchInput('rt-enabled', (el) => {
+    state.dispatchDraft.rtEnabled = !!el.checked;
+    petReact('routing_edit', { targetEl: el });
+  });
+
+  $('btn-dispatch-apply')?.addEventListener('click', applyDispatchConfig);
+  $('btn-dispatch-discard')?.addEventListener('click', discardDispatchDraft);
+  $('btn-dyn-reset-defaults')?.addEventListener('click', resetDynamicRoutingDefaults);
   $('btn-refresh-quota').addEventListener('click', refreshQuota);
   $('btn-reset-sessions').addEventListener('click', resetSessions);
   $('btn-quick-sandbox').addEventListener('click', () => switchTab('sandbox'));
@@ -3751,8 +4417,17 @@ function bindEvents() {
   $('sb-image').addEventListener('change', (e) => setSandboxImage(e.target.files?.[0]));
   $('btn-sb-rm-img').addEventListener('click', () => setSandboxImage(null));
   $('sb-send-btn').addEventListener('click', sendSandbox);
+  $('sb-text').addEventListener('input', resizeSandboxTextarea);
+  $('sb-text').addEventListener('focus', () => {
+    if (window.matchMedia('(max-width: 900px)').matches) {
+      setTimeout(() => {
+        $('sb-text')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }, 180);
+    }
+  });
   $('sb-text').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+    const isTouch = window.matchMedia('(pointer: coarse)').matches;
+    if (!isTouch && e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       sendSandbox();
     }
@@ -3781,7 +4456,7 @@ function bindEvents() {
   document.addEventListener('keydown', (e) => {
     if ($('quick-nav').open) return;
     if (e.key === 'Tab') {
-      const layer = [$('confirm-modal'), $('integration-drawer'), $('sticker-drawer'), $('sidebar')].find((el) => el?.classList.contains('open'));
+      const layer = [$('confirm-modal'), $('model-picker-modal'), $('integration-drawer'), $('sticker-drawer'), $('sidebar')].find((el) => el?.classList.contains('open'));
       if (layer) {
         const controls = [...layer.querySelectorAll('a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled)')].filter((el) => el.getClientRects().length);
         const first = controls[0], last = controls[controls.length - 1];
@@ -3792,6 +4467,7 @@ function bindEvents() {
     if (e.key === 'Escape') {
       if ($('media-lightbox')?.classList.contains('open')) closeMediaLightbox();
       else if ($('confirm-modal').classList.contains('open')) closeConfirm(false);
+      else if ($('model-picker-modal')?.classList.contains('open')) closeModelPicker();
       else if ($('history-modal')?.classList.contains('open')) closeHistoryModal();
       else if ($('integration-drawer')?.classList.contains('open')) closeIntegrationDrawer();
       else if ($('sticker-drawer').classList.contains('open')) closeStickerDrawer();

@@ -56,6 +56,8 @@ class PreflightDecision:
     reranked_memory_ids: tuple[int, ...] = ()
     task_complexity: str = ""  # "" | "casual" | "standard" | "deep"
     complexity_confidence: float = 0.0
+    thinking_effort: str = ""  # "" | "low" | "medium" | "high"
+    effort_confidence: float = 0.0
     latency_ms: float = 0.0
     error: str = ""
     rejected_memory_ids: tuple[int, ...] = ()
@@ -69,6 +71,8 @@ class PreflightDecision:
             "rejected_count": len(self.rejected_memory_ids),
             "task_complexity": self.task_complexity,
             "complexity_confidence": round(self.complexity_confidence, 3),
+            "thinking_effort": self.thinking_effort,
+            "effort_confidence": round(self.effort_confidence, 3),
             "latency_ms": round(self.latency_ms, 1),
             "error": self.error,
         }
@@ -343,14 +347,26 @@ class GeminiDecisionClient:
                     "才能准确回答，而不仅是闲聊或已知记忆？"
                 ),
             }
-        if str(getattr(self.config, "dynamic_routing_mode", "fixed") or "fixed").strip().lower() in ("dual", "auto"):
+        dyn_mode = str(getattr(self.config, "dynamic_routing_mode", "fixed") or "fixed").strip().lower()
+        dyn_effort = True if dyn_mode == "auto" else bool(getattr(self.config, "dynamic_effort_enabled", False))
+        if dyn_mode in ("dual", "auto"):
             questions["task_complexity"] = {
                 "type": "choice",
-                "instructions": "判断当前用户消息所需的推理深度。不要把作为背景的旧对话当成本轮请求。",
+                "instructions": "判断当前用户消息所属的模型路由等级。不要把作为背景的旧对话当成本轮请求。",
                 "criteria": {
                     "casual": "日常闲聊、打招呼、情绪吐槽、斗图或简短互动",
                     "standard": "普通生活咨询、简单科普、看图聊天或单步查资料",
                     "deep": "代码编写、复杂排错、架构设计、多步推理、长文创作或专业方案对比",
+                },
+            }
+        if dyn_effort:
+            questions["thinking_effort"] = {
+                "type": "choice",
+                "instructions": "在已选定模型的基础上，评估当前消息所需的思考强度（默认 medium，仅极简互动调低，确需多步严密推理时调高）。",
+                "criteria": {
+                    "low": "极简寒暄、表情互动、简短确认或一眼即答的短句，无需展开推理",
+                    "medium": "常规对话、普通问答、情感交流、单步查资料或一般任务（默认中度基准）",
+                    "high": "多约束分析、复杂代码/排错、系统设计、严谨推导或信息密集的高难任务",
                 },
             }
         if self.config.decision_memory_rerank and cands:
@@ -412,6 +428,14 @@ class GeminiDecisionClient:
                 task_complexity = raw_c
                 complexity_confidence = raw_conf
 
+        thinking_effort = ""
+        effort_confidence = 0.0
+        if "thinking_effort" in questions:
+            raw_e, raw_econf, _eprobs = _get_choice(res.answers, "thinking_effort")
+            if raw_e in ("low", "medium", "high"):
+                thinking_effort = raw_e
+                effort_confidence = raw_econf
+
         return PreflightDecision(
             used=True,
             need_web_search=need_search,
@@ -420,6 +444,8 @@ class GeminiDecisionClient:
             rejected_memory_ids=tuple(rejected),
             task_complexity=task_complexity,
             complexity_confidence=complexity_confidence,
+            thinking_effort=thinking_effort,
+            effort_confidence=effort_confidence,
             latency_ms=res.latency_ms,
         )
 

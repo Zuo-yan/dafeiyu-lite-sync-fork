@@ -56,6 +56,7 @@ PERSISTED_FIELDS = (
     "fallback_model_2",
     "model_cooldown_sec",
     "dynamic_routing_mode",
+    "dynamic_auto_strategy",
     "dynamic_effort_enabled",
     "dynamic_deep_model",
     "dynamic_deep_threshold",
@@ -301,6 +302,7 @@ class AppConfig:
 
     # 智能动态模型调度、思考强度自适配与低额度省电降档（fixed | dual | auto）
     dynamic_routing_mode: str = "fixed"
+    dynamic_auto_strategy: str = "balanced"  # balanced | economy | quality
     dynamic_effort_enabled: bool = True
     dynamic_deep_model: str = ""
     dynamic_deep_threshold: float = 0.68

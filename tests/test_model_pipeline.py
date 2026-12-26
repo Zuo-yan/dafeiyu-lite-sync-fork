@@ -150,8 +150,12 @@ class ModelPipeline(unittest.IsolatedAsyncioTestCase):
             if question["type"] == "choice":
                 if not isinstance(question.get("criteria"), dict) or "choices" in question:
                     return web.json_response({"error": "choice requires criteria"}, status=400)
-                choice = ("deep" if self.deep else "casual") if key == "task_complexity" else (
-                    "needs_revision" if self.revise else "pass")
+                if key == "task_complexity":
+                    choice = "deep" if self.deep else "casual"
+                elif key == "thinking_effort":
+                    choice = "high" if self.deep else "medium"
+                else:
+                    choice = "needs_revision" if self.revise else "pass"
                 if choice not in question["criteria"]:
                     return web.json_response({"error": "choice not in criteria"}, status=400)
                 answers[key] = {"type": "choice", "choice": choice, "confidence": 0.98}
