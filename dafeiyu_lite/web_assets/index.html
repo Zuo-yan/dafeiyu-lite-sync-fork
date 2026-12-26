@@ -1446,14 +1446,30 @@
               <button id="btn-mem-search" class="btn btn-secondary" type="button">检索</button>
             </div>
             <div class="row">
-              <input id="mem-new-content" class="input" type="text" placeholder="快速新增一条持久化记忆（回车保存）..." style="flex:1;" />
+              <input id="mem-new-content" class="input" type="text" placeholder="快速新增或更新持久化记忆（回车自动检测相似旧记忆）..." style="flex:1;" />
               <select id="mem-new-tier" class="select mem-new-tier-select" aria-label="新增记忆层级" title="Mythos 核心常驻 / Opus 长期记忆 / Sonnet 日常细节">
                 <option value="opus" selected>Opus 长期</option>
                 <option value="mythos">Mythos 核心</option>
                 <option value="sonnet">Sonnet 细节</option>
               </select>
+              <select id="mem-new-expiry" class="select mem-new-expiry-select" aria-label="记忆有效期" title="临时事件可设自动到期时间，到期自动软归档">
+                <option value="0" selected>永久</option>
+                <option value="7">7天</option>
+                <option value="30">30天</option>
+                <option value="90">90天</option>
+              </select>
               <button id="btn-mem-add" class="btn btn-primary" type="button">新增记忆</button>
             </div>
+          </div>
+          <div id="mem-similar-banner" class="mem-similar-banner" hidden>
+            <div class="row-between" style="gap:8px; flex-wrap:wrap;">
+              <strong style="font-size:13px;">检测到相似旧记忆：推荐直接更新原记忆，避免长期记忆重复</strong>
+              <div class="row" style="gap:6px;">
+                <button id="btn-mem-force-add" class="btn btn-secondary btn-sm" type="button">仍作为新条保存</button>
+                <button id="btn-mem-cancel-similar" class="btn btn-ghost btn-sm" type="button">取消</button>
+              </div>
+            </div>
+            <div id="mem-similar-list" class="mem-similar-list"></div>
           </div>
         </div>
 
@@ -1469,6 +1485,7 @@
               <div class="card-desc">写入即分级 · 每 72 小时后台自动巡检未锁定记忆 · 严密保护 Mythos 核心档案与手动锁定项</div>
             </div>
             <div class="row" style="gap:8px; flex-wrap:wrap;">
+              <button id="btn-mem-reconcile" class="btn btn-primary btn-sm" type="button" title="扫描并清理已到期的临时记忆，并智能合并更新高度相似的旧记忆（支持一键撤销）">清理相似与过期</button>
               <button id="btn-mem-classify" class="btn btn-secondary btn-sm" type="button" title="系统写入时自动分级并每 72 小时后台自动巡检；点击可立即重算未手动锁定的记忆">立即重算分级</button>
               <button id="btn-mem-compact" class="btn btn-secondary btn-sm" type="button">立即压缩窗口</button>
               <button id="btn-mem-consolidate" class="btn btn-secondary btn-sm" type="button">立即整理归纳</button>
@@ -1633,6 +1650,8 @@
               <button class="filter-pill" data-mem-source="learned" type="button">自主学习 <span id="mem-src-cnt-learned" class="tabular">0</span></button>
               <button class="filter-pill" data-mem-source="manual" type="button">手动添加 <span id="mem-src-cnt-manual" class="tabular">0</span></button>
               <button class="filter-pill" data-mem-source="legacy" type="button">历史导入 <span id="mem-src-cnt-legacy" class="tabular">0</span></button>
+              <button class="filter-pill" data-mem-source="superseded" type="button">已替换 <span id="mem-inactive-cnt-superseded" class="tabular">0</span></button>
+              <button class="filter-pill" data-mem-source="archived" type="button">已归档 <span id="mem-inactive-cnt-archived" class="tabular">0</span></button>
             </div>
             <div id="memory-list" class="mem-list"></div>
           </div>

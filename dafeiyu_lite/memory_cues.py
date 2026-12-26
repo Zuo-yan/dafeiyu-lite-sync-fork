@@ -173,14 +173,26 @@ def has_new_detail(old: str, new: str) -> bool:
 
 _WEEKDAY_RE = re.compile(r"(?:星期|礼拜|周)[一二三四五六日天末]")
 _STATE_REPLACE_RE = re.compile(
-    r"改成|改为|换成|换了|换新|改喝|改用|搬到|搬去|搬家|移居|不再|不喝了|不吃了|不用了|戒了|退坑|"
-    r"卸载了|离职|换工作|升级成|升级为|升级到|现在改|目前改|已取消|已经取消|已完成|已经完成|弃用"
+    r"改成|改为|换成|换了|换新|换回|改喝|改用|改玩|转用|改名|改叫|搬到|搬去|搬家|搬走了|移居|"
+    r"不再|不喝了|不吃了|不用了|不玩了|戒了|退坑|弃坑|脱坑|卸载了|卖掉了|送人了|坏了|"
+    r"离职|换工作|入职|转正|毕业了|分手了|结婚了|升级成|升级为|升级到|现在改|目前改|"
+    r"已取消|已经取消|已完成|已经完成|通关了|打完了|做完了|写完了|结束了|已结束|搞定了|上线了|弃用"
 )
 _SINGULAR_SLOTS: tuple[tuple[re.Pattern[str], re.Pattern[str]], ...] = (
-    # 显卡 / CPU / 手机等单一主力硬件型号更换
+    # 显卡 / GPU 主力型号更换
     (
         re.compile(r"显卡|GPU", re.I),
         re.compile(r"(?:rtx|gtx|rx|arc)\s*\d{3,4}(?:\s*(?:ti|xt|xtx|super))?", re.I),
+    ),
+    # 手机主力型号更换
+    (
+        re.compile(r"手机|主力机"),
+        re.compile(
+            r"(?:iphone\s*\d{1,2}(?:\s*(?:pro|max|plus|air|mini))*|"
+            r"pixel\s*\d{1,2}(?:\s*(?:pro|xl|a))*|"
+            r"(?:小米|华为|mate|pura|vivo|oppo|一加|三星|s\d{2})\s*[a-z0-9]{1,8})",
+            re.I,
+        ),
     ),
     # 居住地 / 所在城市变更
     (
@@ -198,6 +210,66 @@ _SINGULAR_SLOTS: tuple[tuple[re.Pattern[str], re.Pattern[str]], ...] = (
         re.compile(r"去冰|少冰|正常冰|多冰|冰的|冷的|热的|温的|热饮|冰饮"),
     ),
 )
+
+_RECURRING_RE = re.compile(r"每天|每日|每周|每礼拜|每逢|每月|每年|一直|总是|平时|习惯|固定|长期|生日|纪念日|过敏|雷区")
+_EXPIRY_SHORT_TIME_RE = re.compile(r"今天|今晚|今早|明天|明早|明晚|后天")
+_EXPIRY_WEEK_TIME_RE = re.compile(r"这周|本周|周末|这周末|下周|这几天|最近几天")
+_EXPIRY_MONTH_TIME_RE = re.compile(r"这个月|本月|下个月")
+_EXPIRY_EVENT_RE = re.compile(
+    r"开会|出差|面试|看病|复查|体检|感冒|发烧|考试|值班|请假|聚餐|约饭|赶车|坐飞机|坐高铁|拿快递|打疫苗|旅游|旅行|搬家|答辩|装修"
+)
+_EXPIRY_ILLNESS_RE = re.compile(r"感冒了|发烧了|生病了|拉肚子|肠胃炎|喉咙痛|咳嗽|最近感冒|最近发烧|最近生病")
+
+
+def infer_expiry_days(text: str) -> int | None:
+    """保守推断明确短期临时事件的有效期天数；任何长期/习惯/固定事实一律返回 None。"""
+    s = (text or "").strip()
+    if len(s) < 4 or _RECURRING_RE.search(s):
+        return None
+    if _EXPIRY_SHORT_TIME_RE.search(s) and _EXPIRY_EVENT_RE.search(s):
+        return 3
+    if _EXPIRY_WEEK_TIME_RE.search(s) and _EXPIRY_EVENT_RE.search(s):
+        return 10
+    if _EXPIRY_ILLNESS_RE.search(s):
+        return 14
+    if _EXPIRY_MONTH_TIME_RE.search(s) and _EXPIRY_EVENT_RE.search(s):
+        return 35
+    return None
+
+
+def _rough_bigrams(text: str) -> set[str]:
+    out: set[str] = set()
+    for w in re.findall(r"[A-Za-z0-9_.-]{2,}", text.casefold()):
+        out.add(w)
+    for seq in re.findall(r"[\u4e00-\u9fff]+", text):
+        if len(seq) == 1:
+            out.add(seq)
+        else:
+            for i in range(len(seq) - 1):
+                out.add(seq[i : i + 2])
+    return out
+
+
+def is_refinement_update(old: str, new: str) -> bool:
+    """判定新记忆是否是在旧记忆基础上补充细节的精化版（应直接更新覆盖旧条而非并存两条相似记忆）。"""
+    old_s = (old or "").strip()
+    new_s = (new or "").strip()
+    if len(old_s) < 6 or len(new_s) < 6 or old_s == new_s:
+        return False
+    old_days = set(_WEEKDAY_RE.findall(old_s))
+    new_days = set(_WEEKDAY_RE.findall(new_s))
+    if old_days and new_days and old_days != new_days and not _STATE_REPLACE_RE.search(new_s):
+        return False
+    if old_s in new_s and len(new_s) > len(old_s):
+        return True
+    if len(new_s) < len(old_s) - 2:
+        return False
+    t_old = _rough_bigrams(old_s)
+    t_new = _rough_bigrams(new_s)
+    if len(t_old) < 3 or not t_new:
+        return False
+    overlap = len(t_old & t_new) / len(t_old)
+    return overlap >= 0.70
 
 
 def detect_conflict_update(old: str, new: str) -> bool:

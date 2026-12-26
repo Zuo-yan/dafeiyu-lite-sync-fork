@@ -2336,8 +2336,16 @@ function renderMemoryLifecycle(data) {
     box.innerHTML = '<div class="empty-state">暂无整理记录</div>';
     return;
   }
+  const recBtn = $('btn-mem-reconcile');
+  const simCnt = Number(data.similar_groups_count || 0);
+  if (recBtn && !recBtn.disabled) {
+    recBtn.textContent = simCnt > 0 ? `清理相似与过期（${simCnt}组）` : '清理相似与过期';
+  }
   box.innerHTML = logs.map((lg) => {
-    const actText = lg.action === 'merge' ? `合并 ${lg.source_ids.map((id) => `#${id}`).join(',')} → #${lg.new_memory_id}` : `归档 ${lg.source_ids.map((id) => `#${id}`).join(',')}`;
+    const srcTxt = (lg.source_ids || []).map((id) => `#${id}`).join(',');
+    const actText = lg.action === 'merge'
+      ? `合并 ${srcTxt} → #${lg.new_memory_id}`
+      : (lg.action === 'update' ? `更新 ${srcTxt} → #${lg.new_memory_id}` : `归档 ${srcTxt}`);
     const btnHtml = lg.reverted
       ? '<span class="badge">已撤销</span>'
       : `<button type="button" class="btn btn-secondary btn-sm" data-log-revert="${lg.id}">撤销还原</button>`;
@@ -2741,6 +2749,36 @@ async function triggerBackfillMemoryGraph() {
   }
 }
 
+async function triggerReconcileScope() {
+  const scope = state.selectedScope;
+  const btn = $('btn-mem-reconcile');
+  if (!scope || !btn) return;
+  btn.disabled = true;
+  btn.textContent = '正在巡检清理…';
+  try {
+    const res = await api('/api/memory/reconcile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scope_key: scope }),
+    });
+    if (res.lifecycle) renderMemoryLifecycle(res.lifecycle);
+    if (res.skipped) {
+      showToast(res.reason || '当前暂无过期或高相似记忆需要清理', 'ok');
+    } else {
+      const exp = res.expired_archived || 0;
+      const mrg = res.merges || 0;
+      const arc = res.archives || 0;
+      showToast(`巡检完成：到期归档 ${exp} 条 · 相似合并更新 ${mrg} 组 · 归档过时 ${arc} 条（可在整理留痕中一键撤销）`, 'ok');
+      await loadMemories();
+    }
+  } catch (e) {
+    showToast(`相似与过期清理失败：${e.message}`, 'err');
+  } finally {
+    btn.disabled = false;
+    await loadMemoryLifecycle();
+  }
+}
+
 async function triggerConsolidateScope() {
   const scope = state.selectedScope;
   const btn = $('btn-mem-consolidate');
@@ -2821,7 +2859,7 @@ const MEMORY_TIER_META = {
   3: { name: 'sonnet', label: 'Sonnet', badgeCls: 'tier-badge-sonnet', itemCls: 'tier-sonnet' },
 };
 
-function updateMemorySourceCounts(counts, pinnedCount, tierCounts) {
+function updateMemorySourceCounts(counts, pinnedCount, tierCounts, inactiveCounts) {
   if (!counts) return;
   $('mem-src-cnt-all').textContent = counts.all ?? 0;
   $('mem-src-cnt-learned').textContent = counts.learned ?? 0;
@@ -2837,6 +2875,20 @@ function updateMemorySourceCounts(counts, pinnedCount, tierCounts) {
   if (pendingPill) {
     pendingPill.hidden = pendingCnt <= 0 && state.memorySource !== 'pending_mythos';
   }
+  const ic = inactiveCounts || {};
+  if ($('mem-inactive-cnt-superseded')) $('mem-inactive-cnt-superseded').textContent = ic.superseded ?? 0;
+  if ($('mem-inactive-cnt-archived')) $('mem-inactive-cnt-archived').textContent = ic.archived ?? 0;
+}
+
+function formatExpiryLabel(expiresAt, nowSec) {
+  const ts = Number(expiresAt || 0);
+  if (!ts || ts <= 0) return null;
+  if (ts <= nowSec) return { text: '已到期', warn: true };
+  const d = new Date(ts * 1000);
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const remDays = Math.max(1, Math.ceil((ts - nowSec) / 86400));
+  return { text: `有效至 ${mm}-${dd}（余${remDays}天）`, warn: remDays <= 2 };
 }
 
 async function loadMemories() {
@@ -2849,7 +2901,7 @@ async function loadMemories() {
     if (state.selectedScope !== scope || q !== $('mem-search').value.trim() || src !== state.memorySource) return;
     const items = d.items || [];
     $('mem-count-badge').textContent = items.length;
-    updateMemorySourceCounts(d.counts, d.pinned_count, d.tier_counts);
+    updateMemorySourceCounts(d.counts, d.pinned_count, d.tier_counts, d.inactive_counts);
     const box = $('memory-list');
     if (!items.length) {
       box.innerHTML = '<div class="empty-state">当前筛选条件下暂无记忆条目</div>';
@@ -2863,27 +2915,54 @@ async function loadMemories() {
       const imp = Number.isFinite(Number(m.importance)) ? Number(m.importance) : (tierNum === 1 ? 9 : tierNum === 3 ? 2 : 5);
       const subject = (m.subject || '').trim();
       const recallCount = Number(m.recall_count) || 0;
-      const pendingMythos = !!m.pending_mythos && tierNum !== 1;
+      const pendingMythos = !!m.pending_mythos && tierNum !== 1 && m.status === 'active';
       const tierLocked = !!m.tier_locked;
       const tsSec = m.updated_at || m.created_at || 0;
-      const isFresh = tsSec > 0 && (nowSec - tsSec) < 86400;
+      const isFresh = m.status === 'active' && tsSec > 0 && (nowSec - tsSec) < 86400;
       const timeStr = formatEpoch(tsSec);
       const isPinned = tierNum === 1 || !!m.pinned;
       const tags = (m.trigger_tags || '').trim();
+      const isInactive = m.status === 'superseded' || m.status === 'archived';
+      const expInfo = formatExpiryLabel(m.expires_at, nowSec);
+      const hasHistory = !!m.supersedes_id;
       const clsList = [
         'mem-item',
         tMeta.itemCls,
         isPinned ? 'pinned-item' : '',
         pendingMythos ? 'pending-mythos-item' : '',
         isFresh ? 'fresh-item' : '',
+        isInactive ? 'inactive-item' : '',
       ].filter(Boolean).join(' ');
+      const actionsHtml = isInactive
+        ? `
+            <div class="row" style="gap:6px;">
+              ${hasHistory ? `<button type="button" class="btn btn-secondary btn-sm" data-mem-action="history" data-mid="${m.id}">版本链</button>` : ''}
+              <button type="button" class="btn btn-primary btn-sm" data-mem-action="restore" data-mid="${m.id}">恢复启用</button>
+            </div>
+          `
+        : `
+            <div class="row" style="gap:6px; flex-wrap:wrap;">
+              <select class="select mem-tier-inline" data-mem-tier-select="${m.id}" aria-label="切换记忆层级">
+                <option value="mythos" ${tierNum === 1 ? 'selected' : ''}>Mythos</option>
+                <option value="opus" ${tierNum === 2 ? 'selected' : ''}>Opus</option>
+                <option value="sonnet" ${tierNum === 3 ? 'selected' : ''}>Sonnet</option>
+              </select>
+              ${hasHistory ? `<button type="button" class="btn btn-secondary btn-sm" data-mem-action="history" data-mid="${m.id}" title="查看该记忆之前的被替换旧版本">历史</button>` : ''}
+              <button type="button" class="btn btn-secondary btn-sm" data-mem-action="edit" data-mid="${m.id}">更新</button>
+              <button type="button" class="btn btn-danger btn-sm" data-mem-action="delete" data-mid="${m.id}">归档</button>
+            </div>
+          `;
       return `
-        <div class="${clsList}" data-mid="${m.id}" data-pinned="${isPinned ? '1' : '0'}" data-tier="${tMeta.name}" data-importance="${imp}" data-subject="${esc(subject)}" data-tags="${esc(tags)}">
+        <div class="${clsList}" data-mid="${m.id}" data-pinned="${isPinned ? '1' : '0'}" data-tier="${tMeta.name}" data-importance="${imp}" data-subject="${esc(subject)}" data-tags="${esc(tags)}" data-expires="${Number(m.expires_at || 0)}">
           <div class="row-between" style="gap:8px; flex-wrap:wrap;">
             <div class="row" style="gap:6px; flex-wrap:wrap;">
               <span class="badge gemini tabular">#${m.id}</span>
+              ${m.status === 'superseded' ? '<span class="badge warn">已替换旧版</span>' : ''}
+              ${m.status === 'archived' ? '<span class="badge">已归档</span>' : ''}
               <span class="badge ${tMeta.badgeCls} tabular">${tMeta.label} ★${imp}</span>
               ${m.category === 'entity_dossier' ? '<span class="badge dossier-badge" title="离线蒸馏生成的高密度实体档案卡">实体卡</span>' : ''}
+              ${hasHistory && !isInactive ? `<span class="badge ok" title="由旧记忆 #${m.supersedes_id} 更新演进">已更新</span>` : ''}
+              ${expInfo ? `<span class="badge ${expInfo.warn ? 'warn' : 'expiry-badge'} tabular">${esc(expInfo.text)}</span>` : ''}
               ${tierLocked ? '<span class="badge lock-badge" title="已手动调整并锁定，72小时自动巡检不会覆盖此条">手动锁定</span>' : ''}
               ${pendingMythos ? '<span class="badge warn">候补 Mythos</span>' : ''}
               ${subject ? `<span class="badge subject-badge">${esc(subject)}</span>` : ''}
@@ -2892,15 +2971,7 @@ async function loadMemories() {
               ${isFresh ? '<span class="badge fresh">新学</span>' : ''}
               ${timeStr ? `<span class="muted mem-time tabular">${esc(timeStr)}</span>` : ''}
             </div>
-            <div class="row" style="gap:6px;">
-              <select class="select mem-tier-inline" data-mem-tier-select="${m.id}" aria-label="切换记忆层级">
-                <option value="mythos" ${tierNum === 1 ? 'selected' : ''}>Mythos</option>
-                <option value="opus" ${tierNum === 2 ? 'selected' : ''}>Opus</option>
-                <option value="sonnet" ${tierNum === 3 ? 'selected' : ''}>Sonnet</option>
-              </select>
-              <button type="button" class="btn btn-secondary btn-sm" data-mem-action="edit" data-mid="${m.id}">编辑</button>
-              <button type="button" class="btn btn-danger btn-sm" data-mem-action="delete" data-mid="${m.id}">归档</button>
-            </div>
+            ${actionsHtml}
           </div>
           ${pendingMythos ? `
             <div class="mem-pending-bar">
@@ -2913,6 +2984,7 @@ async function loadMemories() {
           ` : ''}
           <div class="mem-text" data-mem-content="${m.id}">${esc(m.content)}</div>
           ${tags ? `<div class="mem-tags">触发词：${esc(tags)}</div>` : ''}
+          <div class="mem-history-panel" data-mem-history-box="${m.id}" hidden></div>
         </div>
       `;
     }).join('');
@@ -2943,6 +3015,13 @@ function startInlineMemoryEdit(mid) {
         </select>
         <input class="input tabular" id="mem-edit-imp-${mid}" type="number" min="1" max="10" value="${esc(oldImp)}" title="重要度评分 1~10" aria-label="重要度评分" />
         <input class="input" id="mem-edit-subject-${mid}" type="text" placeholder="主语（如：主人 / 群友名 / 全体）" value="${esc(oldSubject)}" />
+        <select class="select" id="mem-edit-expiry-${mid}" aria-label="有效期设置">
+          <option value="keep" selected>有效期：保持不变</option>
+          <option value="0">改为永久有效</option>
+          <option value="7">7 天后自动归档</option>
+          <option value="30">30 天后自动归档</option>
+          <option value="90">90 天后自动归档</option>
+        </select>
       </div>
       <input class="input" id="mem-edit-tags-${mid}" type="text" placeholder="可选触发词（选填，逗号分隔，提高特定关键词召回率）" value="${esc(oldTags)}" />
       <div class="row" style="justify-content:flex-end;">
@@ -2969,6 +3048,7 @@ async function saveInlineMemoryEdit(mid) {
   const impInp = $(`mem-edit-imp-${mid}`);
   const subjInp = $(`mem-edit-subject-${mid}`);
   const tagsInp = $(`mem-edit-tags-${mid}`);
+  const expSel = $(`mem-edit-expiry-${mid}`);
   if (!inp) return;
   const contentEl = document.querySelector(`[data-mem-content="${mid}"]`);
   const card = inp.closest('.mem-item');
@@ -2982,7 +3062,8 @@ async function saveInlineMemoryEdit(mid) {
   const nextImp = impInp ? String(Math.max(1, Math.min(10, Number(impInp.value) || 5))) : oldImp;
   const nextSubject = subjInp ? subjInp.value.trim() : oldSubject;
   const nextTags = tagsInp ? tagsInp.value.trim() : oldTags;
-  if (!next || (next === oldText && nextTier === oldTier && nextImp === oldImp && nextSubject === oldSubject && nextTags === oldTags)) {
+  const expChoice = expSel ? expSel.value : 'keep';
+  if (!next || (next === oldText && nextTier === oldTier && nextImp === oldImp && nextSubject === oldSubject && nextTags === oldTags && expChoice === 'keep')) {
     loadMemories();
     return;
   }
@@ -2995,16 +3076,70 @@ async function saveInlineMemoryEdit(mid) {
       trigger_tags: nextTags,
     };
     if (next !== oldText) payload.content = next;
+    if (expChoice !== 'keep') payload.expires_in_days = Number(expChoice);
     await api(`/api/memories/${mid}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    showToast(next !== oldText ? '记忆已更新并保留历史版本' : '记忆层级与属性已更新', 'ok');
+    showToast(next !== oldText ? '记忆已更新并保留历史版本' : '记忆属性已更新', 'ok');
     await loadMemories();
     petReact('memory_saved', { targetEl: $('memory-list'), text: '记忆已经改好保存进海屿账本啦~' });
   } catch (e) {
     showToast(`更新失败：${e.message}`, 'err');
+  }
+}
+
+async function toggleMemoryHistory(mid) {
+  const box = document.querySelector(`[data-mem-history-box="${mid}"]`);
+  if (!box) return;
+  if (!box.hidden) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  box.innerHTML = '<div class="muted" style="font-size:12px;">正在加载更新历史…</div>';
+  try {
+    const d = await api(`/api/memories/${mid}/history?scope=${encodeURIComponent(state.selectedScope)}`);
+    const items = d.items || [];
+    if (items.length <= 1) {
+      box.innerHTML = '<div class="muted" style="font-size:12px;">暂无更早的被替换版本</div>';
+      return;
+    }
+    box.innerHTML = `
+      <div class="mem-history-title">更新演进链（共 ${items.length} 版 · 最新在前）</div>
+      ${items.map((it, idx) => `
+        <div class="mem-history-step ${it.status === 'active' ? 'is-current' : ''}">
+          <div class="row-between" style="gap:6px; flex-wrap:wrap;">
+            <div class="row" style="gap:6px;">
+              <span class="badge tabular">#${it.id}</span>
+              <span class="badge ${it.status === 'active' ? 'ok' : ''}">${it.status === 'active' ? '当前生效' : (it.status === 'superseded' ? '已被替换' : '已归档')}</span>
+              <span class="muted tabular" style="font-size:11px;">${esc(formatEpoch(it.updated_at || it.created_at))}</span>
+            </div>
+            ${it.status !== 'active' && idx > 0 ? `<button type="button" class="btn btn-secondary btn-sm" data-mem-action="restore" data-mid="${it.id}">恢复此版</button>` : ''}
+          </div>
+          <div class="mem-history-body">${esc(it.content)}</div>
+        </div>
+      `).join('')}
+    `;
+  } catch (e) {
+    box.innerHTML = `<div class="muted" style="font-size:12px;">历史读取失败：${esc(e.message)}</div>`;
+  }
+}
+
+async function restoreMemoryById(mid) {
+  if (!mid || !state.selectedScope) return;
+  try {
+    await api(`/api/memories/${mid}/restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scope_key: state.selectedScope }),
+    });
+    showToast(`已恢复记忆 #${mid} 为生效状态`, 'ok');
+    await loadMemories();
+    await loadMemoryLifecycle();
+  } catch (e) {
+    showToast(`恢复失败：${e.message}`, 'err');
   }
 }
 
@@ -3033,27 +3168,112 @@ async function updateMemoryTierQuick(mid, nextTier, { pendingMythos } = {}) {
   }
 }
 
-async function addMemory() {
+function hideSimilarBanner() {
+  const banner = $('mem-similar-banner');
+  if (banner) banner.hidden = true;
+  if ($('mem-similar-list')) $('mem-similar-list').innerHTML = '';
+}
+
+function renderSimilarBanner(matches) {
+  const banner = $('mem-similar-banner');
+  const list = $('mem-similar-list');
+  if (!banner || !list) return;
+  list.innerHTML = matches.slice(0, 3).map((m) => `
+    <div class="mem-similar-row">
+      <div style="min-width:0; flex:1;">
+        <div class="row" style="gap:6px; flex-wrap:wrap; margin-bottom:2px;">
+          <span class="badge gemini tabular">#${m.id}</span>
+          <span class="badge tabular">相似度 ${Math.round((Number(m.score) || 0) * 100)}%</span>
+          ${m.subject ? `<span class="badge subject-badge">${esc(m.subject)}</span>` : ''}
+        </div>
+        <div class="mem-similar-text">${esc(m.content)}</div>
+      </div>
+      <button type="button" class="btn btn-primary btn-sm" data-mem-replace-id="${m.id}">直接更新此条</button>
+    </div>
+  `).join('');
+  banner.hidden = false;
+}
+
+async function replaceExistingMemoryFromInput(targetId) {
   const inp = $('mem-new-content');
   const tierSel = $('mem-new-tier');
-  const content = inp.value.trim();
-  if (!content || !state.selectedScope) return;
+  const expSel = $('mem-new-expiry');
+  const content = inp?.value.trim() || '';
+  if (!content || !targetId || !state.selectedScope) return;
   const tier = tierSel?.value || 'opus';
+  const expDays = Number(expSel?.value || 0);
   try {
-    await api('/api/memories', {
-      method: 'POST',
+    const payload = {
+      scope_key: state.selectedScope,
+      content,
+      tier,
+      pinned: tier === 'mythos',
+    };
+    if (expDays > 0) payload.expires_in_days = expDays;
+    await api(`/api/memories/${targetId}`, {
+      method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        scope_key: state.selectedScope,
-        content,
-        tier,
-        pinned: tier === 'mythos',
-      }),
+      body: JSON.stringify(payload),
     });
     inp.value = '';
     if (tierSel) tierSel.value = 'opus';
+    if (expSel) expSel.value = '0';
+    hideSimilarBanner();
+    showToast(`已直接更新记忆 #${targetId}（旧版保留在「已替换」历史中）`, 'ok');
+    await loadMemories();
+    await loadMemoryLifecycle();
+    await refreshAll({ silent: true });
+    petReact('memory_saved', { targetEl: $('btn-mem-add') });
+  } catch (e) {
+    showToast(`更新失败：${e.message}`, 'err');
+  }
+}
+
+async function addMemory({ force = false } = {}) {
+  const inp = $('mem-new-content');
+  const tierSel = $('mem-new-tier');
+  const expSel = $('mem-new-expiry');
+  const content = inp.value.trim();
+  if (!content || !state.selectedScope) return;
+  if (!force) {
+    try {
+      const sim = await api('/api/memories/similar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scope_key: state.selectedScope, content }),
+      });
+      const hits = (sim.items || []).filter((it) => Number(it.score || 0) >= 0.68);
+      if (hits.length) {
+        renderSimilarBanner(hits);
+        showToast(`发现 ${hits.length} 条相似旧记忆，推荐直接点「直接更新此条」覆盖`, 'warn');
+        return;
+      }
+    } catch {
+      // 探测失败不阻塞正常新增
+    }
+  }
+  const tier = tierSel?.value || 'opus';
+  const expDays = Number(expSel?.value || 0);
+  try {
+    const payload = {
+      scope_key: state.selectedScope,
+      content,
+      tier,
+      pinned: tier === 'mythos',
+    };
+    if (expDays > 0) payload.expires_in_days = expDays;
+    await api('/api/memories', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    inp.value = '';
+    if (tierSel) tierSel.value = 'opus';
+    if (expSel) expSel.value = '0';
+    hideSimilarBanner();
     showToast('已添加持久化记忆', 'ok');
     await loadMemories();
+    await loadMemoryLifecycle();
     await refreshAll({ silent: true });
     petReact('memory_saved', { targetEl: $('btn-mem-add') });
   } catch (e) {
@@ -4371,9 +4591,16 @@ function bindEvents() {
     loadMemories();
   });
   $('btn-mem-refresh').addEventListener('click', () => loadScopeData());
+  $('btn-mem-reconcile')?.addEventListener('click', triggerReconcileScope);
   $('btn-mem-classify')?.addEventListener('click', triggerClassifyScopeTiers);
   $('btn-mem-compact')?.addEventListener('click', triggerCompactScope);
   $('btn-mem-consolidate')?.addEventListener('click', triggerConsolidateScope);
+  $('btn-mem-force-add')?.addEventListener('click', () => addMemory({ force: true }));
+  $('btn-mem-cancel-similar')?.addEventListener('click', hideSimilarBanner);
+  $('mem-similar-list')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-mem-replace-id]');
+    if (btn) replaceExistingMemoryFromInput(Number(btn.dataset.memReplaceId));
+  });
   $('btn-mem-distill-dossiers')?.addEventListener('click', triggerDistillDossiers);
   $('btn-mem-graph-backfill')?.addEventListener('click', triggerBackfillMemoryGraph);
   $('mem-graph-top-entities')?.addEventListener('click', (e) => {
@@ -4433,6 +4660,8 @@ function bindEvents() {
       const mid = Number(act.dataset.mid);
       if (act.dataset.memAction === 'approve-mythos') updateMemoryTierQuick(mid, 'mythos', { pendingMythos: false });
       if (act.dataset.memAction === 'dismiss-mythos') updateMemoryTierQuick(mid, 'opus', { pendingMythos: false });
+      if (act.dataset.memAction === 'history') toggleMemoryHistory(mid);
+      if (act.dataset.memAction === 'restore') restoreMemoryById(mid);
       if (act.dataset.memAction === 'edit') startInlineMemoryEdit(mid);
       if (act.dataset.memAction === 'delete') archiveMemory(mid);
       return;

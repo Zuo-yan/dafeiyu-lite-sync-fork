@@ -346,6 +346,7 @@ class AppConfig:
     episode_min_score: float = DEFAULT_EPISODE_MIN_SCORE
     memory_dedup_threshold: float = DEFAULT_MEMORY_DEDUP_THRESHOLD
     memory_conflict_threshold: float = 0.78
+    memory_auto_reconcile_enabled: bool = True
     memory_prompt_char_budget: int = 480
     entity_dossier_min_items: int = 4
     sticker_vector_enabled: bool = True

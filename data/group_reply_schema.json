@@ -9,13 +9,14 @@
     "memory_op": {
       "type": "object",
       "properties": {
-        "action": { "type": "string", "enum": ["none", "add", "update"] },
+        "action": { "type": "string", "enum": ["none", "add", "update", "archive"] },
         "target_id": { "type": ["integer", "null"] },
         "content": { "type": "string" },
         "tier": { "type": "string", "enum": ["mythos", "opus", "sonnet"] },
         "importance": { "type": "integer", "minimum": 1, "maximum": 10 },
         "subject": { "type": "string" },
-        "trigger_tags": { "type": "string" }
+        "trigger_tags": { "type": "string" },
+        "expires_in_days": { "type": ["integer", "null"], "minimum": 1, "maximum": 365 }
       },
       "required": ["action", "target_id", "content"],
       "additionalProperties": false

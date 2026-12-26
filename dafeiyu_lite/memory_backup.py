@@ -105,14 +105,14 @@ def export_memory_bundle(
             mem_sql = (
                 "SELECT scope_key, source, category, content, status, pinned, trigger_tags, "
                 "tier, importance, subject, recall_count, last_recalled_at, pending_mythos, tier_locked, "
-                "created_at, updated_at FROM memories WHERE scope_key = ?"
+                "expires_at, created_at, updated_at FROM memories WHERE scope_key = ?"
             )
             mem_params: list[Any] = [clean_scope]
         else:
             mem_sql = (
                 "SELECT scope_key, source, category, content, status, pinned, trigger_tags, "
                 "tier, importance, subject, recall_count, last_recalled_at, pending_mythos, tier_locked, "
-                "created_at, updated_at FROM memories WHERE 1=1"
+                "expires_at, created_at, updated_at FROM memories WHERE 1=1"
             )
             mem_params = []
         if not include_inactive:
@@ -136,6 +136,7 @@ def export_memory_bundle(
                 "last_recalled_at": float(r["last_recalled_at"] or 0.0),
                 "pending_mythos": bool(r["pending_mythos"]),
                 "tier_locked": bool(r["tier_locked"]),
+                "expires_at": float(r["expires_at"] or 0.0),
                 "created_at": float(r["created_at"] or 0.0),
                 "updated_at": float(r["updated_at"] or 0.0),
             }
@@ -411,7 +412,7 @@ def _validate_bundle(obj: dict) -> None:
                         raise ValueError
                 except (KeyError, TypeError, ValueError, OverflowError):
                     raise ValueError("备份中的纪念日格式错误") from None
-            for k in ("created_at", "updated_at", "last_recalled_at", "window_started_at", "compacted_at"):
+            for k in ("created_at", "updated_at", "last_recalled_at", "window_started_at", "compacted_at", "expires_at"):
                 if k in item:
                     value = item[k]
                     if (type(value) not in (float, int) or not 0 <= value <= 253402214400
@@ -565,6 +566,7 @@ def restore_memory_bundle(
             last_recalled_at = float(m.get("last_recalled_at") or 0.0)
             pending_mythos = 1 if bool(m.get("pending_mythos")) else 0
             tier_locked = 1 if bool(m.get("tier_locked")) else 0
+            expires_at = 0.0 if tier == 1 else max(0.0, float(m.get("expires_at") or 0.0))
             created_at = float(m.get("created_at") or now_ts)
             updated_at = float(m.get("updated_at") or created_at)
             tokens = _tokenize_zh(f"{content} {trigger_tags} {subject}".strip())
@@ -573,12 +575,12 @@ def restore_memory_bundle(
                 "INSERT INTO memories("
                 "scope_key, source, category, content, tokens, status, pinned, trigger_tags, "
                 "tier, importance, subject, recall_count, last_recalled_at, pending_mythos, tier_locked, "
-                "created_at, updated_at"
-                ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "expires_at, created_at, updated_at"
+                ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     sk, source, category, content, tokens, status, pinned, trigger_tags,
                     tier, importance, subject, recall_count, last_recalled_at, pending_mythos, tier_locked,
-                    created_at, updated_at,
+                    expires_at, created_at, updated_at,
                 ),
             )
             new_id = int(cur.lastrowid)

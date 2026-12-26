@@ -32,6 +32,8 @@ from .memory_cues import (
     detect_conflict_update,
     explicit_memory,
     has_new_detail,
+    infer_expiry_days,
+    is_refinement_update,
     is_trivial_chitchat,
     memory_document,
     pack_memory_budget,
@@ -60,7 +62,7 @@ from .dynamic_router import (
 from .embedding_client import GeminiEmbeddingClient, content_sha1
 from .guardrails import QuotaSnapshot, RateLimiter
 from .integrations import IntegrationContext, IntegrationHost, IntegrationManager
-from .memory_lifecycle import ContextCompactor, MemoryConsolidator, pick_compaction_model
+from .memory_lifecycle import ContextCompactor, MemoryConsolidator, MemoryReconciler, pick_compaction_model
 from .persona import _extract_json_object, build_delta_turn_prompt, build_turn_prompt, extract_mood_op, load_persona_text, load_reply_schema
 from .post_review import PostReviewGateway, VALID_REVIEW_MODES
 from .qq_media import image_extension
@@ -138,6 +140,7 @@ class RuntimeHub:
         self._vector_sync_lock = asyncio.Lock()
         self.compactor = ContextCompactor()
         self.consolidator = MemoryConsolidator()
+        self.reconciler = MemoryReconciler()
         self.cognition = OwnerCognitionManager(
             self.config.owner_profile_path,
             self.config.cognition_secrets_path,
@@ -182,6 +185,7 @@ class RuntimeHub:
         self._lifecycle_lock = asyncio.Lock()
         self._lifecycle_task: asyncio.Task[None] | None = None
         self._compact_pending_tasks: dict[str, asyncio.Task[None]] = {}
+        self._reconcile_tasks: dict[str, asyncio.Task[None]] = {}
 
     def _build_backend(self, name: str) -> LLMBackend:
         if name == "agy_acp":
@@ -322,6 +326,10 @@ class RuntimeHub:
             if not task.done():
                 task.cancel()
         self._compact_pending_tasks.clear()
+        for task in list(self._reconcile_tasks.values()):
+            if not task.done():
+                task.cancel()
+        self._reconcile_tasks.clear()
         await self.backend.close()
 
     # ---------- 长寿命窗口生命周期、自动压缩与定期记忆整理 ----------
@@ -376,6 +384,7 @@ class RuntimeHub:
             if not self._started or self.limiter.lock.locked():
                 return
             await asyncio.to_thread(self.store.backfill_turn_details)
+            await asyncio.to_thread(self.store.sweep_expired_memories)
             # 跨后端通用任务不依赖 ACP 的窗口、额度和压缩策略。
             scopes = self.store.list_scopes() if self.config.backend == "agy_acp" else ()
             for sc in scopes:
@@ -881,7 +890,103 @@ class RuntimeHub:
                 "budget_chars": int(self.config.memory_prompt_char_budget),
                 "dossier_min_items": int(self.config.entity_dossier_min_items),
             },
+            "inactive_counts": self.store.count_inactive_memories(scope_key),
+            "similar_groups_count": len(
+                self.store.find_similar_memory_clusters(
+                    scope_key,
+                    model=self.embedding_client.model,
+                    dim=self.embedding_client.dim,
+                    limit_groups=6,
+                )
+            ),
         }
+
+    def schedule_memory_reconcile(self, scope_key: str, memory_id: int, *, delay_sec: float = 4.0) -> bool:
+        """发完回复后在后台防抖调度单条记忆 Mem0 式相似对账，零阻塞主聊天链路。"""
+        if not self.config.memory_auto_reconcile_enabled or not scope_key or memory_id <= 0:
+            return False
+        existing = self._reconcile_tasks.get(scope_key)
+        if existing is not None and not existing.done():
+            return False
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return False
+
+        async def _runner() -> None:
+            try:
+                if delay_sec > 0:
+                    await asyncio.sleep(delay_sec)
+                if self.limiter.lock.locked() or self._lifecycle_lock.locked():
+                    return
+                async with self._lifecycle_lock:
+                    if self.limiter.lock.locked():
+                        return
+                    await self.reconciler.reconcile_new_memory(self, scope_key, memory_id)
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:
+                logger.debug("后台记忆相似对账跳过 (%s #%s): %s", scope_key, memory_id, type(err).__name__)
+            finally:
+                self._reconcile_tasks.pop(scope_key, None)
+
+        self._reconcile_tasks[scope_key] = loop.create_task(_runner())
+        return True
+
+    async def find_similar_memories(
+        self,
+        scope_key: str,
+        content: str,
+        *,
+        exclude_id: int | None = None,
+        limit: int = 5,
+    ) -> list[dict]:
+        """供 WebUI 手动新增/编辑前探测相似已有记忆（支持向量+词面混合召回）。"""
+        clean = (content or "").strip()
+        if not scope_key or len(clean) < 2:
+            return []
+        q_vec = None
+        if self.embedding_client.is_available():
+            emb = await self.embedding_client.embed_content(
+                text=clean,
+                task_type="RETRIEVAL_QUERY",
+                timeout_sec=4.0,
+            )
+            if emb.used and emb.vector is not None:
+                q_vec = emb.vector
+        hits = self.store.find_similar_memories_for_reconcile(
+            scope_key,
+            clean,
+            q_vec,
+            model=self.embedding_client.model,
+            dim=len(q_vec) if q_vec is not None else self.embedding_client.dim,
+            exclude_ids=(exclude_id,) if exclude_id else (),
+            min_vec_score=0.66,
+            min_token_jaccard=0.35,
+            include_protected=True,
+            limit=max(1, min(8, int(limit))),
+        )
+        return [
+            {
+                "id": rec.id,
+                "content": rec.content,
+                "tier": rec.tier,
+                "tier_name": rec.tier_name,
+                "importance": rec.importance,
+                "subject": rec.subject,
+                "trigger_tags": rec.trigger_tags,
+                "pinned": rec.pinned,
+                "tier_locked": rec.tier_locked,
+                "updated_at": rec.updated_at,
+                "score": score,
+            }
+            for rec, score in hits
+        ]
+
+    async def trigger_scope_reconcile(self, scope_key: str) -> dict:
+        async with self.limiter.lock, self._lifecycle_lock:
+            res = await self.reconciler.reconcile_scope_similar(self, scope_key, max_groups=4)
+            return {**res, "lifecycle": self.get_memory_lifecycle_status(scope_key)}
 
     async def trigger_scope_compaction(self, scope_key: str) -> dict:
         async with self.limiter.lock, self._lifecycle_lock:
@@ -3301,7 +3406,7 @@ class RuntimeHub:
                         op = res.memory_op or {}
                         if verified_owner and not ref_msg_id and not ref_raw_text and op.get("action", "none") == "none":
                             op = explicit_memory(text) or op
-                        if op.get("action") == "update" and (
+                        if op.get("action") in ("update", "archive") and (
                             type(op.get("target_id")) is not int or op["target_id"] not in seen_ids
                             or (scope_type == "group" and not is_owner)
                         ):
@@ -3314,103 +3419,146 @@ class RuntimeHub:
                         res.memory_op = op
                         act = str(op.get("action") or "none").strip()
                         op_content = str(op.get("content") or "").strip()
-                        new_mem_vec = None
-                        dup_hit = None
-                        if act in ("add", "update") and op_content and self.embedding_client.is_available():
-                            prior_tags = next((m.trigger_tags for m in [*pinned_memories, *recalled]
-                                               if act == "update" and m.id == op.get("target_id")), "")
-                            doc = memory_document(op_content, clean_tags(op.get("trigger_tags")) or prior_tags)
-                            mem_emb = await self.embedding_client.embed_content(
-                                text=doc,
-                                task_type="RETRIEVAL_DOCUMENT",
-                                timeout_sec=5.0,
-                            )
-                            if mem_emb.used and mem_emb.vector is not None:
-                                new_mem_vec = mem_emb.vector
-                                if act == "add":
-                                    dup_hit = self.store.find_similar_active_memory(
-                                        scope_key,
-                                        new_mem_vec,
-                                        model=emb_model,
-                                        dim=len(new_mem_vec),
-                                        min_score=self.config.memory_dedup_threshold,
-                                    )
-                        if dup_hit is not None and not has_new_detail(dup_hit[0].content, op_content):
-                            memory_op_label = "语义去重跳过"
-                        else:
-                            default_subj = self.get_owner_display_name() if is_owner else sender_label
-                            conflict_superseded = False
-                            can_auto_supersede = bool(scope_type == "private" or is_owner)
-                            if act == "add" and op_content and new_mem_vec is not None and can_auto_supersede:
-                                conflict_rec = None
-                                op_subj = str(op.get("subject") or default_subj or "").strip()
-                                if (
-                                    dup_hit is not None
-                                    and not dup_hit[0].pinned
-                                    and not dup_hit[0].tier_locked
-                                    and dup_hit[0].category != "entity_dossier"
-                                    and detect_conflict_update(dup_hit[0].content, op_content)
-                                ):
-                                    conflict_rec = dup_hit[0]
-                                else:
-                                    c_hit = self.store.find_conflict_candidate_memory(
-                                        scope_key,
-                                        new_mem_vec,
-                                        model=emb_model,
-                                        dim=len(new_mem_vec),
-                                        subject=op_subj,
-                                        min_score=float(getattr(self.config, "memory_conflict_threshold", 0.78)),
-                                    )
-                                    if c_hit is not None and detect_conflict_update(c_hit[0].content, op_content):
-                                        conflict_rec = c_hit[0]
-                                if conflict_rec is not None:
-                                    merged_tags = clean_tags(
-                                        ",".join(p for p in (str(op.get("trigger_tags") or ""), conflict_rec.trigger_tags) if p)
-                                    )
-                                    op = dict(
-                                        op,
-                                        action="update",
-                                        target_id=conflict_rec.id,
-                                        trigger_tags=merged_tags,
-                                    )
-                                    res.memory_op = op
-                                    act = "update"
-                                    doc = memory_document(op_content, merged_tags)
-                                    conflict_superseded = True
-                            mem_id = self.store.apply_memory_op(scope_key, op, default_subject=default_subj)
-                            if mem_id is not None:
+                        if act == "archive" and type(op.get("target_id")) is int:
+                            arch_id = self.store.apply_memory_op(scope_key, op)
+                            if arch_id is not None:
                                 memory_saved = True
-                                tier_tag = str(op.get("tier") or "").strip().lower()
-                                tier_suffix = (
-                                    "(待确认Mythos)"
-                                    if tier_tag == "mythos"
-                                    else (f"({tier_tag.capitalize()})" if tier_tag in ("opus", "sonnet") else "")
+                                memory_op_label = "退役过期记忆"
+                                self._prompt_scopes.pop(scope_key, None)
+                        else:
+                            # 为明确短期临时事件自动补齐保守有效期（若模型未指定且非 Mythos）
+                            if act in ("add", "update") and op_content and op.get("expires_in_days") is None:
+                                if str(op.get("tier") or "").strip().lower() != "mythos":
+                                    inferred_days = infer_expiry_days(op_content)
+                                    if inferred_days is not None:
+                                        op = dict(op, expires_in_days=inferred_days)
+                                        res.memory_op = op
+                            new_mem_vec = None
+                            dup_hit = None
+                            if act in ("add", "update") and op_content and self.embedding_client.is_available():
+                                prior_tags = next((m.trigger_tags for m in [*pinned_memories, *recalled]
+                                                   if act == "update" and m.id == op.get("target_id")), "")
+                                doc = memory_document(op_content, clean_tags(op.get("trigger_tags")) or prior_tags)
+                                mem_emb = await self.embedding_client.embed_content(
+                                    text=doc,
+                                    task_type="RETRIEVAL_DOCUMENT",
+                                    timeout_sec=5.0,
                                 )
-                                base_lbl = "冲突覆写更新" if conflict_superseded else ("更新记忆" if act == "update" else "新增记忆")
-                                memory_op_label = base_lbl + tier_suffix
-                                if new_mem_vec is not None:
-                                    self.store.upsert_memory_vector(
-                                        mem_id,
-                                        model=emb_model,
-                                        dim=len(new_mem_vec),
-                                        content_hash=content_sha1(doc),
-                                        vec=new_mem_vec,
-                                    )
-                                for sd_item in (extract_special_days_from_text(op_content) if is_owner else []):
-                                    try:
-                                        self.store.upsert_special_day(
-                                            scope_key=scope_key,
-                                            name=sd_item["name"],
-                                            calendar=sd_item["calendar"],
-                                            month=sd_item["month"],
-                                            day=sd_item["day"],
-                                            year=sd_item["year"],
-                                            greeting_hint=sd_item["greeting_hint"],
-                                            note=sd_item["note"],
-                                            source="learned",
+                                if mem_emb.used and mem_emb.vector is not None:
+                                    new_mem_vec = mem_emb.vector
+                                    if act == "add":
+                                        dup_hit = self.store.find_similar_active_memory(
+                                            scope_key,
+                                            new_mem_vec,
+                                            model=emb_model,
+                                            dim=len(new_mem_vec),
+                                            min_score=self.config.memory_dedup_threshold,
                                         )
-                                    except ValueError:
-                                        continue
+                            if dup_hit is not None and not has_new_detail(dup_hit[0].content, op_content) and not is_refinement_update(dup_hit[0].content, op_content):
+                                memory_op_label = "语义去重跳过"
+                            else:
+                                default_subj = self.get_owner_display_name() if is_owner else sender_label
+                                conflict_superseded = False
+                                can_auto_supersede = bool(scope_type == "private" or is_owner)
+                                if act == "add" and op_content and can_auto_supersede:
+                                    conflict_rec = None
+                                    op_subj = str(op.get("subject") or default_subj or "").strip()
+                                    if (
+                                        dup_hit is not None
+                                        and not dup_hit[0].pinned
+                                        and not dup_hit[0].tier_locked
+                                        and dup_hit[0].category != "entity_dossier"
+                                        and (detect_conflict_update(dup_hit[0].content, op_content) or is_refinement_update(dup_hit[0].content, op_content))
+                                    ):
+                                        conflict_rec = dup_hit[0]
+                                    elif new_mem_vec is not None:
+                                        c_hit = self.store.find_conflict_candidate_memory(
+                                            scope_key,
+                                            new_mem_vec,
+                                            model=emb_model,
+                                            dim=len(new_mem_vec),
+                                            subject=op_subj,
+                                            min_score=float(getattr(self.config, "memory_conflict_threshold", 0.78)),
+                                        )
+                                        if c_hit is not None and (
+                                            detect_conflict_update(c_hit[0].content, op_content)
+                                            or is_refinement_update(c_hit[0].content, op_content)
+                                        ):
+                                            conflict_rec = c_hit[0]
+                                    if conflict_rec is not None:
+                                        merged_tags = clean_tags(
+                                            ",".join(p for p in (str(op.get("trigger_tags") or ""), conflict_rec.trigger_tags) if p)
+                                        )
+                                        op = dict(
+                                            op,
+                                            action="update",
+                                            target_id=conflict_rec.id,
+                                            trigger_tags=merged_tags,
+                                        )
+                                        res.memory_op = op
+                                        act = "update"
+                                        doc = memory_document(op_content, merged_tags)
+                                        conflict_superseded = True
+                                mem_id = None
+                                if conflict_superseded and type(op.get("target_id")) is int:
+                                    rec_exp_days = op.get("expires_in_days")
+                                    rec_exp_at = (
+                                        time.time() + int(rec_exp_days) * 86400.0
+                                        if isinstance(rec_exp_days, int) and 1 <= rec_exp_days <= 365
+                                        else None
+                                    )
+                                    upd_res = self.store.apply_memory_reconcile_update(
+                                        scope_key,
+                                        [op["target_id"]],
+                                        op_content,
+                                        reason="对话中自动检测状态更新/补充细化",
+                                        source="learned",
+                                        subject=str(op.get("subject") or default_subj or "").strip(),
+                                        trigger_tags=str(op.get("trigger_tags") or ""),
+                                        tier=op.get("tier"),
+                                        importance=op.get("importance") if isinstance(op.get("importance"), int) else None,
+                                        expires_at=rec_exp_at,
+                                        respect_lock=True,
+                                    )
+                                    if upd_res is not None:
+                                        mem_id = upd_res[0]
+                                if mem_id is None:
+                                    mem_id = self.store.apply_memory_op(scope_key, op, default_subject=default_subj)
+                                if mem_id is not None:
+                                    memory_saved = True
+                                    tier_tag = str(op.get("tier") or "").strip().lower()
+                                    tier_suffix = (
+                                        "(待确认Mythos)"
+                                        if tier_tag == "mythos"
+                                        else (f"({tier_tag.capitalize()})" if tier_tag in ("opus", "sonnet") else "")
+                                    )
+                                    base_lbl = "冲突覆写更新" if conflict_superseded else ("更新记忆" if act == "update" else "新增记忆")
+                                    memory_op_label = base_lbl + tier_suffix
+                                    if new_mem_vec is not None:
+                                        self.store.upsert_memory_vector(
+                                            mem_id,
+                                            model=emb_model,
+                                            dim=len(new_mem_vec),
+                                            content_hash=content_sha1(doc),
+                                            vec=new_mem_vec,
+                                        )
+                                    if act == "add" and can_auto_supersede:
+                                        self.schedule_memory_reconcile(scope_key, mem_id, delay_sec=4.0)
+                                    for sd_item in (extract_special_days_from_text(op_content) if is_owner else []):
+                                        try:
+                                            self.store.upsert_special_day(
+                                                scope_key=scope_key,
+                                                name=sd_item["name"],
+                                                calendar=sd_item["calendar"],
+                                                month=sd_item["month"],
+                                                day=sd_item["day"],
+                                                year=sd_item["year"],
+                                                greeting_hint=sd_item["greeting_hint"],
+                                                note=sd_item["note"],
+                                                source="learned",
+                                            )
+                                        except ValueError:
+                                            continue
                 else:
                     memory_op_label = ""
                     memory_saved = False

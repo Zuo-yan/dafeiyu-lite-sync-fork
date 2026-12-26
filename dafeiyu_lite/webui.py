@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import re
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import quote
@@ -61,6 +62,7 @@ def _memory_to_dict(m: MemoryRecord) -> dict:
         "last_recalled_at": m.last_recalled_at,
         "pending_mythos": m.pending_mythos,
         "tier_locked": m.tier_locked,
+        "expires_at": m.expires_at,
         "created_at": m.created_at,
         "updated_at": m.updated_at,
     }
@@ -133,6 +135,7 @@ class WebUIServer:
 
         app.router.add_get("/api/memories", self._handle_list_memories)
         app.router.add_post("/api/memories", self._handle_add_memory)
+        app.router.add_post("/api/memories/similar", self._handle_similar_memories)
         app.router.add_get("/api/memories/export", self._handle_export_memories)
         app.router.add_post("/api/memories/import", self._handle_import_memories)
         app.router.add_get("/api/memories/backups", self._handle_list_memory_backups)
@@ -141,11 +144,14 @@ class WebUIServer:
         app.router.add_get("/api/memories/backups/{name}/download", self._handle_download_memory_backup)
         app.router.add_post("/api/memories/backups/{name}/restore", self._handle_restore_memory_backup)
         app.router.add_delete("/api/memories/backups/{name}", self._handle_delete_memory_backup)
+        app.router.add_get("/api/memories/{mid}/history", self._handle_memory_history)
+        app.router.add_post("/api/memories/{mid}/restore", self._handle_restore_memory)
         app.router.add_patch("/api/memories/{mid}", self._handle_update_memory)
         app.router.add_delete("/api/memories/{mid}", self._handle_delete_memory)
         app.router.add_get("/api/memory/lifecycle", self._handle_get_memory_lifecycle)
         app.router.add_post("/api/memory/compact", self._handle_compact_memory)
         app.router.add_post("/api/memory/consolidate", self._handle_consolidate_memory)
+        app.router.add_post("/api/memory/reconcile", self._handle_reconcile_memory)
         app.router.add_post("/api/memory/dossiers/distill", self._handle_distill_entity_dossiers)
         app.router.add_post("/api/memory/graph/backfill", self._handle_backfill_memory_graph)
         app.router.add_post("/api/memory/classify-tiers", self._handle_classify_memory_tiers)
@@ -419,13 +425,27 @@ class WebUIServer:
         scope_key = request.query.get("scope", "").strip()
         q = request.query.get("q", "").strip()
         raw_source = request.query.get("source", "").strip()
-        valid_filters = {"learned", "manual", "legacy", "pinned", "mythos", "opus", "sonnet", "pending_mythos"}
+        valid_filters = {
+            "learned", "manual", "legacy", "pinned", "mythos", "opus", "sonnet", "pending_mythos",
+            "superseded", "archived",
+        }
         source = raw_source if raw_source in valid_filters else ""
         if not scope_key:
             scopes = self.hub.console_scopes()
             scope_key = scopes[0]["scope_key"] if scopes else "group:default"
         search_mode = "list"
-        if q:
+        if source in ("superseded", "archived"):
+            items = self.hub.store.list_inactive_memories(scope_key, status=source, limit=100)
+            if q:
+                q_low = q.casefold()
+                items = [
+                    m for m in items
+                    if q_low in m.content.casefold()
+                    or q_low in (m.subject or "").casefold()
+                    or q_low in (m.trigger_tags or "").casefold()
+                ]
+            search_mode = "inactive"
+        elif q:
             query_vec = None
             if self.hub.embedding_client.is_available():
                 emb_res = await self.hub.embedding_client.embed_content(
@@ -472,6 +492,7 @@ class WebUIServer:
         counts = self.hub.store.count_memories_by_source(scope_key, status="active")
         tier_counts = self.hub.store.count_memories_by_tier(scope_key, status="active")
         pinned_count = self.hub.store.count_pinned_memories(scope_key, status="active")
+        inactive_counts = self.hub.store.count_inactive_memories(scope_key)
         return web.json_response(
             {
                 "scope_key": scope_key,
@@ -480,8 +501,31 @@ class WebUIServer:
                 "counts": counts,
                 "tier_counts": tier_counts,
                 "pinned_count": pinned_count,
+                "inactive_counts": inactive_counts,
             }
         )
+
+    @staticmethod
+    def _parse_expires_arg(body: dict) -> tuple[bool, float]:
+        if "expires_in_days" in body:
+            raw = body.get("expires_in_days")
+            if raw in (None, "", 0, "0"):
+                return True, 0.0
+            try:
+                days = max(1, min(365, int(raw)))
+                return True, time.time() + days * 86400.0
+            except (TypeError, ValueError):
+                return False, 0.0
+        if "expires_at" in body:
+            raw = body.get("expires_at")
+            if raw in (None, "", 0, "0"):
+                return True, 0.0
+            try:
+                val = float(raw)
+                return True, max(0.0, val)
+            except (TypeError, ValueError):
+                return False, 0.0
+        return False, 0.0
 
     async def _handle_add_memory(self, request: web.Request) -> web.Response:
         body = await request.json()
@@ -500,6 +544,7 @@ class WebUIServer:
                 importance = None
         if not scope_key or not content:
             return web.json_response({"ok": False, "error": "scope_key 和 content 不能为空"}, status=400)
+        has_exp, exp_val = self._parse_expires_arg(body)
         explicit_lock = bool(
             body.get("tier_locked")
             if "tier_locked" in body
@@ -516,10 +561,43 @@ class WebUIServer:
             importance=importance,
             subject=subject,
             tier_locked=explicit_lock,
+            expires_at=exp_val if has_exp else 0.0,
         )
         if mid is not None:
             self.hub.schedule_vector_sync(delay_sec=0.5)
         return web.json_response({"ok": True, "id": mid})
+
+    async def _handle_similar_memories(self, request: web.Request) -> web.Response:
+        body = await request.json() if request.can_read_body else {}
+        scope_key = str((body or {}).get("scope_key") or "").strip()
+        content = str((body or {}).get("content") or "").strip()
+        exclude_raw = (body or {}).get("exclude_id")
+        exclude_id = int(exclude_raw) if isinstance(exclude_raw, int) and not isinstance(exclude_raw, bool) else None
+        if not scope_key or not content:
+            return web.json_response({"ok": True, "items": []})
+        items = await self.hub.find_similar_memories(scope_key, content, exclude_id=exclude_id, limit=5)
+        return web.json_response({"ok": True, "items": items})
+
+    async def _handle_memory_history(self, request: web.Request) -> web.Response:
+        mid = int(request.match_info["mid"])
+        scope_key = request.query.get("scope", "").strip()
+        if not scope_key:
+            return web.json_response({"ok": False, "error": "缺少 scope 参数"}, status=400)
+        chain = self.hub.store.get_memory_history(scope_key, mid, limit=12)
+        return web.json_response({"ok": True, "items": [_memory_to_dict(m) for m in chain]})
+
+    async def _handle_restore_memory(self, request: web.Request) -> web.Response:
+        mid = int(request.match_info["mid"])
+        body = await request.json() if request.can_read_body else {}
+        scope_key = str((body or {}).get("scope_key") or request.query.get("scope", "") or "").strip()
+        if not scope_key:
+            return web.json_response({"ok": False, "error": "缺少 scope_key"}, status=400)
+        rec = self.hub.store.restore_memory(scope_key, mid, clear_expiry=True)
+        if rec is None:
+            return web.json_response({"ok": False, "error": "未找到可恢复的历史记忆"}, status=404)
+        self.hub._prompt_scopes.pop(scope_key, None)
+        self.hub.schedule_vector_sync(delay_sec=0.5)
+        return web.json_response({"ok": True, "item": _memory_to_dict(rec)})
 
     async def _handle_update_memory(self, request: web.Request) -> web.Response:
         mid = int(request.match_info["mid"])
@@ -532,8 +610,9 @@ class WebUIServer:
         has_importance = "importance" in body and body.get("importance") not in (None, "")
         has_subject = "subject" in body
         has_pending = "pending_mythos" in body
+        has_exp, exp_val = self._parse_expires_arg(body)
         if not scope_key or not (
-            has_content or has_pinned or has_tags or has_tier or has_importance or has_subject or has_pending
+            has_content or has_pinned or has_tags or has_tier or has_importance or has_subject or has_pending or has_exp
         ):
             return web.json_response({"ok": False, "error": "scope_key 和更新字段不能为空"}, status=400)
 
@@ -548,6 +627,7 @@ class WebUIServer:
                 imp_arg = None
         subject_arg = str(body["subject"] or "").strip() if has_subject else None
         pending_arg = bool(body["pending_mythos"]) if has_pending else None
+        exp_arg = exp_val if has_exp else None
         has_locked = "tier_locked" in body
         if has_locked:
             locked_arg: bool | None = bool(body["tier_locked"])
@@ -567,6 +647,7 @@ class WebUIServer:
                 subject=subject_arg,
                 pending_mythos=pending_arg,
                 tier_locked=locked_arg,
+                expires_at=exp_arg,
             )
             if rec is not None and (has_tags or has_subject):
                 self.hub.schedule_vector_sync(delay_sec=0.5)
@@ -581,6 +662,7 @@ class WebUIServer:
                     "subject": rec.subject if rec else "",
                     "pending_mythos": rec.pending_mythos if rec else False,
                     "tier_locked": rec.tier_locked if rec else False,
+                    "expires_at": rec.expires_at if rec else 0.0,
                 }
             )
         content = str(body.get("content") or "").strip()
@@ -596,6 +678,7 @@ class WebUIServer:
             subject=subject_arg,
             pending_mythos=pending_arg,
             tier_locked=locked_arg,
+            expires_at=exp_arg,
         )
         if new_id is not None:
             self.hub._prompt_scopes.pop(scope_key, None)
@@ -811,6 +894,17 @@ class WebUIServer:
             return web.json_response({"ok": False, "error": "缺少 scope_key"}, status=400)
         try:
             res = await self.hub.trigger_scope_consolidation(scope_key)
+            return web.json_response(res)
+        except Exception as err:
+            return web.json_response({"ok": False, "error": str(err)}, status=500)
+
+    async def _handle_reconcile_memory(self, request: web.Request) -> web.Response:
+        body = await request.json() if request.can_read_body else {}
+        scope_key = str((body or {}).get("scope_key") or "").strip()
+        if not scope_key:
+            return web.json_response({"ok": False, "error": "缺少 scope_key"}, status=400)
+        try:
+            res = await self.hub.trigger_scope_reconcile(scope_key)
             return web.json_response(res)
         except Exception as err:
             return web.json_response({"ok": False, "error": str(err)}, status=500)

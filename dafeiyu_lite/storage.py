@@ -117,6 +117,7 @@ class MemoryRecord:
     last_recalled_at: float = 0.0
     pending_mythos: bool = False
     tier_locked: bool = False
+    expires_at: float = 0.0
 
     @property
     def tier_name(self) -> str:
@@ -478,6 +479,8 @@ class LiteStore:
                 db.execute("ALTER TABLE memories ADD COLUMN pending_mythos INTEGER NOT NULL DEFAULT 0")
             if "tier_locked" not in cols:
                 db.execute("ALTER TABLE memories ADD COLUMN tier_locked INTEGER NOT NULL DEFAULT 0")
+            if "expires_at" not in cols:
+                db.execute("ALTER TABLE memories ADD COLUMN expires_at REAL NOT NULL DEFAULT 0")
             db.execute("UPDATE memories SET tier = 1, importance = MAX(importance, 9) WHERE pinned = 1 AND tier != 1")
             db.execute("UPDATE memories SET pinned = 1 WHERE tier = 1 AND pinned = 0")
             db.execute(
@@ -1182,6 +1185,7 @@ class LiteStore:
         subject: str = "",
         pending_mythos: bool = False,
         tier_locked: bool = False,
+        expires_at: float = 0.0,
     ) -> int | None:
         text = content.strip()
         if not text:
@@ -1197,6 +1201,7 @@ class LiteStore:
         pin_flag = 1 if resolved_tier == TIER_MYTHOS else 0
         pending_flag = 0 if resolved_tier == TIER_MYTHOS else int(bool(pending_mythos))
         locked_flag = int(bool(tier_locked))
+        eff_expires = 0.0 if resolved_tier == TIER_MYTHOS else max(0.0, float(expires_at or 0.0))
         imp_val = (
             default_importance_for_tier(resolved_tier)
             if importance is None
@@ -1238,13 +1243,13 @@ class LiteStore:
                 INSERT INTO memories (
                     scope_key, source, category, content, tokens, status, supersedes_id,
                     pinned, trigger_tags, tier, importance, subject, recall_count, last_recalled_at, pending_mythos, tier_locked,
-                    created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)
+                    expires_at, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)
                 """,
                 (
                     scope_key, source, category, text, toks, supersedes_id,
                     pin_flag, clean_tags, resolved_tier, imp_val, clean_subject, pending_flag, locked_flag,
-                    ts, ts,
+                    eff_expires, ts, ts,
                 ),
             )
             mem_id = int(cur.lastrowid)
@@ -1270,6 +1275,7 @@ class LiteStore:
         subject: str | None = None,
         pending_mythos: bool | None = None,
         tier_locked: bool | None = None,
+        expires_at: float | None = None,
     ) -> int | None:
         """将旧记忆标记为 superseded 并写入更正后的新记忆，绝不跨作用域修改。"""
         text = new_content.strip()
@@ -1280,7 +1286,7 @@ class LiteStore:
             old = db.execute(
                 """
                 SELECT id, category, pinned, trigger_tags, tier, importance, subject,
-                       recall_count, last_recalled_at, pending_mythos, tier_locked
+                       recall_count, last_recalled_at, pending_mythos, tier_locked, expires_at
                 FROM memories WHERE id = ? AND scope_key = ? AND status = 'active'
                 """,
                 (target_id, scope_key),
@@ -1318,6 +1324,10 @@ class LiteStore:
                 else (int(bool(old["pending_mythos"])) if pending_mythos is None else int(bool(pending_mythos)))
             )
             next_locked = int(old_locked if tier_locked is None else bool(tier_locked))
+            next_expires = (
+                0.0 if next_tier == TIER_MYTHOS
+                else (float(old["expires_at"] or 0.0) if expires_at is None else max(0.0, float(expires_at)))
+            )
             next_tags = (
                 str(old["trigger_tags"] or "")
                 if trigger_tags is None
@@ -1336,14 +1346,14 @@ class LiteStore:
                 INSERT INTO memories (
                     scope_key, source, category, content, tokens, status, supersedes_id,
                     pinned, trigger_tags, tier, importance, subject, recall_count, last_recalled_at, pending_mythos, tier_locked,
-                    created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    expires_at, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     scope_key, source, old["category"], text, toks, target_id,
                     next_pin, next_tags, next_tier, next_imp, next_subject,
                     int(old["recall_count"] or 0), float(old["last_recalled_at"] or 0.0), next_pending, next_locked,
-                    ts, ts,
+                    next_expires, ts, ts,
                 ),
             )
             mem_id = int(cur.lastrowid)
@@ -1366,8 +1376,9 @@ class LiteStore:
         subject: str | None = None,
         pending_mythos: bool | None = None,
         tier_locked: bool | None = None,
+        expires_at: float | None = None,
     ) -> MemoryRecord | None:
-        """原地更新活跃记忆的层级（Mythos/Opus/Sonnet）、评分、主语、置顶、手动锁或触发词，不产生 superseded 历史版本。"""
+        """原地更新活跃记忆的层级（Mythos/Opus/Sonnet）、评分、主语、置顶、手动锁、有效期或触发词，不产生 superseded 历史版本。"""
         with closing(self._connect()) as db, db:
             row = db.execute(
                 "SELECT * FROM memories WHERE id = ? AND scope_key = ? AND status = 'active'",
@@ -1395,6 +1406,10 @@ class LiteStore:
                 else (int(bool(row["pending_mythos"])) if pending_mythos is None else int(bool(pending_mythos)))
             )
             next_locked = int(bool(row["tier_locked"]) if tier_locked is None else bool(tier_locked))
+            next_expires = (
+                0.0 if next_tier == TIER_MYTHOS
+                else (float(row["expires_at"] or 0.0) if expires_at is None else max(0.0, float(expires_at)))
+            )
             next_tags = (
                 str(row["trigger_tags"] or "")
                 if trigger_tags is None
@@ -1406,10 +1421,10 @@ class LiteStore:
                 """
                 UPDATE memories
                 SET pinned = ?, trigger_tags = ?, tier = ?, importance = ?, subject = ?,
-                    pending_mythos = ?, tier_locked = ?, tokens = ?, updated_at = ?
+                    pending_mythos = ?, tier_locked = ?, expires_at = ?, tokens = ?, updated_at = ?
                 WHERE id = ?
                 """,
-                (next_pin, next_tags, next_tier, next_imp, next_subject, next_pending, next_locked, toks, ts, memory_id),
+                (next_pin, next_tags, next_tier, next_imp, next_subject, next_pending, next_locked, next_expires, toks, ts, memory_id),
             )
             db.execute("DELETE FROM memories_fts WHERE memory_id = ?", (memory_id,))
             db.execute(
@@ -1498,6 +1513,14 @@ class LiteStore:
         imp = int(raw_imp) if isinstance(raw_imp, int) and not isinstance(raw_imp, bool) else None
         subject = str((op or {}).get("subject") or default_subject or "").strip()[:40]
 
+        raw_exp_days = (op or {}).get("expires_in_days")
+        raw_exp_at = (op or {}).get("expires_at")
+        eff_expires_at = 0.0
+        if isinstance(raw_exp_at, (int, float)) and not isinstance(raw_exp_at, bool) and float(raw_exp_at) > 0:
+            eff_expires_at = float(raw_exp_at)
+        elif isinstance(raw_exp_days, int) and not isinstance(raw_exp_days, bool) and 1 <= raw_exp_days <= 365:
+            eff_expires_at = time.time() + raw_exp_days * 86400.0
+
         # 全自动直通策略：Mythos 未满 12 槽直接落位生效；满 12 槽后自动落为 Opus★8+pending_mythos 防挤爆常驻位
         pending_mythos = False
         effective_tier = requested_tier
@@ -1507,6 +1530,7 @@ class LiteStore:
                 effective_tier = TIER_MYTHOS
                 pending_mythos = False
                 imp = max(9, imp or 9)
+                eff_expires_at = 0.0
             else:
                 effective_tier = TIER_OPUS
                 pending_mythos = True
@@ -1525,6 +1549,7 @@ class LiteStore:
                 subject=subject,
                 trigger_tags=tags,
                 pending_mythos=pending_mythos,
+                expires_at=eff_expires_at,
             )
         if action == "update" and content and type(target_id) is int and 0 < target_id < 2**63:
             return self.update_memory(
@@ -1537,7 +1562,16 @@ class LiteStore:
                 subject=subject if op.get("subject") else None,
                 trigger_tags=tags or None,
                 pending_mythos=pending_mythos if pending_mythos else None,
+                expires_at=eff_expires_at if (raw_exp_at is not None or raw_exp_days is not None) else None,
             )
+        if action == "archive" and type(target_id) is int and 0 < target_id < 2**63:
+            log_id = self.apply_consolidation_archive(
+                scope_key,
+                target_id,
+                reason=content or "对话中确认已过期或失效",
+                respect_lock=True,
+            )
+            return target_id if log_id is not None else None
         return None
 
     def record_memory_recalls(
@@ -1774,7 +1808,337 @@ class LiteStore:
                 return False
             db.execute("DELETE FROM memories_fts WHERE memory_id = ?", (memory_id,))
             db.execute("DELETE FROM memory_vectors WHERE memory_id = ?", (memory_id,))
+            db.execute("DELETE FROM memory_graph_edges WHERE memory_id = ?", (memory_id,))
             return bool(cur.rowcount)
+
+    def get_memory_by_id(self, scope_key: str, memory_id: int) -> MemoryRecord | None:
+        """按作用域与 ID 获取单条记忆（含 active / superseded / archived）。"""
+        with closing(self._connect()) as db:
+            row = db.execute(
+                "SELECT * FROM memories WHERE id = ? AND scope_key = ?",
+                (int(memory_id), scope_key),
+            ).fetchone()
+        return self._row_to_memory(row) if row else None
+
+    def get_memory_history(self, scope_key: str, memory_id: int, *, limit: int = 12) -> list[MemoryRecord]:
+        """沿着 supersedes_id 链路追溯单条记忆的完整更新版本历史（最新在前）。"""
+        max_len = max(1, min(30, int(limit)))
+        with closing(self._connect()) as db:
+            cur_row = db.execute(
+                "SELECT * FROM memories WHERE id = ? AND scope_key = ?",
+                (int(memory_id), scope_key),
+            ).fetchone()
+            if not cur_row:
+                return []
+            # 先顺着后继走到最新版本（若用户点击的是旧版 id）
+            head = cur_row
+            seen_fwd: set[int] = {int(head["id"])}
+            while len(seen_fwd) < max_len:
+                nxt = db.execute(
+                    "SELECT * FROM memories WHERE scope_key = ? AND supersedes_id = ? ORDER BY id DESC LIMIT 1",
+                    (scope_key, int(head["id"])),
+                ).fetchone()
+                if not nxt or int(nxt["id"]) in seen_fwd:
+                    break
+                head = nxt
+                seen_fwd.add(int(head["id"]))
+
+            chain: list[MemoryRecord] = [self._row_to_memory(head)]
+            seen_back: set[int] = {int(head["id"])}
+            prev_id = head["supersedes_id"]
+            while prev_id is not None and len(chain) < max_len:
+                pid = int(prev_id)
+                if pid in seen_back:
+                    break
+                row = db.execute(
+                    "SELECT * FROM memories WHERE id = ? AND scope_key = ?",
+                    (pid, scope_key),
+                ).fetchone()
+                if not row:
+                    break
+                chain.append(self._row_to_memory(row))
+                seen_back.add(pid)
+                prev_id = row["supersedes_id"]
+            return chain
+
+    def list_inactive_memories(
+        self,
+        scope_key: str,
+        *,
+        status: str = "",
+        limit: int = 80,
+    ) -> list[MemoryRecord]:
+        """列出已替换（superseded）或已归档（archived）的历史记忆。"""
+        clean_st = (status or "").strip().lower()
+        with closing(self._connect()) as db:
+            if clean_st in ("superseded", "archived"):
+                rows = db.execute(
+                    "SELECT * FROM memories WHERE scope_key = ? AND status = ? ORDER BY updated_at DESC, id DESC LIMIT ?",
+                    (scope_key, clean_st, max(1, int(limit))),
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    "SELECT * FROM memories WHERE scope_key = ? AND status IN ('superseded', 'archived') ORDER BY updated_at DESC, id DESC LIMIT ?",
+                    (scope_key, max(1, int(limit))),
+                ).fetchall()
+        return [self._row_to_memory(r) for r in rows]
+
+    def count_inactive_memories(self, scope_key: str) -> dict[str, int]:
+        """统计已替换与已归档记忆条数。"""
+        out = {"superseded": 0, "archived": 0, "total": 0}
+        with closing(self._connect()) as db:
+            rows = db.execute(
+                "SELECT status, COUNT(*) AS cnt FROM memories WHERE scope_key = ? AND status IN ('superseded', 'archived') GROUP BY status",
+                (scope_key,),
+            ).fetchall()
+        for r in rows:
+            st = str(r["status"] or "")
+            cnt = int(r["cnt"] or 0)
+            if st in out:
+                out[st] = cnt
+                out["total"] += cnt
+        return out
+
+    def restore_memory(
+        self,
+        scope_key: str,
+        memory_id: int,
+        *,
+        clear_expiry: bool = True,
+        now: float | None = None,
+    ) -> MemoryRecord | None:
+        """将已归档或已替换的记忆安全恢复为 active 并重建 FTS5 与图谱索引。"""
+        ts = time.time() if now is None else float(now)
+        mid = int(memory_id)
+        with closing(self._connect()) as db, db:
+            row = db.execute(
+                "SELECT * FROM memories WHERE id = ? AND scope_key = ? AND status IN ('archived', 'superseded')",
+                (mid, scope_key),
+            ).fetchone()
+            if not row:
+                return None
+            # 若存在完全相同内容的活跃记忆，直接返回该活跃条避免唯一约束冲突
+            dup = db.execute(
+                "SELECT * FROM memories WHERE scope_key = ? AND status = 'active' AND content = ?",
+                (scope_key, row["content"]),
+            ).fetchone()
+            if dup:
+                return self._row_to_memory(dup)
+            cur_exp = float(row["expires_at"] or 0.0)
+            next_exp = 0.0 if (clear_expiry and cur_exp > 0 and cur_exp <= ts) else cur_exp
+            toks = _tokenize_zh(f"{row['content']} {row['subject'] or ''} {row['trigger_tags'] or ''}".strip())
+            db.execute(
+                "UPDATE memories SET status = 'active', expires_at = ?, tokens = ?, updated_at = ? WHERE id = ?",
+                (next_exp, toks, ts, mid),
+            )
+            db.execute("DELETE FROM memories_fts WHERE memory_id = ?", (mid,))
+            db.execute(
+                "INSERT INTO memories_fts (memory_id, scope_key, tokens) VALUES (?, ?, ?)",
+                (mid, scope_key, toks),
+            )
+            self._sync_memory_graph_edges(
+                db,
+                mid,
+                scope_key,
+                str(row["content"] or ""),
+                subject=str(row["subject"] or ""),
+                trigger_tags=str(row["trigger_tags"] or ""),
+            )
+            updated = db.execute("SELECT * FROM memories WHERE id = ?", (mid,)).fetchone()
+            return self._row_to_memory(updated) if updated else None
+
+    def sweep_expired_memories(self, scope_key: str = "", *, now: float | None = None) -> list[dict]:
+        """自动软归档所有已过有效期的非置顶、未锁定活跃记忆，并写入可撤销整理日志。"""
+        ts = time.time() if now is None else float(now)
+        with closing(self._connect()) as db:
+            if scope_key:
+                rows = db.execute(
+                    """
+                    SELECT id, scope_key, content, expires_at FROM memories
+                    WHERE scope_key = ? AND status = 'active'
+                      AND pinned = 0 AND tier_locked = 0
+                      AND expires_at > 0 AND expires_at <= ?
+                    ORDER BY expires_at ASC
+                    LIMIT 100
+                    """,
+                    (scope_key, ts),
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    """
+                    SELECT id, scope_key, content, expires_at FROM memories
+                    WHERE status = 'active'
+                      AND pinned = 0 AND tier_locked = 0
+                      AND expires_at > 0 AND expires_at <= ?
+                    ORDER BY expires_at ASC
+                    LIMIT 100
+                    """,
+                    (ts,),
+                ).fetchall()
+        swept: list[dict] = []
+        for r in rows:
+            mid = int(r["id"])
+            sk = str(r["scope_key"])
+            log_id = self.apply_consolidation_archive(
+                sk,
+                mid,
+                reason="临时记忆到期自动归档",
+                respect_lock=True,
+                now=ts,
+            )
+            if log_id is not None:
+                swept.append({
+                    "id": mid,
+                    "scope_key": sk,
+                    "content": str(r["content"]),
+                    "log_id": log_id,
+                })
+        return swept
+
+    def find_similar_memories_for_reconcile(
+        self,
+        scope_key: str,
+        content: str,
+        query_vec: array.array | None = None,
+        *,
+        model: str = "",
+        dim: int = 0,
+        exclude_ids: Iterable[int] = (),
+        subject: str = "",
+        min_vec_score: float = 0.62,
+        min_token_jaccard: float = 0.34,
+        include_protected: bool = False,
+        limit: int = 5,
+    ) -> list[tuple[MemoryRecord, float]]:
+        """查找同作用域内语义或词面高度相关的活跃记忆（供后台 Mem0 对账与前端新增相似提醒共用）。"""
+        clean = (content or "").strip()
+        if not clean:
+            return []
+        exclude_set = {int(x) for x in exclude_ids if int(x) > 0}
+        norm_subj = (subject or "").strip().casefold()
+        q_toks = set(_tokenize_zh(clean).split())
+        q_ents = {e for e, _w in extract_entity_nodes(clean, subject=subject)}
+        lock_clause = "" if include_protected else " AND m.pinned = 0 AND m.tier_locked = 0 AND m.category != 'entity_dossier'"
+
+        scored: dict[int, tuple[MemoryRecord, float]] = {}
+        with closing(self._connect()) as db:
+            rows = db.execute(
+                f"""
+                SELECT m.*, v.vec AS v_vec
+                FROM memories m
+                LEFT JOIN memory_vectors v
+                  ON v.memory_id = m.id AND v.model = ? AND v.dim = ?
+                WHERE m.scope_key = ? AND m.status = 'active'{lock_clause}
+                ORDER BY m.updated_at DESC, m.id DESC
+                LIMIT 260
+                """,
+                (model, int(dim), scope_key),
+            ).fetchall()
+            for r in rows:
+                mid = int(r["id"])
+                if mid in exclude_set:
+                    continue
+                rec = self._row_to_memory(r)
+                rec_subj = (rec.subject or "").strip().casefold()
+                if norm_subj and rec_subj and rec_subj != norm_subj:
+                    continue
+                best = 0.0
+                if query_vec is not None and len(query_vec) and r["v_vec"] is not None:
+                    v_sim = cosine_dot(query_vec, unpack_vector(r["v_vec"]))
+                    if v_sim >= min_vec_score:
+                        best = max(best, v_sim)
+                if q_toks:
+                    r_toks = set(_tokenize_zh(rec.content).split())
+                    if r_toks:
+                        union_n = len(q_toks | r_toks)
+                        jacc = (len(q_toks & r_toks) / union_n) if union_n else 0.0
+                        contain = (
+                            0.78
+                            if (len(clean) >= 6 and len(rec.content) >= 6 and (clean in rec.content or rec.content in clean))
+                            else 0.0
+                        )
+                        tok_score = max(jacc, contain)
+                        if tok_score >= min_token_jaccard:
+                            best = max(best, min(0.95, tok_score + 0.12))
+                if q_ents and best < min_vec_score:
+                    r_ents = {e for e, _w in extract_entity_nodes(rec.content, subject=rec.subject, trigger_tags=rec.trigger_tags)}
+                    shared_ents = q_ents & r_ents
+                    if len(shared_ents) >= 2:
+                        ent_score = min(0.82, 0.56 + 0.08 * len(shared_ents))
+                        best = max(best, ent_score)
+                if best > 0:
+                    scored[mid] = (rec, round(best, 4))
+        ranked = sorted(scored.values(), key=lambda pair: (-pair[1], -pair[0].updated_at, -pair[0].id))
+        return ranked[: max(1, int(limit))]
+
+    def find_similar_memory_clusters(
+        self,
+        scope_key: str,
+        *,
+        model: str = "",
+        dim: int = 0,
+        min_vec_score: float = 0.66,
+        min_token_jaccard: float = 0.40,
+        limit_groups: int = 8,
+    ) -> list[list[MemoryRecord]]:
+        """零 LLM 快速扫描同作用域内高度相似/疑似重复的非置顶未锁定记忆分组。"""
+        with closing(self._connect()) as db:
+            rows = db.execute(
+                """
+                SELECT m.*, v.vec AS v_vec
+                FROM memories m
+                LEFT JOIN memory_vectors v
+                  ON v.memory_id = m.id AND v.model = ? AND v.dim = ?
+                WHERE m.scope_key = ? AND m.status = 'active'
+                  AND m.pinned = 0 AND m.tier_locked = 0
+                  AND m.category != 'entity_dossier'
+                ORDER BY m.updated_at DESC, m.id DESC
+                LIMIT 220
+                """,
+                (model, int(dim), scope_key),
+            ).fetchall()
+        entries: list[tuple[MemoryRecord, array.array, set[str]]] = []
+        for r in rows:
+            rec = self._row_to_memory(r)
+            vec = unpack_vector(r["v_vec"]) if r["v_vec"] is not None else array.array("f")
+            toks = set(_tokenize_zh(rec.content).split())
+            entries.append((rec, vec, toks))
+
+        used: set[int] = set()
+        groups: list[list[MemoryRecord]] = []
+        n = len(entries)
+        for i in range(n):
+            rec_i, vec_i, toks_i = entries[i]
+            if rec_i.id in used:
+                continue
+            subj_i = (rec_i.subject or "").strip().casefold()
+            grp: list[MemoryRecord] = [rec_i]
+            for j in range(i + 1, n):
+                if len(grp) >= 6:
+                    break
+                rec_j, vec_j, toks_j = entries[j]
+                if rec_j.id in used:
+                    continue
+                subj_j = (rec_j.subject or "").strip().casefold()
+                if subj_i and subj_j and subj_i != subj_j:
+                    continue
+                sim_hit = False
+                if vec_i and vec_j and len(vec_i) == len(vec_j):
+                    if cosine_dot(vec_i, vec_j) >= min_vec_score:
+                        sim_hit = True
+                if not sim_hit and toks_i and toks_j:
+                    union_n = len(toks_i | toks_j)
+                    if union_n and (len(toks_i & toks_j) / union_n) >= min_token_jaccard:
+                        sim_hit = True
+                if sim_hit:
+                    grp.append(rec_j)
+                    used.add(rec_j.id)
+            if len(grp) >= 2:
+                used.add(rec_i.id)
+                groups.append(grp)
+                if len(groups) >= max(1, int(limit_groups)):
+                    break
+        return groups
 
     def clear_turns(self, scope_key: str) -> int:
         """清空指定作用域的短期对话轮次、历史情景切片与滚动前情摘要。"""
@@ -3230,6 +3594,7 @@ class LiteStore:
         subject: str = "",
         trigger_tags: str = "",
         importance: int | None = None,
+        respect_lock: bool = False,
         now: float | None = None,
     ) -> tuple[int, int] | None:
         """事务内将同作用域非置顶的多条活跃记忆合并为 1 条（支持普通归纳与 entity_dossier 实体档案卡）并保留可撤销日志。"""
@@ -3239,11 +3604,12 @@ class LiteStore:
             return None
         ts = time.time() if now is None else float(now)
         placeholders = ",".join("?" for _ in uniq_ids)
+        lock_sql = " AND tier_locked = 0" if respect_lock else ""
         with closing(self._connect()) as db, db:
             rows = db.execute(
                 f"""
                 SELECT id, importance, subject, trigger_tags FROM memories
-                WHERE scope_key = ? AND status = 'active' AND pinned = 0 AND id IN ({placeholders})
+                WHERE scope_key = ? AND status = 'active' AND pinned = 0{lock_sql} AND id IN ({placeholders})
                 """,
                 (scope_key, *uniq_ids),
             ).fetchall()
@@ -3301,20 +3667,135 @@ class LiteStore:
             )
             return new_id, int(log_cur.lastrowid)
 
+    def apply_memory_reconcile_update(
+        self,
+        scope_key: str,
+        source_ids: Sequence[int],
+        updated_content: str,
+        *,
+        reason: str = "",
+        source: str = "learned",
+        subject: str = "",
+        trigger_tags: str = "",
+        tier: int | str | None = None,
+        importance: int | None = None,
+        expires_at: float | None = None,
+        respect_lock: bool = True,
+        now: float | None = None,
+    ) -> tuple[int, int] | None:
+        """Mem0 式事务对账更新：支持 1 条定向覆盖或 ≥2 条相似融合为 1 条最新记忆，并写入可撤销整理日志。"""
+        clean_text = (updated_content or "").strip()[:240]
+        uniq_ids = list(dict.fromkeys(int(mid) for mid in source_ids if isinstance(mid, int) and not isinstance(mid, bool)))
+        if not clean_text or not uniq_ids:
+            return None
+        ts = time.time() if now is None else float(now)
+        placeholders = ",".join("?" for _ in uniq_ids)
+        lock_sql = " AND tier_locked = 0" if respect_lock else ""
+        with closing(self._connect()) as db, db:
+            rows = db.execute(
+                f"""
+                SELECT id, category, tier, importance, subject, trigger_tags, recall_count, last_recalled_at, expires_at
+                FROM memories
+                WHERE scope_key = ? AND status = 'active' AND pinned = 0{lock_sql} AND id IN ({placeholders})
+                ORDER BY id ASC
+                """,
+                (scope_key, *uniq_ids),
+            ).fetchall()
+            valid_ids = [int(r["id"]) for r in rows]
+            if not valid_ids:
+                return None
+            # 防止与其它未被替换的活跃记忆完全撞车
+            vp = ",".join("?" for _ in valid_ids)
+            if db.execute(
+                f"SELECT 1 FROM memories WHERE scope_key = ? AND status = 'active' AND content = ? AND id NOT IN ({vp})",
+                (scope_key, clean_text, *valid_ids),
+            ).fetchone():
+                return None
+
+            primary = rows[-1]
+            best_tier = min(
+                (int(r["tier"]) for r in rows if int(r["tier"] or 2) in (2, 3)),
+                default=TIER_OPUS,
+            )
+            eff_tier = normalize_tier(tier, default=best_tier) if tier is not None else best_tier
+            if eff_tier == TIER_MYTHOS:
+                eff_tier = TIER_OPUS
+            max_imp = max((int(r["importance"] or 5) for r in rows), default=5)
+            eff_imp = max(1, min(10, int(importance))) if importance is not None else max(4, min(8, max_imp))
+            eff_subj = (subject or "").strip()[:40]
+            if not eff_subj:
+                for r in reversed(rows):
+                    if str(r["subject"] or "").strip():
+                        eff_subj = str(r["subject"]).strip()[:40]
+                        break
+            merged_tags = clean_tags(
+                ",".join(p for p in [trigger_tags, *(str(r["trigger_tags"] or "") for r in rows)] if p)
+            )
+            total_recalls = sum(int(r["recall_count"] or 0) for r in rows)
+            latest_recall = max((float(r["last_recalled_at"] or 0.0) for r in rows), default=0.0)
+            eff_expires = (
+                float(primary["expires_at"] or 0.0)
+                if expires_at is None
+                else max(0.0, float(expires_at))
+            )
+            eff_cat = str(primary["category"] or "group_note") or "group_note"
+
+            db.execute(
+                f"UPDATE memories SET status = 'superseded', updated_at = ? WHERE id IN ({vp})",
+                (ts, *valid_ids),
+            )
+            db.execute(f"DELETE FROM memories_fts WHERE memory_id IN ({vp})", valid_ids)
+            db.execute(f"DELETE FROM memory_vectors WHERE memory_id IN ({vp})", valid_ids)
+            db.execute(f"DELETE FROM memory_graph_edges WHERE memory_id IN ({vp})", valid_ids)
+
+            toks = _tokenize_zh(f"{clean_text} {eff_subj} {merged_tags}".strip())
+            cur = db.execute(
+                """
+                INSERT INTO memories (
+                    scope_key, source, category, content, tokens, status, supersedes_id,
+                    pinned, trigger_tags, tier, importance, subject, recall_count, last_recalled_at,
+                    pending_mythos, tier_locked, expires_at, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 'active', ?, 0, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)
+                """,
+                (
+                    scope_key, source, eff_cat, clean_text, toks, valid_ids[0],
+                    merged_tags, eff_tier, eff_imp, eff_subj, total_recalls, latest_recall,
+                    eff_expires, ts, ts,
+                ),
+            )
+            new_id = int(cur.lastrowid)
+            db.execute(
+                "INSERT INTO memories_fts (memory_id, scope_key, tokens) VALUES (?, ?, ?)",
+                (new_id, scope_key, toks),
+            )
+            self._sync_memory_graph_edges(db, new_id, scope_key, clean_text, subject=eff_subj, trigger_tags=merged_tags)
+            log_action = "update" if len(valid_ids) == 1 else "merge"
+            log_cur = db.execute(
+                """
+                INSERT INTO consolidation_logs (
+                    scope_key, action, source_ids_json, new_memory_id, reason, reverted, created_at
+                ) VALUES (?, ?, ?, ?, ?, 0, ?)
+                """,
+                (scope_key, log_action, json.dumps(valid_ids), new_id, (reason or "智能更新覆盖旧记忆").strip()[:160], ts),
+            )
+            return new_id, int(log_cur.lastrowid)
+
     def apply_consolidation_archive(
         self,
         scope_key: str,
         memory_id: int,
         *,
         reason: str = "",
+        respect_lock: bool = False,
         now: float | None = None,
     ) -> int | None:
         """事务内软归档同作用域非置顶过期记忆并记录可撤销日志。"""
         ts = time.time() if now is None else float(now)
         mid = int(memory_id)
+        lock_sql = " AND tier_locked = 0" if respect_lock else ""
         with closing(self._connect()) as db, db:
             row = db.execute(
-                "SELECT id FROM memories WHERE id = ? AND scope_key = ? AND status = 'active' AND pinned = 0",
+                f"SELECT id FROM memories WHERE id = ? AND scope_key = ? AND status = 'active' AND pinned = 0{lock_sql}",
                 (mid, scope_key),
             ).fetchone()
             if not row:
@@ -3382,7 +3863,7 @@ class LiteStore:
             except (json.JSONDecodeError, TypeError, ValueError):
                 sids = []
 
-            if action == "merge" and new_mid is not None:
+            if action in ("merge", "update") and new_mid is not None:
                 db.execute(
                     "UPDATE memories SET status = 'archived', updated_at = ? WHERE id = ? AND scope_key = ?",
                     (ts, new_mid, scope_key),
@@ -3468,4 +3949,5 @@ class LiteStore:
             last_recalled_at=float(row["last_recalled_at"] or 0.0) if "last_recalled_at" in keys else 0.0,
             pending_mythos=bool(row["pending_mythos"]) if "pending_mythos" in keys else False,
             tier_locked=bool(row["tier_locked"]) if "tier_locked" in keys else False,
+            expires_at=float(row["expires_at"] or 0.0) if "expires_at" in keys else 0.0,
         )
