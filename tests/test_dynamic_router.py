@@ -6,13 +6,15 @@ import asyncio
 from pathlib import Path
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from aiohttp.test_utils import TestClient, TestServer
 
-from dafeiyu_lite.backends.agy_acp import AgyAcpBackend, _SessionMeta
+from dafeiyu_lite.backends import ReplyRequest
+from dafeiyu_lite.backends.agy_acp import AgyAcpBackend, _RpcTimeoutError, _SessionMeta
 from dafeiyu_lite.config import AppConfig
 from dafeiyu_lite.dynamic_router import (
-    classify_task_heuristic,
     decide_dynamic_model,
     resolve_effort_variant,
     same_model_family,
@@ -221,6 +223,57 @@ class DynamicRouterTests(unittest.TestCase):
         self.assertTrue(p_borrow.quota_saver_triggered)
         self.assertEqual(p_borrow.selected_model, "claude-sonnet-5-5-low")
         self.assertIn("借道claude池", p_borrow.quota_saver_detail)
+
+    def test_missing_catalog_and_real_cross_pool_selection(self) -> None:
+        self.assertEqual(resolve_effort_variant("custom-high", "low", {}), "custom-high")
+        catalog = {"gemini-5-something-high": "Default", "gemini-5-something-low": "Lite",
+                   "gemini-5-neon-low": "Neon", "gpt-invalid-low": "Orchestrator"}
+        base = dict(mode="fixed", base_model="gemini-5-something-high", user_text="日常",
+                    quota_snap=_quota(100, 18, 95, 93), quota_saver_enabled=True,
+                    quota_saver_cross_pool=True, catalog=catalog)
+        direct = decide_dynamic_model(**base)
+        self.assertEqual(direct.selected_model, "gemini-5-something-low")
+        self.assertNotIn("借道", direct.quota_saver_detail)
+        catalog["gpt-other-low"] = "Other"
+        borrowed = decide_dynamic_model(**base)
+        self.assertEqual(borrowed.selected_model, "gpt-other-low")
+        both_tight = decide_dynamic_model(**(base | {"quota_snap": _quota(100, 15, 19, 90)}))
+        self.assertEqual(both_tight.selected_model, "gemini-5-something-low")
+        auto = decide_dynamic_model(**(base | {"mode": "auto", "quota_saver_enabled": False}))
+        self.assertEqual(auto.selected_model, "gemini-5-neon-low")
+
+    def test_effort_change_failure_retries_with_full_context(self) -> None:
+        async def run(error):
+            with tempfile.TemporaryDirectory() as tmp:
+                backend = AgyAcpBackend(AppConfig(runtime_dir=Path(tmp)))
+                backend._proc = SimpleNamespace(returncode=None)
+                backend._sessions["private:test"] = "old"
+                backend._session_models["private:test"] = "gemini-helium-low"
+                backend._session_meta["private:test"] = _SessionMeta(
+                    session_id="old", model_id="gemini-helium-low", turns_in_window=1)
+                backend._ensure_started = AsyncMock()
+                backend._terminate_proc = AsyncMock()
+                backend._open_session = AsyncMock(return_value="new")
+                calls = []
+
+                async def rpc(method, params, **kwargs):
+                    calls.append(method)
+                    if method == "session/set_model":
+                        raise error
+                    self.assertEqual(params["prompt"][0]["text"], "完整上下文")
+                    self.assertEqual(kwargs["expected_session_id"], "new")
+                    return {}, '{"reply":["ok"],"sticker":"","memory_op":{"action":"none"}}'
+
+                backend._rpc_call = rpc
+                result = await backend.generate(ReplyRequest(
+                    scope_key="private:test", prompt_text="只发送增量", schema={},
+                    model_override="gemini-helium-high", full_prompt_fallback="完整上下文"))
+                self.assertEqual(result.reply, "ok")
+                self.assertEqual(calls, ["session/set_model", "session/prompt"])
+                self.assertEqual(backend._terminate_proc.await_count, int(isinstance(error, TimeoutError)))
+
+        asyncio.run(run(_RpcTimeoutError("session/set_model", 12.0)))
+        asyncio.run(run(RuntimeError("session unavailable")))
 
     def test_warm_session_reuses_same_family_effort_and_resets_cross_family(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

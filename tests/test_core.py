@@ -11,6 +11,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from aiohttp.test_utils import TestClient, TestServer
@@ -2096,13 +2097,24 @@ class CoreTests(unittest.TestCase):
 
                 # 2) WebUI API 保存 Vertex AI Express Key，绝不写入 settings.json，也不回显明文
                 async def _run() -> None:
-                    ui = WebUIServer(hub)
+                    from dafeiyu_lite.web_auth import ConsoleAuth
+                    with patch.dict(os.environ, {"CREDENTIALS_DIRECTORY": ""}):
+                        auth = ConsoleAuth()
+                    auth.credential = tuple(os.urandom(32) for _ in range(3))
+                    with patch("dafeiyu_lite.webui.ConsoleAuth", return_value=auth):
+                        ui = WebUIServer(hub)
                     async with TestClient(TestServer(ui.app)) as client:
                         res_cl = await client.get("/api/changelog")
                         self.assertEqual(res_cl.status, 200)
                         d_cl = await res_cl.json()
                         self.assertTrue(len(d_cl.get("releases") or []) >= 5)
                         self.assertEqual(d_cl["releases"][0]["version"], __version__)
+                        public_cl = await client.get("/_login/assets/changelog.json",
+                                                     headers={"X-Dafeiyu-Public": "1"})
+                        self.assertEqual(public_cl.status, 200)
+                        self.assertEqual(await public_cl.json(), d_cl)
+                        self.assertEqual(d_cl["current_version"], __version__)
+                        self.assertIn("0.5.4", {r["version"] for r in d_cl["releases"]})
 
                         res_save_vx = await client.post(
                             "/api/gemini-credentials",
@@ -3007,6 +3019,7 @@ class CoreTests(unittest.TestCase):
 
         asyncio.run(_run_webui())
 
+    @patch.dict(os.environ, {"QQ_PROACTIVE_AUTHORIZED": "true"})
     def test_proactive_festival_greeting_delivery_and_passive_fallback(self) -> None:
         from dafeiyu_lite.bot import DafeiyuLiteClient
 
@@ -4996,7 +5009,7 @@ class CoreTests(unittest.TestCase):
                         self.assertTrue(lk["url"].startswith("https://"))
                     self.assertEqual(len(guide.get("steps") or []), 4)
                     self.assertEqual(guide["steps"][0]["link_url"], "https://steamcommunity.com/dev/apikey")
-                    self.assertEqual(guide["steps"][0]["copy_text"], "dafeiyu.zuoyan.shop")
+                    self.assertEqual(guide["steps"][0]["copy_text"], "localhost")
                     self.assertGreaterEqual(len(guide.get("faq") or []), 3)
                     self.assertGreaterEqual(len(guide.get("examples") or []), 3)
 

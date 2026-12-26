@@ -61,7 +61,8 @@ def resolve_effort_variant(
         return clean
 
     if not catalog:
-        return f"{family}-{eff}"
+        # 尚未取得账号目录时，不能猜测一个可能不存在的档位。
+        return clean
 
     exact = f"{family}-{eff}"
     if exact in catalog and not is_excluded_model(exact, catalog.get(exact, "")):
@@ -153,28 +154,32 @@ def _pick_auto_catalog_model(
         for mid, label in catalog.items()
         if mid and not is_excluded_model(mid, label)
     ]
-    if not valid:
-        return base_model
-
     if prefer_pool:
-        pooled = [(m, l) for m, l in valid if pool_key_for_model(m) == prefer_pool]
-        if pooled:
-            valid = pooled
+        valid = [(m, l) for m, l in valid if pool_key_for_model(m) == prefer_pool]
+    if not valid:
+        return "" if prefer_pool else base_model
+
+    # 借道时只在目标池内选型，未知型号也不能退回已紧张的原池再报告借道成功。
+    if prefer_pool and not any(mid == base_model for mid, _ in valid):
+        base_model = min((mid for mid, _ in valid),
+                         key=lambda mid: (_EFFORT_RANK.get(split_model_effort(mid)[1], 6), mid))
+
 
     def _find_prefix(prefixes: tuple[str, ...], effort: str) -> str:
         for pref in prefixes:
             for mid, _ in valid:
-                if mid.lower().startswith(pref):
+                normalized = re.sub(r"^gemini-\d+(?:\.\d+)?-", "gemini-", mid.lower())
+                if normalized.startswith(pref):
                     return resolve_effort_variant(mid, effort, catalog)
         return ""
 
     if tier == "casual":
         # 轻量快速优先：Neon -> Carbon -> 主模型低档
-        hit = _find_prefix(("gemini-4-neon", "gemini-4-carbon", "claude-sonnet"), "low")
+        hit = _find_prefix(("gemini-neon", "gemini-carbon", "claude-sonnet"), "low")
         return hit or step_down_effort_to_low(base_model, catalog)
     if tier == "deep":
         # 旗舰推理优先：Helium -> Hydrogen -> Opus -> Sonnet -> 主模型高档
-        hit = _find_prefix(("gemini-helium", "gemini-4-hydrogen", "claude-opus", "claude-sonnet"), "high")
+        hit = _find_prefix(("gemini-helium", "gemini-hydrogen", "claude-opus", "claude-sonnet"), "high")
         return hit or resolve_effort_variant(base_model, "high", catalog)
     # standard：以用户当前主模型为均衡锚点
     return base_model
@@ -286,7 +291,7 @@ def decide_dynamic_model(
     clean_deep = (deep_model or "").strip()
     if clean_deep and catalog and clean_deep not in catalog:
         clean_deep = ""
-    if clean_deep and is_excluded_model(clean_deep):
+    if clean_deep and is_excluded_model(clean_deep, catalog.get(clean_deep, "")):
         clean_deep = ""
 
     if clean_mode == "dual":
@@ -330,12 +335,13 @@ def decide_dynamic_model(
             low_self = step_down_effort_to_low(chosen, catalog)
             chosen = low_self
             _, effort_applied = split_model_effort(chosen)
-            quota_saver_detail = f"{cur_pool}池仅剩{cur_pct:.0f}%→压低思考档"
+            effect = "压低思考档" if effort_applied == "low" else "保留最低可用档" if catalog else "等待模型目录"
+            quota_saver_detail = f"{cur_pool}池仅剩{cur_pct:.0f}%→{effect}"
 
             # 阶梯 2：允许切换用户指定省电模型或借道余量充裕的另一模型池
             if quota_saver_cross_pool:
                 clean_saver = (quota_saver_model or "").strip()
-                if clean_saver and (not catalog or clean_saver in catalog) and not is_excluded_model(clean_saver):
+                if clean_saver and (not catalog or clean_saver in catalog) and not is_excluded_model(clean_saver, catalog.get(clean_saver, "")):
                     saver_pool = pool_key_for_model(clean_saver)
                     saver_pct = _pool_min_remaining(quota_snap, saver_pool)
                     if saver_pct is None or saver_pct > 0.0:
@@ -352,7 +358,7 @@ def decide_dynamic_model(
                                 fb_clean
                                 and pool_key_for_model(fb_clean) == other.key
                                 and (not catalog or fb_clean in catalog)
-                                and not is_excluded_model(fb_clean)
+                                and not is_excluded_model(fb_clean, catalog.get(fb_clean, ""))
                             ):
                                 other_cand = fb_clean
                                 break
@@ -363,7 +369,7 @@ def decide_dynamic_model(
                                 catalog=catalog,
                                 prefer_pool=other.key,
                             )
-                        if other_cand:
+                        if other_cand and pool_key_for_model(other_cand) == other.key:
                             chosen = step_down_effort_to_low(other_cand, catalog)
                             _, effort_applied = split_model_effort(chosen)
                             other_min = min(other.five_hour_remaining_pct, other.weekly_remaining_pct)

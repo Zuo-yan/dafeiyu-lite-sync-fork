@@ -7,7 +7,6 @@ import datetime as dt
 import hashlib
 import json
 import logging
-import math
 import random
 import re
 import time
@@ -19,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 VALID_LIFE_INFLUENCES = ("off", "gentle", "vivid")
 
-# 6 种温和自然的衍生心境（自动映射大桌宠动作与徽章）
+# 7 种温和自然的衍生心境（自动映射大桌宠动作与徽章）
 MOOD_PROFILES: dict[str, dict[str, str]] = {
     "bubbly": {
         "label": "开心冒泡",
@@ -299,7 +298,7 @@ _DREAM_POOL: list[str] = [
 
 # 轻量零延迟互动情绪兜底词典（当主模型未输出 mood_op 时启用，严格区分「吐槽外部烦心事」与「直接嫌弃大肥鱼」）
 _POSITIVE_PATTERNS = re.compile(
-    r"(谢谢|多谢|牛逼|厉害|真棒|可爱|喜欢你|摸摸头|夸夸|投喂|大白饭|小鱼干|奶茶|辛苦|好耶|贴贴|真聪明|太强了|帮大忙|爱你|乖)"
+    r"(谢谢|多谢|牛逼|厉害|真棒|可爱|喜欢你|摸摸头|夸夸|投喂|大白饭|小鱼干|辛苦|好耶|贴贴|真聪明|太强了|帮大忙|爱你|乖)"
 )
 _FOOD_PATTERNS = re.compile(
     r"(吃饭|大白饭|外卖|火锅|烧烤|炸鸡|奶茶|夜宵|零食|汉堡|拉面|寿司|三文鱼|甜品|蛋糕|好饿|饿了)"
@@ -308,11 +307,42 @@ _DISTRESS_PATTERNS = re.compile(
     r"(好累|累死了|难受|难过|委屈|失眠|睡不着|被骂|崩溃|头疼|发烧|感冒|生病|蓝屏|气死我了|心情不好|焦虑|压力大|郁闷|不开心|哭了|烦死了)"
 )
 _NEGATIVE_PATTERNS = re.compile(
-    r"(你真笨|你好蠢|笨死了|滚|闭嘴|废物|垃圾机器人|好敷衍|真难用|傻逼|智障|有病)"
+    r"(?:你|大肥鱼|这条鱼|机器人)(?:怎么|也|可|是|个|真|太|好|这么|那么|这么个|真是|很|太过|有点|就是|真是个){0,4}"
+    r"(?:笨|蠢|傻|废物|垃圾|没用|敷衍|难用|烦人|讨厌|滚|闭嘴)|^(?:滚(?:出去)?|闭嘴|垃圾机器人|废物机器人)[啊吧啦！!。]*$"
 )
 _STORY_ASK_PATTERNS = re.compile(
     r"(干嘛|在做什么|在忙|今天怎么|趣事|遇到什么|过得怎么|那边怎么|吃了吗|吃了啥|睡了吗|做梦|心情|开心吗)"
 )
+
+
+_RECOVERED = re.compile(r"我(?:已经|现在)?(?:没事了|好多了|不难过了|不累了|不生气了|开心多了)|已经解决了|搞定啦")
+
+
+_INDIRECT = re.compile(
+    r"开玩笑|逗你|哈哈|嘿嘿|玩梗|演一下|比如|举例|翻译|台词|[「」“”\x22]|(?:他|她|人家|同事|老板|有人|对方|别人).{0,8}(?:说|骂|喊)|"
+    r"如果|假如|不要说|我没说|别说|不是说|别骂|不许骂|帮我骂|爱你|可爱|摸摸|安慰|"
+    r"你(?:最|很)?讨厌(?:什么|谁|哪|我吗)|(?:不觉得|没觉得|并不觉得)你|(?:怎么会|谁说)你"
+)
+_ASK_FISH = re.compile(
+    r"(?:你|小鱼|大肥鱼|鱼鱼)[^我，。！？,!?]{0,12}(?:委屈|难过|被骂|不开心|心情不好|难受|好累|哭了)|"
+    r"(?:别|不要|不许)(?:难过|委屈|不开心|哭了)|(?:委屈|难过|被骂|不开心|心情不好)了?[吗嘛么呀][?？!！]*$"
+)
+_COMFORT = re.compile(r"摸摸|抱抱|别难过|别委屈|不委屈|不生气|别生气|对不起|我错了|开玩笑|逗你|哄哄|你很棒|你最棒")
+_CASUAL = re.compile(r"^(?:大肥鱼|小鱼|鱼鱼)?(?:[啊呀嗨嘿哈喽嗯哟～~，, !！。]*|早安?|晚安|在吗|你好|回来啦?|我回来了|聊聊|陪我聊聊|你呢)[啊呀啦嘛吗~！!？?。 ]*$|群里|在群|群聊|委屈|心情|还好[吗么]|不开心|怎么样|在干嘛|怎么了|有什么事")
+_TOPICS = ("耳机", "奶茶", "咖啡", "周末", "旅行", "电影", "音乐", "听歌", "游戏", "代码", "加班", "作业", "考试",
+           "吃饭", "火锅", "外卖", "天气", "下雨", "猫咪", "小狗", "表情包")
+_HURT_TTL = 2 * 3600
+
+
+def _directed_hurt(text: str) -> bool:
+    return bool(_NEGATIVE_PATTERNS.search(text) and not _INDIRECT.search(text))
+
+
+def _needs_care(text: str) -> bool:
+    # “你是不是受委屈了”问的是大肥鱼。若同一句里主人也在倾诉，仍优先安慰主人。
+    user_part = _ASK_FISH.sub("", text)
+    return bool(_DISTRESS_PATTERNS.search(user_part) and not _RECOVERED.search(text)
+                and not _directed_hurt(text))
 
 
 def _clamp(val: float, lo: float = 0.0, hi: float = 100.0) -> float:
@@ -322,7 +352,7 @@ def _clamp(val: float, lo: float = 0.0, hi: float = 100.0) -> float:
 def _safe_zone(tz_name: str, fallback: str = "Asia/Shanghai") -> ZoneInfo:
     try:
         return ZoneInfo((tz_name or "").strip() or fallback)
-    except ZoneInfoNotFoundError:
+    except (ValueError, ZoneInfoNotFoundError):
         return ZoneInfo(fallback)
 
 
@@ -369,10 +399,14 @@ def default_life_state() -> dict[str, Any]:
         "last_chat_at": 0.0,
         "caring_until": 0.0,
         "last_interaction_note": "",
+        "last_interaction_at": 0.0,
+        "group_states": {},
+        "pending_group_hurt": {},
         "day_key": "",
         "day_location": "云端海屿",
         "day_weather_hint": "",
         "day_llm_enriched": False,
+        "day_llm_attempted": False,
         "timeline": [],
         "dream_note": _render_place_text(_DREAM_POOL[0], "云端海屿"),
         "yesterday_summary": "",
@@ -381,6 +415,7 @@ def default_life_state() -> dict[str, Any]:
         "mood_history": [],
         "proactive": {
             "enabled": False,
+            "group_hurt_enabled": False,
             "max_per_day": 1,
             "quiet_start_hour": 9,   # 主人所在时区免打扰开始（可按个人作息调整）
             "quiet_end_hour": 17,    # 主人所在时区免打扰结束
@@ -398,13 +433,13 @@ def default_life_state() -> dict[str, Any]:
 class DafeiyuLifeEngine:
     """管理大肥鱼的当地时钟生活轴、今日趣事、动态心境、互动投喂与克制主动搭话。"""
 
-    def __init__(self, state_path: Path) -> None:
-        self.state_path = Path(state_path)
+    def __init__(self, state_path: Path | None) -> None:
+        self.state_path = Path(state_path) if state_path is not None else None
         self._state: dict[str, Any] = self._load()
 
     def _load(self) -> dict[str, Any]:
         base = default_life_state()
-        if not self.state_path.is_file():
+        if self.state_path is None or not self.state_path.is_file():
             return base
         try:
             raw = json.loads(self.state_path.read_text(encoding="utf-8"))
@@ -421,10 +456,130 @@ class DafeiyuLifeEngine:
         return merged
 
     def _save(self) -> None:
+        if self.state_path is None:
+            return
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.state_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self._state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        tmp.chmod(0o600)
         tmp.replace(self.state_path)
+
+    @staticmethod
+    def _scope_token(key: str) -> str:
+        return hashlib.sha256(key.encode()).hexdigest()[:24]
+
+    def conversation_view(self, *, group: str = "", sender: str = "", preview: bool = False) -> DafeiyuLifeEngine:
+        """群与私聊共用当天日程，分开保存情绪、趣事去重和对特定说话人的共情状态。"""
+        if not group and not preview:
+            return self
+        view = DafeiyuLifeEngine(None)
+        if not group:
+            view._state = copy.deepcopy(self._state)
+            return view
+        saved = self._state.get("group_states", {}).get(self._scope_token(group), {})
+        for key in ("enabled", "day_key", "day_location", "timeline", "day_llm_enriched",
+                    "dream_note", "day_weather_hint"):
+            view._state[key] = copy.deepcopy(self._state.get(key))
+        for key in ("vitals", "last_tick_at", "last_chat_at"):
+            if key in saved:
+                view._state[key] = copy.deepcopy(saved[key])
+        if saved.get("day_key") == self._state.get("day_key"):
+            view._state["shared_slot_ids"] = list(saved.get("shared_slot_ids", []))
+        view._state["caring_until"] = saved.get("caring", {}).get(self._scope_token(sender), 0)
+        return view
+
+    def save_group_view(self, group: str, sender: str, view: DafeiyuLifeEngine, *, now_ts: float) -> None:
+        # 不持久化群聊原文、解释、QQ 标识；群与说话人数量均有上限。
+        states = self._state.setdefault("group_states", {})
+        key = self._scope_token(group)
+        old = states.pop(key, {})
+        caring = {k: v for k, v in old.get("caring", {}).items() if v > now_ts}
+        if sender:
+            token = self._scope_token(sender)
+            caring.pop(token, None)
+            until = view._state.get("caring_until", 0)
+            if until > now_ts:
+                caring[token] = min(until, now_ts + 1800)
+        state = {k: view._state[k] for k in ("vitals", "last_tick_at", "last_chat_at", "day_key", "shared_slot_ids")}
+        state["caring"] = dict(list(caring.items())[-24:])
+        states[key] = state
+        self._state["group_states"] = dict(list(states.items())[-8:])
+        self._save()
+
+    def absorb_chat_mood(self, event: dict, *, from_group: bool, owner_spoke: bool,
+                         now_utc: dt.datetime, bot_tz: str, bot_location: str, bot_weather: str) -> None:
+        """仅传递本轮有限的数值变化，绝不复制原因、原文或历史状态，也不二次回传。"""
+        if not event or not self.is_enabled():
+            return
+        self.tick(bot_tz=bot_tz, bot_location=bot_location, bot_weather=bot_weather,
+                  now_utc=now_utc, persist=False)
+        ts = now_utc.timestamp()
+        v = self._state["vitals"]
+        before = round(v["mood"])
+        delta = max(-5, min(6, round(event["mood_delta"] * 0.5)))
+        # 群友遇到难过的事不会让主人变成被安慰的对象。
+        caring = from_group and owner_spoke and event["empathy"] == "caring"
+        if not delta and not caring:
+            return
+        v["mood"] = _clamp(v["mood"] + delta, 30, 100)
+        if caring:
+            self._state["caring_until"] = ts + 1800
+        elif from_group and owner_spoke and delta >= 3:
+            self._state["caring_until"] = 0
+        local = self._bot_now(bot_tz, now_utc)
+        self._record_mood_change(
+            source="group" if from_group else "private", mood_delta=round(v["mood"]) - before,
+            reason="群聊后更想关心主人" if caring else "受到另一边聊天氛围的影响",
+            empathy="caring" if caring else "none",
+            mood_key=self._derive_mood_key(local, self._find_current_slot(local), now_ts=ts), now_ts=ts,
+        )
+        self._save()
+
+    def clear_group_hurt(self) -> None:
+        if self._state.get("pending_group_hurt"):
+            self._state["pending_group_hurt"] = {}
+            self._save()
+
+    def observe_group_exchange(self, *, pair: str, text: str, event: dict | None, owner_spoke: bool,
+                               previous_text: str = "", now_ts: float) -> None:
+        """只留短期情绪和白名单话题。不存群原文、发言者身份，也不把引述当作遭遇。"""
+        if not pair or not self.is_enabled():
+            return
+        if _COMFORT.search(text) or (owner_spoke and event and event["mood_delta"] >= 4):
+            self.clear_group_hurt()
+            return
+        if not event or event["mood_delta"] >= 0 or event["empathy"] == "caring" or not _directed_hurt(text):
+            return
+        topic = next((t for msg in (text, previous_text) for t in _TOPICS if t in msg), "")
+        self._state["pending_group_hurt"] = {
+            "at": now_ts, "pair": self._scope_token(pair), "owner_spoke": owner_spoke,
+            "topic": topic, "attempted": False,
+        }
+        self._save()
+
+    def _pending_hurt(self, pair: str, now_ts: float) -> dict:
+        item = self._state.get("pending_group_hurt") or {}
+        if not self.is_enabled() or not pair or not item or item.get("pair") != self._scope_token(pair):
+            return {}
+        if not 0 <= now_ts - float(item.get("at", 0)) <= _HURT_TTL:
+            return {}
+        return item
+
+    @staticmethod
+    def _hurt_line(item: dict) -> str:
+        topic = item.get("topic")
+        scene = "刚才在群里" + (f"聊{topic}时" if topic in _TOPICS else "")
+        if item.get("owner_spoke"):
+            return f"{scene}，你那句话让我有点委屈。"
+        return f"{scene}，有人说了句挺伤鱼心的话，有点委屈，想跟你说说。"
+
+    def private_hurt_note(self, pair: str, text: str, *, now_ts: float) -> str:
+        item = self._pending_hurt(pair, now_ts)
+        if (not item or _needs_care(text) or not (_CASUAL.search(text) or _ASK_FISH.search(text))
+                or re.search("帮我|怎么做|查一下|写个|工作|代码|急事|别提|不想聊", text)):
+            return ""
+        return ("【刚发生的事，仅限主人私聊】" + self._hurt_line(item) +
+                " 对方有空聊时可顺口吐槽一句。先照顾主人，不点名、不引用、不告黑状或要求站队，不写入长期记忆。")
 
     def _bot_now(self, bot_tz: str, now_utc: dt.datetime | None = None) -> dt.datetime:
         utc = now_utc or dt.datetime.now(dt.timezone.utc)
@@ -499,11 +654,16 @@ class DafeiyuLifeEngine:
         today_key = bot_dt.date().isoformat()
         short_loc = _short_bot_city(bot_location)
         changed = False
+        pending = self._state.get("pending_group_hurt") or {}
+        if pending and now_ts - float(pending.get("at", 0)) > _HURT_TTL:
+            self._state["pending_group_hurt"] = {}
+            changed = True
 
         # 1) 跨日切换或驻地变更同步（严格按当前配置的机器人驻地与当地日期）
         if self._state.get("day_key") != today_key or not self._state.get("timeline"):
             prev_tl = self._state.get("timeline") or []
-            if self._state.get("day_key") and prev_tl:
+            self._state["yesterday_summary"] = ""
+            if self._state.get("day_key") == (bot_dt.date() - dt.timedelta(days=1)).isoformat() and prev_tl:
                 prev_stories = [str(x.get("story") or "").strip() for x in prev_tl if str(x.get("story") or "").strip()]
                 if prev_stories:
                     self._state["yesterday_summary"] = (
@@ -513,6 +673,7 @@ class DafeiyuLifeEngine:
             self._state["day_location"] = short_loc
             self._state["day_weather_hint"] = str(bot_weather or "")[:120]
             self._state["day_llm_enriched"] = False
+            self._state["day_llm_attempted"] = False
             self._state["shared_slot_ids"] = []
             self._state["timeline"] = self._build_local_timeline(
                 today_key,
@@ -526,6 +687,7 @@ class DafeiyuLifeEngine:
             self._state["day_location"] = short_loc
             self._state["day_weather_hint"] = str(bot_weather or "")[:120]
             self._state["day_llm_enriched"] = False
+            self._state["day_llm_attempted"] = False
             self._state["shared_slot_ids"] = []
             self._state["timeline"] = self._build_local_timeline(
                 today_key,
@@ -544,38 +706,29 @@ class DafeiyuLifeEngine:
         elapsed_hours = max(0.0, min(24.0, (now_ts - last_tick) / 3600.0))
         if elapsed_hours >= (1.0 / 60.0):
             v = self._state["vitals"]
-            cur_slot = self._find_current_slot(bot_dt)
-            cur_kind = str((cur_slot or {}).get("kind") or "chill")
-
-            # 心情向舒适基线 72 温和半衰期回归（每 6 小时回归一半偏差，永不卡死极端值）
-            decay_factor = math.pow(0.5, elapsed_hours / 6.0)
-            baseline_mood = 74.0 if _weather_bucket(bot_weather) == "clear" else 71.0
-            v["mood"] = _clamp(baseline_mood + (float(v.get("mood", 74.0)) - baseline_mood) * decay_factor, 28.0, 100.0)
-
-            # 精力随驻地昼夜节律自动回血/消耗
-            if cur_kind == "sleep":
-                v["energy"] = _clamp(float(v.get("energy", 75.0)) + elapsed_hours * 13.0, 20.0, 98.0)
-            elif cur_kind == "meal":
-                v["energy"] = _clamp(float(v.get("energy", 75.0)) + elapsed_hours * 3.0, 20.0, 96.0)
-            else:
-                v["energy"] = _clamp(float(v.get("energy", 75.0)) - elapsed_hours * 4.2, 18.0, 100.0)
-
-            # 饱食度：饭点自然回补，其余清醒时段缓慢下降
-            if cur_kind == "meal":
-                v["satiety"] = _clamp(max(float(v.get("satiety", 70.0)), 68.0) + elapsed_hours * 12.0, 20.0, 95.0)
-            elif cur_kind == "sleep":
-                v["satiety"] = _clamp(float(v.get("satiety", 70.0)) - elapsed_hours * 2.2, 24.0, 100.0)
-            else:
-                v["satiety"] = _clamp(float(v.get("satiety", 70.0)) - elapsed_hours * 5.8, 18.0, 100.0)
-
-            # 陪伴感：长时间未聊温和下降，但底线 38 绝不恶意冷暴力
-            last_chat = float(self._state.get("last_chat_at") or 0.0)
-            idle_h = (now_ts - last_chat) / 3600.0 if last_chat > 0 else 0.0
-            if idle_h > 12.0:
-                v["warmth"] = _clamp(float(v.get("warmth", 75.0)) - elapsed_hours * 1.8, 38.0, 100.0)
-            else:
-                v["warmth"] = _clamp(72.0 + (float(v.get("warmth", 75.0)) - 72.0) * decay_factor, 42.0, 100.0)
-
+            # 按真实经过的时间分段推进。隔夜后第一次中午聊天，不能把整晚都当作午餐。
+            cursor = now_ts - elapsed_hours * 3600
+            last_chat = float(self._state.get("last_chat_at") or 0)
+            while cursor < now_ts:
+                end = min(now_ts, cursor + 900)
+                local = dt.datetime.fromtimestamp((cursor + end) / 2, tz=bot_dt.tzinfo)
+                kind = (self._find_current_slot(local) or {}).get("kind")
+                hours = (end - cursor) / 3600
+                decay = 0.5 ** (hours / 6)
+                baseline = 74 if _weather_bucket(bot_weather) == "clear" else 71
+                baseline += {"meal": 4, "chill": 2, "sleep": -2}.get(kind, 0)
+                if v["satiety"] < 35 or v["energy"] < 30:
+                    baseline -= 5
+                v["mood"] = _clamp(baseline + (v["mood"] - baseline) * decay, 30, 100)
+                de, ds = {"sleep": (13, -2.2), "meal": (3, 12)}.get(kind, (-4.2, -5.8))
+                v["energy"] = _clamp(v["energy"] + de * hours, 18, 100)
+                if kind == "meal":
+                    v["satiety"] = max(v["satiety"], 68)
+                v["satiety"] = _clamp(v["satiety"] + ds * hours, 18, 100)
+                idle = last_chat and end - last_chat > 12 * 3600
+                target = 52 if idle else 72
+                v["warmth"] = _clamp(target + (v["warmth"] - target) * decay, 38, 100)
+                cursor = end
             self._state["last_tick_at"] = now_ts
             changed = True
 
@@ -793,6 +946,8 @@ class DafeiyuLifeEngine:
         else:
             raise ValueError(f"不支持的生活互动动作：{action}")
 
+        self._state["pending_group_hurt"] = {}
+        self._state["last_interaction_at"] = now_ts
         self._state["last_interaction_note"] = reply
         self._state["last_tick_at"] = now_ts
         utc = now_utc or dt.datetime.now(dt.timezone.utc)
@@ -835,106 +990,59 @@ class DafeiyuLifeEngine:
         u_txt = str(user_text or "").strip()
         a_txt = str(assistant_reply or "").strip()
 
+        if not self.is_enabled():
+            return {}
+        before = {k: round(value) for k, value in v.items()}
         if is_owner:
             self._state["last_chat_at"] = now_ts
-
-        # 若在当地深夜睡眠时段聊天，轻微消耗精力但提升陪伴感
-        sleep_de = 0
-        if cur_slot and cur_slot.get("kind") == "sleep":
-            v["energy"] = _clamp(v["energy"] - 3.5, 18.0, 100.0)
-            sleep_de = -4
-            if is_owner:
-                v["warmth"] = _clamp(v["warmth"] + 6.0)
-
-        if isinstance(mood_op, dict):
-            # 主模型语义评估路径：服务端硬钳位 + 群友温和权重缩放 + 安全底线防崩坏
+        source = "llm" if mood_op else "rule"
+        empathy, reason = "none", ""
+        dm = de = ds = dw = 0
+        if mood_op:
             scale = 1.0 if is_owner else 0.65
-            d_mood = int(round(max(-12, min(15, int(mood_op.get("mood") or 0))) * scale))
-            d_energy = int(round(max(-8, min(8, int(mood_op.get("energy") or 0))) * scale))
-            d_satiety = int(round(max(-8, min(10, int(mood_op.get("satiety") or 0))) * scale))
-            d_warmth = int(round(max(-6, min(12, int(mood_op.get("warmth") or 0))) * scale))
-            if is_owner and d_warmth == 0:
-                d_warmth = 6
-            empathy = str(mood_op.get("empathy") or "none").strip().lower()
-            if empathy not in ("none", "caring"):
-                empathy = "none"
+
+            def delta(key: str, lo: int, hi: int) -> int:
+                return round(_clamp(int(mood_op.get(key) or 0), lo, hi) * scale)
+
+            dm, de = delta("mood", -12, 15), delta("energy", -8, 8)
+            ds, dw = delta("satiety", -8, 10), delta("warmth", -6, 12)
+            empathy = "caring" if mood_op.get("empathy") == "caring" else "none"
             reason = str(mood_op.get("reason") or "").strip()[:60]
-
-            v["mood"] = _clamp(v["mood"] + d_mood, 30.0, 100.0)
-            v["energy"] = _clamp(v["energy"] + d_energy, 18.0, 100.0)
-            v["satiety"] = _clamp(v["satiety"] + d_satiety, 18.0, 100.0)
-            v["warmth"] = _clamp(v["warmth"] + d_warmth, 38.0, 100.0)
-
-            if empathy == "caring":
-                # 察觉对方累/难过/吐槽烦心事：进入 90 分钟暖心陪伴模式并提升陪伴感
-                self._state["caring_until"] = now_ts + 5400.0
-                v["warmth"] = _clamp(v["warmth"] + 8.0, 38.0, 100.0)
-            elif d_mood >= 6 and float(self._state.get("caring_until") or 0.0) > now_ts:
-                # 聊天氛围明显回暖开心后自然退出暖心陪伴
-                self._state["caring_until"] = 0.0
-
-            mk = self._derive_mood_key(bot_dt, cur_slot, now_ts=now_ts)
-            if d_mood != 0 or d_energy != 0 or d_satiety != 0 or empathy == "caring" or reason:
-                self._record_mood_change(
-                    source="llm",
-                    mood_delta=d_mood,
-                    energy_delta=d_energy + sleep_de,
-                    satiety_delta=d_satiety,
-                    warmth_delta=d_warmth,
-                    empathy=empathy,
-                    reason=reason or ("察觉对方情绪低落，切换暖心陪伴" if empathy == "caring" else "聊天氛围引发心情波动"),
-                    mood_key=mk,
-                    now_ts=now_ts,
-                )
         else:
-            # 0ms 轻量规则兜底（严格区分对方倾诉烦心事 vs 直接嫌弃大肥鱼）
-            d_mood = 0
-            d_satiety = 0
-            d_warmth = 10 if is_owner else 2
-            empathy = "none"
-            reason = ""
-
-            v["warmth"] = _clamp(v["warmth"] + d_warmth, 38.0, 100.0)
-            if _DISTRESS_PATTERNS.search(u_txt) and not _NEGATIVE_PATTERNS.search(u_txt):
+            # 中性聊天不持续抬高心情，避免十几轮日常问答后永久满格。
+            dw = 1 if is_owner and v["warmth"] < 80 else 0
+            if _needs_care(u_txt):
                 empathy = "caring"
-                self._state["caring_until"] = now_ts + 5400.0
-                v["warmth"] = _clamp(v["warmth"] + 6.0, 38.0, 100.0)
-                reason = "察觉对方有点累或遇到烦心事，进入暖心陪伴"
+                reason = "听到对方的烦心事，先关心一下"
+            elif _directed_hurt(u_txt):
+                dm = -8 if is_owner else -4
+                reason = "这句话有点伤人，放轻语气"
             elif _POSITIVE_PATTERNS.search(u_txt):
-                d_mood = 10 if is_owner else 5
-                v["mood"] = _clamp(v["mood"] + d_mood, 30.0, 100.0)
-                if is_owner:
-                    v["warmth"] = _clamp(v["warmth"] + 6.0)
-                if float(self._state.get("caring_until") or 0.0) > now_ts:
-                    self._state["caring_until"] = 0.0
-                reason = "收到暖心夸奖与善意互动，心情变好"
-            elif _NEGATIVE_PATTERNS.search(u_txt):
-                d_mood = -8 if is_owner else -4
-                v["mood"] = _clamp(v["mood"] + d_mood, 30.0, 100.0)
-                reason = "被嫌弃了一下，轻微委屈求贴贴"
-            else:
-                d_mood = 2 if is_owner else 1
-                v["mood"] = _clamp(v["mood"] + d_mood, 30.0, 100.0)
-
+                dm, dw = (8, 5) if is_owner else (4, 2)
+                reason = "收到善意互动，心情变好"
             if _FOOD_PATTERNS.search(u_txt):
-                d_satiety = -4
-                v["satiety"] = _clamp(v["satiety"] + d_satiety, 18.0, 100.0)
-                if not reason:
-                    reason = "聊到美食有点嘴馋，惦记大白饭了"
-
-            mk = self._derive_mood_key(bot_dt, cur_slot, now_ts=now_ts)
-            if abs(d_mood) >= 4 or d_satiety != 0 or empathy == "caring":
-                self._record_mood_change(
-                    source="rule",
-                    mood_delta=d_mood,
-                    energy_delta=sleep_de,
-                    satiety_delta=d_satiety,
-                    warmth_delta=d_warmth,
-                    empathy=empathy,
-                    reason=reason,
-                    mood_key=mk,
-                    now_ts=now_ts,
-                )
+                ds = -4
+                reason = reason or "聊到美食有点嘴馋"
+        if cur_slot and cur_slot.get("kind") == "sleep":
+            de -= 2
+        if empathy == "caring":
+            self._state["caring_until"] = now_ts + 5400
+            dw += 6
+        elif dm >= 6 or _RECOVERED.search(u_txt):
+            self._state["caring_until"] = 0
+        for key, step, floor in (("mood", dm, 30), ("energy", de, 18), ("satiety", ds, 18), ("warmth", dw, 38)):
+            v[key] = _clamp(v[key] + step, floor, 100)
+        event = None
+        if reason or dm or ds or empathy == "caring" or (mood_op and (de or dw)):
+            self._record_mood_change(
+                source=source, mood_delta=round(v["mood"]) - before["mood"],
+                energy_delta=round(v["energy"]) - before["energy"],
+                satiety_delta=round(v["satiety"]) - before["satiety"],
+                warmth_delta=round(v["warmth"]) - before["warmth"],
+                empathy=empathy, reason=reason or ("暖心陪伴" if empathy == "caring" else "聊天氛围变化"),
+                mood_key=self._derive_mood_key(bot_dt, cur_slot, now_ts=now_ts), now_ts=now_ts,
+            )
+            event = self._state["mood_history"][-1]
 
         # 检测回复中是否已经自然分享了今天某个时段的趣事（简单 4-gram 重叠防重复聊同一件小事）
         if a_txt:
@@ -951,9 +1059,10 @@ class DafeiyuLifeEngine:
                     shared.add(sid)
             self._state["shared_slot_ids"] = sorted(shared)
 
-        self._state["last_tick_at"] = now_ts
         self._save()
-        return self.get_snapshot(bot_tz=bot_tz, bot_location=bot_location, bot_weather=bot_weather, now_utc=utc)
+        snap = self.get_snapshot(bot_tz=bot_tz, bot_location=bot_location, bot_weather=bot_weather, now_utc=utc)
+        snap["chat_event"] = event
+        return snap
 
     def reroll_today_schedule(
         self,
@@ -1028,25 +1137,41 @@ class DafeiyuLifeEngine:
             return True
         return not bool(self._state.get("day_llm_enriched", False))
 
+    def claim_daily_enrichment(self, *, bot_tz: str, now_utc: dt.datetime | None = None) -> bool:
+        """自动润色每天仅请求一次，失败保留本地日程，控制台仍能手动重试。"""
+        if (not self.needs_daily_llm_enrichment(bot_tz=bot_tz, now_utc=now_utc)
+                or self._state.get("day_llm_attempted")):
+            return False
+        self._state["day_llm_attempted"] = True
+        self._save()
+        return True
+
     def update_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
         """更新生活引擎开关与克制主动私聊搭话参数。"""
         if not isinstance(payload, dict):
             raise ValueError("无效的生活设置参数")
-        if "enabled" in payload:
-            self._state["enabled"] = bool(payload["enabled"])
-        pro = payload.get("proactive")
-        if isinstance(pro, dict):
-            dst = self._state["proactive"]
-            if "enabled" in pro:
-                dst["enabled"] = bool(pro["enabled"])
-            if "max_per_day" in pro:
-                dst["max_per_day"] = max(1, min(3, int(pro["max_per_day"] or 1)))
-            if "quiet_start_hour" in pro:
-                dst["quiet_start_hour"] = max(0, min(23, int(pro["quiet_start_hour"])))
-            if "quiet_end_hour" in pro:
-                dst["quiet_end_hour"] = max(0, min(23, int(pro["quiet_end_hour"])))
+        enabled = payload.get("enabled", self.is_enabled())
+        pro = payload.get("proactive", {})
+        if type(enabled) is not bool or not isinstance(pro, dict):
+            raise ValueError("生活开关或搭话设置无效")
+        dst = copy.deepcopy(self._state["proactive"])
+        for key in ("enabled", "group_hurt_enabled"):
+            if key in pro:
+                if type(pro[key]) is not bool:
+                    raise ValueError("搭话开关必须是布尔值")
+                dst[key] = pro[key]
+        try:
+            for key, lo, hi in (("max_per_day", 1, 3), ("quiet_start_hour", 0, 23), ("quiet_end_hour", 0, 23)):
+                if key in pro:
+                    dst[key] = max(lo, min(hi, int(pro[key])))
             if "min_idle_hours" in pro:
                 dst["min_idle_hours"] = max(1.0, min(24.0, float(pro["min_idle_hours"])))
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("搭话时段或次数无效") from None
+        self._state["enabled"] = enabled
+        self._state["proactive"] = dst
+        if not enabled:
+            self._state["pending_group_hurt"] = {}
         self._save()
         return copy.deepcopy(self._state)
 
@@ -1080,6 +1205,11 @@ class DafeiyuLifeEngine:
             persist=False,
         )
         mood_key = snap["mood_key"]
+        # 当轮就能回应倾诉，不等下一轮才切换语气。仅改变提示，持久化以语义反馈为准。
+        if _needs_care(user_text):
+            mood_key = "caring"
+        elif mood_key == "caring" and _RECOVERED.search(user_text):
+            mood_key = "cozy"
         mood_meta = MOOD_PROFILES[mood_key]
         tone_hint = mood_meta["tone_vivid"] if mode == "vivid" else mood_meta["tone_gentle"]
         cur = snap["current_slot"]
@@ -1115,13 +1245,25 @@ class DafeiyuLifeEngine:
         lines = [
             f"- 此刻生活（{place} 当地 {snap['bot_clock_hm']}）：{cur['activity']}"
             + (f"（当地天气：{snap['bot_weather'][:48]}）" if snap["bot_weather"] else ""),
-            f"- 动态心境：{snap['mood_label']}（心情 {v['mood']}/精力 {v['energy']}/饱食 {v['satiety']}）——{tone_hint}。",
+            f"- 动态心境：{mood_meta['label']}（心情 {v['mood']}/精力 {v['energy']}/饱食 {v['satiety']}）——{tone_hint}。",
         ]
-        if unshared_stories:
+        last_event = next(iter(snap["mood_history"]), None)
+        if last_event and mood_key != "caring":
+            elapsed = (now_utc or dt.datetime.now(dt.timezone.utc)).timestamp() - last_event["at"]
+            delta = last_event["mood_delta"]
+            if 0 <= elapsed <= 1800 and abs(delta) >= 2:
+                feel = "还留着一点开心" if delta > 0 else "还有点失落"
+                lines.append(f"- 前面的互动让你{feel}，仅让语气稍有延续。别猜测缘由、迁怒或索要安慰。")
+        if mood_key == "caring":
+            lines.append("- 先接住对方此刻的感受，别抢着讲自己的趣事，也不要假定旁人有相同遭遇。")
+            share_rule = ""
+        elif unshared_stories:
             lines.append(f"- 今日在{place}的新鲜趣事（尚未聊过，可自然择一分享）：" + "；".join(unshared_stories))
         if cur.get("slot_id") == "morning_wake" and snap.get("dream_note"):
             lines.append(f"- 昨晚刚做的梦：{snap['dream_note']}")
-        if scope_type == "private" and is_owner and snap.get("last_interaction_note"):
+        if (scope_type == "private" and is_owner and snap.get("last_interaction_note")
+                and 0 <= (now_utc or dt.datetime.now(dt.timezone.utc)).timestamp()
+                - float(self._state.get("last_interaction_at", 0)) < 7200):
             lines.append(f"- 刚在控制台与主人的小互动：{snap['last_interaction_note'][:60]}")
         lines.append(f"- {blend_rule}{share_rule}{task_guard}")
         return "\n".join(lines)
@@ -1145,13 +1287,14 @@ class DafeiyuLifeEngine:
         bot_location: str = "云端海屿",
         bot_weather: str = "",
         latest_owner_turn_ts: float = 0.0,
+        group_pair: str = "",
         now_utc: dt.datetime | None = None,
     ) -> dict[str, Any] | None:
         """检查此刻是否适合主动发 1 句驻地生活分享给主人私聊（默认关闭、严守免打扰与日上限）。"""
         if not self._state.get("enabled", True):
             return None
         pro = self._state["proactive"]
-        if not pro.get("enabled", False):
+        if not pro.get("enabled") and not (group_pair and pro.get("group_hurt_enabled")):
             return None
 
         utc = now_utc or dt.datetime.now(dt.timezone.utc)
@@ -1179,13 +1322,21 @@ class DafeiyuLifeEngine:
         if last_touch > 0 and (now_ts - last_touch) < min_idle_sec:
             return None
 
+        sent_slots = list(pro.get("sent_slots") or []) if pro.get("sent_date") == today_user else []
+        hurt = self._pending_hurt(group_pair, now_ts)
+        if (hurt and pro.get("group_hurt_enabled") and not hurt.get("attempted") and not hurt["owner_spoke"]
+                and "group_hurt" not in sent_slots and now_ts - hurt["at"] >= 300
+                and latest_owner_turn_ts < hurt["at"] and self._state["caring_until"] <= now_ts):
+            return {"today_user": today_user, "slot_id": "group_hurt",
+                    "event_at": hurt["at"], "text": self._hurt_line(hurt)}
+        if not pro.get("enabled") or hurt:
+            return None
         cur = snap["current_slot"]
         sid = str(cur.get("slot_id") or "")
         # 仅在清醒且适合搭话的时段（起床、午饭、下午、傍晚、夜生活）触发
         if sid not in ("morning_wake", "lunch", "afternoon", "evening_meal", "night_chill"):
             return None
-        sent_slots = list(pro.get("sent_slots") or []) if pro.get("sent_date") == today_user else []
-        if sid in sent_slots:
+        if sid in sent_slots or sid in self._state["shared_slot_ids"]:
             return None
 
         return {
@@ -1213,15 +1364,20 @@ class DafeiyuLifeEngine:
         pro["last_sent_at"] = utc.timestamp()
         if slot_id and slot_id not in pro["sent_slots"]:
             pro["sent_slots"].append(slot_id)
+        if slot_id == "group_hurt" and self._state.get("pending_group_hurt"):
+            if ok:
+                self._state["pending_group_hurt"] = {}
+            else:
+                self._state["pending_group_hurt"]["attempted"] = True
         if ok:
             pro["sent_count"] = int(pro.get("sent_count", 0)) + 1
             pro["last_sent_text"] = str(text or "")[:160]
             pro["last_status"] = "ok"
             shared = set(self._state.get("shared_slot_ids") or [])
-            if slot_id:
+            if slot_id and slot_id != "group_hurt":
                 shared.add(slot_id)
             self._state["shared_slot_ids"] = sorted(shared)
-            self._record_event(f"主动给主人分享了生活趣事：{text[:36]}", now_ts=utc.timestamp())
+            self._record_event("和主人说起群里的小插曲" if slot_id == "group_hurt" else f"主动给主人分享了生活趣事：{text[:36]}", now_ts=utc.timestamp())
         else:
             pro["last_status"] = f"fallback:{reason[:80]}"
         self._save()

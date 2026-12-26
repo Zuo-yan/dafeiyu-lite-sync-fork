@@ -15,6 +15,7 @@ import botpy
 from botpy.message import C2CMessage, GroupMessage
 
 from .config import AppConfig
+from .companionship import bound_scopes, group_pair, incoming_date, owner_in_scope, qq_push_authorized, record_meeting
 from .integrations import sanitize_qq_outbound_urls
 from .persona import sanitize_qq_plain_text
 from .qq_media import download_images, extract_media_and_ref
@@ -146,7 +147,8 @@ class DafeiyuLiteClient(botpy.Client):
             )
             await self.hub.start(warmup_backend=True)
         self.hub.qq_ready = True
-        if self._festival_task is None or self._festival_task.done():
+        # 腾讯通用机器人自 2025-04-21 起停止主动推送，不能拿群消息 ID 去回复私聊。
+        if qq_push_authorized() and (self._festival_task is None or self._festival_task.done()):
             self._festival_task = asyncio.create_task(self._festival_proactive_loop())
         print(
             f"dafeiyu-lite QQ READY (backend={self.hub.config.backend}, "
@@ -190,7 +192,7 @@ class DafeiyuLiteClient(botpy.Client):
     async def _check_and_send_proactive_festivals(self, *, now_utc=None) -> list[dict]:
         """检查目标作用域今日节日/生日，尝试 QQ 主动推送一次；失败即记录降级被动，绝不死循环重试。"""
         results: list[dict] = []
-        if not self.hub.config.proactive_festival_enabled or not self.hub.qq_ready:
+        if not qq_push_authorized() or not self.hub.config.proactive_festival_enabled or not self.hub.qq_ready:
             return results
         user_dt, _ = self.hub.get_user_now(now_utc=now_utc)
         if not (int(self.hub.config.proactive_festival_hour) <= user_dt.hour < 23):
@@ -220,6 +222,10 @@ class DafeiyuLiteClient(botpy.Client):
                 scope_name=scope_name,
                 special_days=today_days,
             )
+            if (not qq_push_authorized() or not self.hub.config.proactive_festival_enabled
+                    or self.hub.store.get_kv(greet_key) == "1" or not self.hub.qq_ready
+                    or self.hub.get_user_now(now_utc=now_utc)[0].date() != today):
+                continue
             try:
                 if scope_type == "private":
                     resp = await self.api.post_c2c_message(openid=target_id, msg_type=0, content=text)
@@ -245,7 +251,7 @@ class DafeiyuLiteClient(botpy.Client):
                     print(f"QQ {scope_type} proactive festival fallback to passive ({day_names}: {reason})", flush=True)
                     results.append({"scope_key": scope_key, "status": "fallback_passive", "reason": reason})
             except Exception as err:
-                reason = f"{type(err).__name__}: {str(err)[:120]}"
+                reason = type(err).__name__
                 self.hub.store.set_kv(attempt_key, f"fallback_passive:{reason}")
                 print(f"QQ {scope_type} proactive festival fallback to passive ({day_names}: {reason})", flush=True)
                 results.append({"scope_key": scope_key, "status": "fallback_passive", "reason": reason})
@@ -253,20 +259,28 @@ class DafeiyuLiteClient(botpy.Client):
 
     async def _check_and_send_proactive_life(self, *, now_utc=None) -> dict | None:
         """克制主动私聊分享驻地生活趣事（默认关闭；受日上限、免打扰与静默时长保护，失败自动记录降级）。"""
-        if not self.hub.qq_ready or not self.owner_private_openid:
+        if not qq_push_authorized() or not self.hub.qq_ready or not self.owner_private_openid:
             return None
         scope_key = f"private:{self.owner_private_openid}"
-        latest_ts = self.hub.store.latest_turn_time(scope_key)
-        lkw = self.hub._life_context_kwargs()
-        cand = self.hub.life.check_proactive_candidate(
-            user_tz=self.hub.config.user_timezone,
-            latest_owner_turn_ts=latest_ts,
-            now_utc=now_utc,
-            **lkw,
-        )
+
+        def candidate():
+            if not self.hub.qq_ready or not qq_push_authorized() or self.hub.limiter.lock.locked():
+                return None
+            pair = (group_pair(self.hub.config)
+                    if scope_key == bound_scopes()[0] and not self.hub.config.strict_tos_mode else "")
+            return self.hub.life.check_proactive_candidate(
+                user_tz=self.hub.config.user_timezone,
+                latest_owner_turn_ts=self.hub.store.latest_turn_time(scope_key),
+                group_pair=pair, now_utc=now_utc, **self.hub._life_context_kwargs(),
+            )
+
+        cand = candidate()
         if not cand:
             return None
         text = await self.hub.generate_proactive_life_message(cand)
+        fresh = candidate()
+        if not text or not fresh or any(fresh.get(k) != cand.get(k) for k in ("slot_id", "event_at", "today_user")):
+            return None
         try:
             resp = await self.api.post_c2c_message(openid=self.owner_private_openid, msg_type=0, content=text)
             if isinstance(resp, dict) and (resp.get("id") or resp.get("timestamp")):
@@ -285,6 +299,7 @@ class DafeiyuLiteClient(botpy.Client):
                     sender_label="大肥鱼",
                     msg_id=msg_id,
                     content=text,
+                    exclude_recall=cand["slot_id"] == "group_hurt",
                 )
                 print(f"QQ private proactive life share delivered ({cand['slot_id']})", flush=True)
                 return {"status": "ok", "slot_id": cand["slot_id"], "text": text}
@@ -298,7 +313,7 @@ class DafeiyuLiteClient(botpy.Client):
             )
             return {"status": "fallback", "reason": reason}
         except Exception as err:
-            reason = f"{type(err).__name__}: {str(err)[:120]}"
+            reason = type(err).__name__
             self.hub.life.record_proactive_result(
                 today_user=cand["today_user"],
                 slot_id=cand["slot_id"],
@@ -400,7 +415,7 @@ class DafeiyuLiteClient(botpy.Client):
             return
 
         content = re.sub(r"^\s*<@!?[^>]+>\s*", "", message.content or "").strip()
-        if len(content) > 500:
+        if (not content and not image_urls and not quoted) or len(content) > 500:
             return
         is_owner = bool(self.owner_group_openid and sender == self.owner_group_openid)
         sender_label = self.hub.get_owner_display_name() if is_owner else f"群友({sender[-6:]})"
@@ -442,6 +457,19 @@ class DafeiyuLiteClient(botpy.Client):
         ref_msg_id: str,
         ref_raw_text: str,
     ) -> None:
+        # QQ 可能重复投递同一事件。先挡住正在处理的消息，重启后用本作用域的引用索引排重。
+        if msg_id:
+            seen = getattr(self, "_seen_incoming", {})
+            message_key = (scope_key, msg_id)
+            if message_key in seen or self.hub.store.lookup_ref(scope_key, msg_id):
+                return
+            seen[message_key] = None
+            if len(seen) > 512:
+                seen.pop(next(iter(seen)))
+            self._seen_incoming = seen
+        if owner_in_scope(channel="qq_" + scope_type, scope_key=scope_key, sender_id=sender_id, is_owner=is_owner):
+            record_meeting(self.hub.store, incoming_date(getattr(message, "timestamp", None),
+                                                       self.hub.get_user_now()[0]))
         key = (scope_key, sender_id)
 
         # 1) 同群同人图文聚合（纯发图先防抖聚合，若超时未补发文字则自动触发看图回复）
@@ -629,7 +657,7 @@ class DafeiyuLiteClient(botpy.Client):
                     scope_key,
                     msg_id=chunk_msg_id,
                     sender_label="大肥鱼",
-                    content=chunk_text,
+                    content="" if res.get("exclude_recall") else chunk_text,
                 )
         if has_int_media:
             if sent_parts:

@@ -43,6 +43,35 @@ def check_cognition(browser, touch):
             return problems;
         }""")
         assert not issues, (width, touch, issues)
+    # Exercise long calendar labels, backup actions and the model review subpanel separately.
+    for tab, target in (("cognition", "#life-bond"), ("memories", ".mem-bak-toolbar"),
+                        ("models", "#models-sub-review")):
+        page.evaluate("""tab => {
+            document.querySelector('.tab-panel.active').classList.remove('active');
+            const panel = document.querySelector('#tab-' + tab);
+            panel.classList.add('active');
+            panel.querySelectorAll('details').forEach(d => d.open = true);
+            document.querySelector('#bond-together').textContent = '相识第 12345 天';
+            document.querySelector('#bond-met').textContent = '1992-12-31 · 已校正并锁定';
+            document.querySelector('#bond-age').textContent = '34 岁 · 12418 天';
+            document.querySelector('#bond-bridge-badge').textContent = '双向分享';
+            document.querySelector('#bond-reverse-info').hidden = false;
+            document.querySelectorAll('.models-subpanel').forEach(el => {
+                el.hidden = el.id !== 'models-sub-review';
+                el.classList.toggle('active', !el.hidden);
+            });
+            document.querySelector('#gr-decision-model').value = 'gemini-decision-1';
+        }""", tab)
+        for width in (1440, 1050, 920, 768, 390, 320):
+            page.set_viewport_size({"width": width, "height": 844})
+            issues = page.evaluate("""selector => {
+                const root = document.querySelector(selector);
+                if (!root || !root.clientWidth) return ['missing ' + selector];
+                const nodes = [root, ...root.querySelectorAll('*')];
+                return nodes.filter(e => e.clientWidth && e.scrollWidth > e.clientWidth + 2 &&
+                    getComputedStyle(e).overflowX === 'visible').map(e => e.id || e.className);
+            }""", target)
+            assert not issues, (tab, width, touch, issues)
     page.close()
 
 

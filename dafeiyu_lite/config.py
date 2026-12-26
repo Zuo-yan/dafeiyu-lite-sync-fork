@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -14,6 +15,17 @@ from .api_secrets import ApiSecretStore, GeminiApiCredentials, VALID_GEMINI_PROV
 
 
 PACKAGE_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _private_share_target() -> str:
+    """反向分享权限只对保存时绑定的主人和群有效。设置文件中不保存实际身份。"""
+    parts = [os.getenv(name, "").strip() for name in (
+        "QQ_OWNER_PRIVATE_OPENID", "QQ_GROUP_OPENID", "QQ_OWNER_GROUP_OPENID",
+    )]
+    if not parts[0] or not parts[1]:
+        return ""
+    return hashlib.sha256("\x00".join(parts).encode()).hexdigest()
+
 
 # 决策、主力原生联网查证与多模态向量推荐默认参数
 DEFAULT_WEB_SEARCH_THRESHOLD = 0.68
@@ -79,6 +91,10 @@ PERSISTED_FIELDS = (
     "embedding_enabled",
     "embedding_model",
     "embedding_dim",
+    "group_memory_to_private",
+    "group_mood_to_private",
+    "private_memory_to_group",
+    "private_mood_to_group",
     "episode_recall_enabled",
     "episode_min_score",
     "memory_dedup_threshold",
@@ -317,6 +333,10 @@ class AppConfig:
         default_factory=lambda: os.environ.get("DAFEIYU_EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL)
     )
     embedding_dim: int = DEFAULT_EMBEDDING_DIM
+    group_memory_to_private: bool = True
+    group_mood_to_private: bool = True
+    private_memory_to_group: bool = False
+    private_mood_to_group: bool = False
     episode_recall_enabled: bool = True
     episode_min_score: float = DEFAULT_EPISODE_MIN_SCORE
     memory_dedup_threshold: float = DEFAULT_MEMORY_DEDUP_THRESHOLD
@@ -436,11 +456,18 @@ class AppConfig:
             self.post_review_mode = "smart"
         if self.gemini_api_provider not in VALID_GEMINI_PROVIDERS:
             self.gemini_api_provider = "ai_studio"
+        if self.private_memory_to_group or self.private_mood_to_group:
+            target = _private_share_target()
+            if not target or raw.get("private_share_target") != target:
+                self.private_memory_to_group = False
+                self.private_mood_to_group = False
 
     def save_persisted_settings(self) -> None:
         """将非敏感配置持久化写入 runtime/settings.json。"""
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
         payload = {key: getattr(self, key) for key in PERSISTED_FIELDS}
+        if self.private_memory_to_group or self.private_mood_to_group:
+            payload["private_share_target"] = _private_share_target()
         tmp = self.settings_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         tmp.replace(self.settings_path)

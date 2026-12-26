@@ -1531,13 +1531,27 @@ function renderSandboxSelectors(status) {
     const sk = String(g.scope_key);
     const shortId = sk.slice(-8);
     const label = realGroups.length === 1
-      ? `${groupName}（使用真实群上下文）`
-      : `群聊 · ${shortId}（真实上下文）`;
+      ? `${groupName}（只读预览）`
+      : `群聊 · ${shortId}（只读预览）`;
     opts.push({ value: sk, label });
   }
   opts.push({ value: 'private:sandbox', label: '独立私聊试聊' });
   sel.innerHTML = opts.map((o) => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('');
   if (opts.some((o) => o.value === prevVal)) sel.value = prevVal;
+  updateSandboxPersistence();
+}
+
+function updateSandboxPersistence() {
+  const readOnly = $('sb-scope').value.startsWith('group:');
+  const check = $('sb-persist');
+  if (readOnly && !check.disabled) {
+    check.dataset.saved = String(check.checked);
+    check.checked = false;
+  } else if (!readOnly && check.disabled) {
+    check.checked = check.dataset.saved === 'true';
+  }
+  check.disabled = readOnly;
+  $('sb-persist-label').textContent = readOnly ? '仅查看上下文，不写入真实群' : '保留沙箱多轮上下文';
 }
 
 async function loadScopeData() {
@@ -1684,6 +1698,10 @@ function getSelectedBackupScope() {
 
 function triggerMemoryExport(fmt) {
   const scope = getSelectedBackupScope();
+  if (fmt === 'sqlite' && $('mem-bak-scope')?.value === 'current') {
+    showToast('SQLite 包含所有会话。请先选择全部范围，或用 JSON 导出本会话。', 'warn');
+    return;
+  }
   const incTurns = $('mem-bak-include-turns')?.checked ? '1' : '0';
   const url = `/api/memories/export?format=${encodeURIComponent(fmt)}&scope=${encodeURIComponent(scope)}&include_turns=${incTurns}`;
   window.location.assign(url);
@@ -1735,16 +1753,21 @@ async function saveMemoryBackupSettings() {
 
 async function importMemoryBackupFile(file) {
   if (!file) return;
+  if (file.size > 12 * 1024 * 1024) {
+    showToast('文件超过 12 MiB。请分会话导入或上传压缩备份。', 'err');
+    return;
+  }
   const mode = $('mem-import-mode')?.value || 'merge';
   const scope = getSelectedBackupScope();
   const scopeArg = scope === 'all' ? '' : scope;
-  const restoreTurns = !!$('mem-bak-include-turns')?.checked;
+  const restoreTurns = !!$('mem-bak-restore-turns')?.checked;
   if (mode === 'replace') {
-    const ok = await askConfirm(
-      '覆盖还原记忆',
-      `将用「${file.name}」覆盖恢复${scopeArg ? `作用域 ${scopeArg}` : '备份包内涉及的全部作用域'}。系统会自动先拍一份应急保护快照，确认继续？`,
-      { danger: true },
-    );
+    const ok = await askConfirm({
+      title: '覆盖还原记忆',
+      desc: '用「' + file.name + '」覆盖' + (scopeArg ? '当前会话' : '文件中包含的会话') +
+        (restoreTurns ? '，包括文件内的聊天记录。' : '，保留聊天记录。') + '系统会先保留应急快照。',
+      okText: '确认覆盖',
+    });
     if (!ok) return;
   }
   const btn = $('btn-mem-import');
@@ -1775,7 +1798,7 @@ async function importMemoryBackupFile(file) {
 async function handleMemoryBackupAction(act, name) {
   if (!name) return;
   if (act === 'delete') {
-    const ok = await askConfirm('删除服务端快照', `确定删除快照「${name}」吗？`, { danger: true });
+    const ok = await askConfirm({ title: '删除服务端快照', desc: '确定删除快照「' + name + '」吗？', okText: '删除' });
     if (!ok) return;
     try {
       const res = await api(`/api/memories/backups/${encodeURIComponent(name)}`, { method: 'DELETE' });
@@ -1787,13 +1810,15 @@ async function handleMemoryBackupAction(act, name) {
     return;
   }
   const mode = act === 'replace' ? 'replace' : 'merge';
-  const ok = await askConfirm(
-    mode === 'replace' ? '覆盖还原记忆快照' : '合并还原记忆快照',
-    mode === 'replace'
-      ? `确定用快照「${name}」覆盖恢复对应作用域吗？还原前会自动生成应急保护快照。`
-      : `确定将快照「${name}」中的缺失记忆安全合并回当前数据库吗？（不会删除现有记忆）`,
-    { danger: mode === 'replace' },
-  );
+  const ok = await askConfirm({
+    title: mode === 'replace' ? '覆盖还原记忆快照' : '合并还原记忆快照',
+    desc: '使用快照「' + name + '」' + (mode === 'replace' ? '覆盖' : '合并到') +
+      (getSelectedBackupScope() === 'all' ? '快照内涉及的全部会话' : '当前会话') +
+      ($('mem-bak-restore-turns')?.checked ? '，包含快照内的聊天记录。' : '，保留聊天记录。') +
+      '系统会先保留应急快照。',
+    okText: mode === 'replace' ? '确认覆盖' : '合并',
+    danger: mode === 'replace',
+  });
   if (!ok) return;
   try {
     const scope = getSelectedBackupScope();
@@ -1803,7 +1828,7 @@ async function handleMemoryBackupAction(act, name) {
       body: JSON.stringify({
         mode,
         target_scope: scope === 'all' ? '' : scope,
-        restore_turns: !!$('mem-bak-include-turns')?.checked,
+        restore_turns: !!$('mem-bak-restore-turns')?.checked,
       }),
     });
     renderMemoryBackups(res);
@@ -2425,7 +2450,7 @@ function updateReviewThresholdSummary() {
   const r = Number($('gr-rewrite-threshold')?.value || REVIEW_DEFAULTS.decision_rewrite_threshold).toFixed(2);
   const e = Number($('gr-episode-min-score')?.value || REVIEW_DEFAULTS.episode_min_score).toFixed(2);
   const d = Number($('gr-memory-dedup-threshold')?.value || REVIEW_DEFAULTS.memory_dedup_threshold).toFixed(2);
-  el.textContent = `联网 ${s} · 自修 ${r} · 情景 ${e} · 去重 ${d}`;
+  el.textContent = `联网\u00a0${s} · 自修\u00a0${r} · 情景\u00a0${e} · 去重\u00a0${d}`;
 }
 
 function resetReviewDefaults() {
@@ -2505,7 +2530,13 @@ function applyGuardrailFields(g) {
   setTimezoneField('gr-bot-tz', g.bot_timezone || 'Asia/Shanghai');
   $('gr-user-loc').value = g.user_location_label || '';
   setTimezoneField('gr-user-tz', g.user_timezone || 'Asia/Shanghai');
-  if ($('gr-proactive-festival-enabled')) $('gr-proactive-festival-enabled').checked = g.proactive_festival_enabled !== false;
+  const allowPush = !!g.qq_push_authorized;
+  $('gr-proactive-festival-enabled').disabled = !allowPush;
+  $('gr-proactive-festival-hour').disabled = !allowPush;
+  $('gr-proactive-festival-enabled').checked = allowPush && !!g.proactive_festival_enabled;
+  $('gr-festival-desc').textContent = allowPush
+    ? '仅限已获额外授权的部署。未送达时改在当天聊天中祝福。'
+    : 'QQ 通用机器人已停止主动推送，会在当天聊天时自然送上祝福。';
   if ($('gr-proactive-festival-hour')) $('gr-proactive-festival-hour').value = g.proactive_festival_hour ?? 9;
   if (state.status?.spacetime?.note) {
     $('gr-spacetime-preview').textContent = state.status.spacetime.note;
@@ -2514,6 +2545,7 @@ function applyGuardrailFields(g) {
 
 function applyReviewFields(g) {
   if (!g) return;
+  $('gr-decision-model').value = g.decision_model || '';
   if ($('gr-review-mode')) $('gr-review-mode').value = g.post_review_mode || 'smart';
   if ($('gr-decision-enabled')) $('gr-decision-enabled').checked = g.decision_enabled !== false;
   if ($('gr-decision-rerank')) $('gr-decision-rerank').checked = g.decision_memory_rerank !== false;
@@ -2626,7 +2658,10 @@ function renderSpecialDays(snap) {
   const proBadge = $('sd-proactive-badge');
   if (proBadge) {
     const states = snap.proactive_states || [];
-    if (!snap.proactive_festival_enabled) {
+    if (!snap.qq_push_authorized) {
+      proBadge.className = 'badge';
+      proBadge.textContent = states.some((s) => s.greeted) ? '今日已送祝福' : '随当天聊天祝福';
+    } else if (!snap.proactive_festival_enabled) {
       proBadge.className = 'badge';
       proBadge.textContent = '主动祝福：已关闭（纯被动）';
     } else if (states.some((s) => s.attempt === 'ok')) {
@@ -2975,6 +3010,7 @@ async function saveReviewConfig() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         post_review_mode: $('gr-review-mode')?.value || 'smart',
+        decision_model: $('gr-decision-model').value.trim(),
         decision_enabled: !!$('gr-decision-enabled')?.checked,
         decision_memory_rerank: !!$('gr-decision-rerank')?.checked,
         web_search_enabled: !!$('gr-web-search-enabled')?.checked,
@@ -3028,7 +3064,7 @@ async function saveGuardrails() {
         bot_timezone: $('gr-bot-tz').value.trim(),
         user_location_label: $('gr-user-loc').value.trim(),
         user_timezone: $('gr-user-tz').value.trim(),
-        proactive_festival_enabled: !!$('gr-proactive-festival-enabled')?.checked,
+        proactive_festival_enabled: $('gr-proactive-festival-enabled')?.disabled ? undefined : !!$('gr-proactive-festival-enabled')?.checked,
         proactive_festival_hour: Number($('gr-proactive-festival-hour')?.value ?? 9),
       }),
     });
@@ -3678,6 +3714,19 @@ function bindEvents() {
   });
   $('btn-life-reroll')?.addEventListener('click', () => rerollLifeSchedule(false));
   $('btn-life-llm-enrich')?.addEventListener('click', () => rerollLifeSchedule(true));
+  $('btn-confirm-meeting')?.addEventListener('click', confirmFirstMeeting);
+  $('sb-scope')?.addEventListener('change', updateSandboxPersistence);
+  $('bond-form')?.addEventListener('submit', saveBondSettings);
+  $('bond-form')?.addEventListener('input', (event) => {
+    if (event.target.id === 'bond-met-input') {
+      const input = event.target;
+      $('btn-confirm-meeting').textContent = input.value === input.dataset.observed ? '确认并锁定' : '校正并锁定';
+      return;
+    }
+    event.currentTarget.dataset.dirty = 'true';
+    $('btn-bond-save').disabled = false;
+    updateBondGuide();
+  });
   $('btn-life-save-settings')?.addEventListener('click', saveLifeSettings);
   $('life-enabled')?.addEventListener('change', saveLifeSettings);
   $('life-interact-bar')?.addEventListener('click', (e) => {
@@ -5116,10 +5165,150 @@ function resetCognitionTuningDefaults() {
   showToast('已全部恢复为「跟随人设卡默认」，保存后生效', 'ok');
 }
 
+function updateBondGuide() {
+  const form = $('bond-form');
+  if (!form) return;
+  if ($('bond-sharing').hidden) {
+    $('bond-hint').textContent = '当前仅使用私聊。绑定群聊后可在这里设置记忆和心情的分享方向。';
+    return;
+  }
+  $('bond-reverse-info').hidden = !$('bond-private-memory').checked;
+  const paired = $('bond-group-memory').checked && $('bond-group-mood').checked;
+  const active = state.cognitionSnap?.life?.qq_push_authorized && state.cognitionSnap?.life?.proactive?.group_hurt_enabled;
+  $('bond-hint').textContent = paired && state.cognitionSnap?.life?.group_bound
+    ? (active ? '群里的小插曲也可以在主人私聊中聊起。' : '群里的小插曲可以等主人下次私聊时再聊起。')
+    : '记忆决定能接续哪些话题，心情只传递感受。';
+}
+
+async function confirmFirstMeeting() {
+  const input = $('bond-met-input');
+  const button = $('btn-confirm-meeting');
+  if (button.disabled || input.disabled || !input.dataset.observed) return;
+  if (!input.value) {
+    showToast('请先选择初识日期', 'err');
+    input.focus();
+    return;
+  }
+  if (!input.reportValidity()) return;
+  const observed = input.dataset.observed;
+  const chosen = input.value;
+  const changed = chosen !== observed;
+  const ok = await askConfirm({
+    title: changed ? '校正并锁定初识日期' : '确认初识日期',
+    desc: (changed ? '将首次聊天记录的 ' + observed + ' 校正为 ' : '将初识日期定为 ') +
+      chosen + '。确认后永久锁定，无法再次更改，恢复备份也不会改写这个日期。',
+    okText: '确认并锁定',
+    danger: true,
+  });
+  if (!ok) return;
+  button.disabled = true;
+  try {
+    const res = await api('/api/life/meeting/confirm', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ observed, chosen, confirm: true }),
+    });
+    if (state.cognitionSnap) state.cognitionSnap.life = res.life;
+    renderLifePanel(res.life);
+    showToast('初识日期已锁定为 ' + res.life.companion.met, 'ok');
+  } catch (e) {
+    button.disabled = false;
+    showToast(e.message || '确认失败，请重新核对', 'err');
+    try {
+      const fresh = await api('/api/cognition');
+      if (fresh.life) renderLifePanel(fresh.life);
+    } catch {}
+  }
+}
+
+function renderFirstMeeting(cal) {
+  const input = $('bond-met-input');
+  const button = $('btn-confirm-meeting');
+  const locked = !!cal.met_locked;
+  const ready = !!cal.met && !locked;
+  if (locked) input.type = 'text';
+  else if (input.type !== 'date') input.type = 'date';
+  if (!ready || input.dataset.observed !== cal.met) input.value = cal.met || '';
+  input.max = cal.today;
+  input.dataset.observed = cal.met || '';
+  input.disabled = !ready;
+  input.hidden = !cal.met;
+  button.hidden = !cal.met;
+  button.disabled = !ready;
+  button.textContent = locked ? '已锁定' : input.value !== cal.met ? '校正并锁定' : '确认并锁定';
+  $('bond-met-info').textContent = locked
+    ? (cal.met_corrected ? '初识日期已校正并锁定。' : '初识日期已确认并锁定。') + '此后不能更改。'
+    : cal.met ? '取自主人第一次 QQ 聊天。若日期有误，请在确认前校正。只能确认一次，锁定后无法更改。'
+    : '主人首次发来 QQ 消息后，自动记录初识日期。网页试聊不计入。';
+}
+
+function renderBond(life) {
+  const cal = life.companion;
+  const form = $('bond-form');
+  if (!form || !cal) return;
+  $('bond-together').textContent = cal.together_day ? '第 ' + cal.together_day + ' 天' : '等待初次见面';
+  renderFirstMeeting(cal);
+  $('bond-met').textContent = cal.met
+    ? cal.met + (cal.met_locked ? ' · 已锁定' : ' · 待确认') : '从主人第一次聊天算起';
+  $('bond-age').textContent = cal.age_years
+    ? cal.age_years + ' 周岁' : '第 ' + cal.deployment_day + ' 天';
+  $('bond-deployed').textContent = (cal.estimated ? '约 ' : '') + cal.deployed + ' 上线'
+    + (cal.age_years ? ' · 已过 ' + cal.age_days + ' 天' : '');
+  const sharing = life.sharing || {};
+  $('bond-sharing').hidden = !life.group_bound;
+  $('bond-sharing').disabled = !life.group_bound;
+  $('bond-settings-label').textContent = life.group_bound ? '日期与会话设置' : '陪伴日期设置';
+  const inbound = sharing.group_memory_to_private || sharing.group_mood_to_private;
+  const outbound = sharing.private_memory_to_group || sharing.private_mood_to_group;
+  $('bond-bridge-badge').textContent = !life.group_bound ? '仅私聊'
+    : inbound && outbound ? '双向分享' : inbound ? '群聊 → 私聊' : outbound ? '私聊 → 群聊' : '互相独立';
+  $('bond-bound-info').textContent = life.strict_tos_mode
+    ? (life.group_owner_bound ? '严格模式只响应主人在群里的 @，看不到普通群消息。' : '严格模式还需绑定群内主人身份，才能响应群里的 @。')
+    : '只处理绑定群里收到的 @，看不到普通群消息。';
+  if (form.dataset.dirty !== 'true') {
+    for (const input of form.elements) {
+      if (input.type === 'checkbox') input.checked = !!sharing[input.name];
+      if (input.name === 'deployed_override') {
+        input.max = cal.today;
+        input.value = cal[input.name] || '';
+      }
+    }
+    $('btn-bond-save').disabled = true;
+  }
+  updateBondGuide();
+}
+
+async function saveBondSettings(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const btn = $('btn-bond-save');
+  const payload = { dates: {}, sharing: {} };
+  for (const input of form.elements) {
+    if (input.type === 'checkbox') payload.sharing[input.name] = input.checked;
+    if (input.name === 'deployed_override') payload.dates.deployed_override = input.value;
+  }
+  if ($('bond-sharing').disabled) delete payload.sharing;
+  btn.disabled = true;
+  try {
+    const res = await api('/api/life/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    delete form.dataset.dirty;
+    if (state.cognitionSnap) state.cognitionSnap.life = res.life;
+    renderLifePanel(res.life);
+    showToast(payload.sharing ? '上线日期与分享范围已保存' : '上线日期已保存', 'ok');
+  } catch (e) {
+    showToast(e.message || '保存陪伴设置失败', 'err');
+    btn.disabled = false;
+  }
+}
+
 function renderLifePanel(life) {
   if (!life || typeof life !== 'object') return;
   const v = life.vitals || {};
   const cur = life.current_slot || {};
+  renderBond(life);
   const pro = life.proactive || {};
 
   const placeName = life.bot_location || '驻地';
@@ -5162,7 +5351,7 @@ function renderLifePanel(life) {
     if (!mh.length) {
       mhEl.innerHTML = '<li class="life-mood-empty">聊几句或点上方按钮互动后，这里会记录大肥鱼每次心情波动的原因~</li>';
     } else {
-      const srcNames = { llm: 'AI 语境', rule: '关键词', interact: '控制台互动' };
+      const srcNames = { llm: '聊天语境', rule: '对话互动', interact: '控制台互动', group: '群聊影响', private: '私聊影响' };
       mhEl.innerHTML = mh.slice(0, 6).map((item) => {
         const dMood = Number(item.mood_delta || 0);
         const dSat = Number(item.satiety_delta || 0);
@@ -5234,14 +5423,27 @@ function renderLifePanel(life) {
     }
   }
 
+  const authorized = !!life.qq_push_authorized;
+  $('life-push-options').hidden = !authorized;
+  $('life-qq-limit').textContent = authorized
+    ? '当前部署声明有额外的 QQ 主动消息权限，实际能否发送以平台返回为准。'
+    : 'QQ 通用机器人已停止主动推送。大肥鱼会在回复私聊时分享近况，不会借用群消息给你发私信。';
+  const canVent = life.group_bound && !life.strict_tos_mode
+    && life.sharing?.group_memory_to_private && life.sharing?.group_mood_to_private;
+  $('life-proactive-hurt').disabled = !canVent;
+  $('life-proactive-hurt').checked = !!pro.group_hurt_enabled;
+  $('life-hurt-info').textContent = canVent
+    ? '只在群友明确针对大肥鱼时触发，和生活分享共用次数与免打扰设置。'
+    : '需要绑定群聊、能接收群友的 @，并允许群聊记忆和心情一起带入私聊。';
   if ($('life-proactive-enabled')) $('life-proactive-enabled').checked = !!pro.enabled;
   if ($('life-proactive-max')) $('life-proactive-max').value = String(pro.max_per_day ?? 1);
   if ($('life-proactive-idle')) $('life-proactive-idle').value = String(Math.round(Number(pro.min_idle_hours ?? 4)));
   if ($('life-quiet-start')) $('life-quiet-start').value = String(pro.quiet_start_hour ?? 9);
   if ($('life-quiet-end')) $('life-quiet-end').value = String(pro.quiet_end_hour ?? 17);
   if ($('life-proactive-badge')) {
-    $('life-proactive-badge').textContent = pro.enabled ? `已开启 · 今日 ${pro.sent_count || 0}/${pro.max_per_day || 1}` : '默认关闭';
-    $('life-proactive-badge').className = `badge ${pro.enabled ? 'ok' : ''}`;
+    const active = authorized && (pro.enabled || (canVent && pro.group_hurt_enabled));
+    $('life-proactive-badge').textContent = !authorized ? '仅聊天时回复' : active ? '已开启' : '已关闭';
+    $('life-proactive-badge').className = active ? 'badge ok' : 'badge';
   }
   if ($('life-proactive-status')) {
     if (pro.last_status === 'ok' && pro.last_sent_text) {
@@ -5249,7 +5451,7 @@ function renderLifePanel(life) {
     } else if (pro.last_status && pro.last_status.startsWith('fallback:')) {
       $('life-proactive-status').textContent = `上次主动推送已自动降级为被动聊天（${pro.last_status.slice(9)}）`;
     } else {
-      $('life-proactive-status').textContent = '默认关闭；按主人所在时区自动避开免打扰时段，无主动权限时自动降级。';
+      $('life-proactive-status').textContent = '两项默认关闭，按主人时区避开免打扰。';
     }
   }
 }
@@ -5292,7 +5494,8 @@ async function rerollLifeSchedule(useLlm) {
     });
     if (res.cognition) renderCognition(res.cognition);
     else if (res.life) renderLifePanel(res.life);
-    showToast(useLlm && res.enriched ? '大肥鱼已写好今天的专属生活趣事啦！' : '已换一份新的今日生活时间轴', 'ok');
+    if (useLlm && !res.enriched) showToast('AI 暂时未能写入，已换用本地日程。', 'warn');
+    else showToast(res.enriched ? '今天的趣事已写好' : '已更新今天的日程', 'ok');
     petReact('life_reroll', { targetEl: btn });
   } catch (e) {
     showToast(`刷新日程失败：${e.message}`, 'err');
@@ -5304,14 +5507,15 @@ async function rerollLifeSchedule(useLlm) {
   }
 }
 
-async function saveLifeSettings() {
-  const btn = $('btn-life-save-settings');
+async function saveLifeSettings(event) {
+  const toggle = event?.currentTarget?.id === 'life-enabled';
+  const btn = $(toggle ? 'life-enabled' : 'btn-life-save-settings');
   if (btn) btn.disabled = true;
   try {
-    const payload = {
-      enabled: !!$('life-enabled')?.checked,
+    const payload = toggle ? { enabled: !!$('life-enabled')?.checked } : {
       proactive: {
         enabled: !!$('life-proactive-enabled')?.checked,
+        group_hurt_enabled: !!$('life-proactive-hurt')?.checked,
         max_per_day: Number($('life-proactive-max')?.value || 1),
         min_idle_hours: Number($('life-proactive-idle')?.value || 4),
         quiet_start_hour: Number($('life-quiet-start')?.value ?? 9),
@@ -5325,8 +5529,9 @@ async function saveLifeSettings() {
     });
     if (res.cognition) renderCognition(res.cognition);
     else if (res.life) renderLifePanel(res.life);
-    showToast('大肥鱼生活与主动搭话设置已保存', 'ok');
+    showToast(toggle ? '生活引擎设置已更新' : '私聊搭话设置已保存', 'ok');
   } catch (e) {
+    if (toggle) btn.checked = !btn.checked;
     showToast(`保存生活设置失败：${e.message}`, 'err');
   } finally {
     if (btn) btn.disabled = false;

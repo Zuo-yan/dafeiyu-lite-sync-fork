@@ -210,6 +210,7 @@ class MemoryBackupTests(unittest.TestCase):
 
                     # 3) 通过 multipart 上传 .json.gz 导入新记忆并验证自动生成 pre_restore 保护快照
                     new_bundle = json.loads(exported_bytes.decode("utf-8"))
+                    new_bundle.pop("sha256")  # 手工编辑的无校验和导入包，带旧校验和的篡改文件应被拒绝。
                     new_bundle["memories"].append(
                         {
                             "scope_key": "private:owner",

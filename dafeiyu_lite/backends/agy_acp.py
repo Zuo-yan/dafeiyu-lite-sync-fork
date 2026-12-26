@@ -514,14 +514,9 @@ class AgyAcpBackend(LLMBackend):
         cur_model = self._session_models.get(scope_key) or ""
         if cur_model != chosen_model or meta.model_id != chosen_model:
             # 同模型家族仅调节思考强度档位（如 Low ⇄ Medium ⇄ High）时允许复用热窗，通过 session/set_model 原地热切
-            def _base_family(mid: str) -> str:
-                low = (mid or "").strip().lower()
-                for suf in ("-low", "-medium", "-high", "-xhigh", "-max"):
-                    if low.endswith(suf) and len(low) > len(suf):
-                        return low[: -len(suf)]
-                return low
+            from ..dynamic_router import same_model_family
 
-            if not cur_model or _base_family(cur_model) != _base_family(chosen_model):
+            if not (same_model_family(cur_model, chosen_model) and same_model_family(meta.model_id, chosen_model)):
                 return False
         if not persona_hash or meta.persona_hash != persona_hash:
             return False
@@ -605,7 +600,7 @@ class AgyAcpBackend(LLMBackend):
         if can_reuse:
             sid = self._sessions[scope_key]
             if self._session_models.get(scope_key) != chosen_model:
-                if is_excluded_model(chosen_model):
+                if is_excluded_model(chosen_model, self.model_catalog.get(chosen_model, "")):
                     raise ValueError(f"模型 {chosen_model} 为 Orchestrator 调度模型，已禁用")
                 if self.model_catalog and chosen_model not in self.model_catalog:
                     raise ValueError(f"当前 Antigravity ACP 账号未提供模型 {chosen_model}")

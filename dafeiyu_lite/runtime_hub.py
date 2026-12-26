@@ -7,11 +7,12 @@ import base64
 import datetime
 import logging
 import os
+import re
 import secrets
 import statistics
 import time
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
 from zoneinfo import ZoneInfo
@@ -22,6 +23,11 @@ from .api_secrets import ApiSecretStore, VALID_GEMINI_PROVIDERS
 from .backends import AgyAcpBackend, CodexAppServerBackend, LLMBackend, ReplyRequest
 from .backends.agy_acp import filter_and_sort_models, is_excluded_model, pool_key_for_model
 from .cognition import OwnerCognitionManager
+from .companionship import (
+    BRIDGE_KEYS, bound_scopes, calendar_note, calendar_snapshot, confirm_meeting, group_pair, initialize_dates,
+    owner_in_scope, peer_context, peer_route, qq_push_authorized, record_meeting, update_dates, validate_settings_dates,
+)
+from .memory_cues import clean_tags, explicit_memory, has_new_detail, memory_document, safe_detail
 from .life_engine import DafeiyuLifeEngine
 from .memory_backup import (
     MemoryBackupManager,
@@ -57,7 +63,7 @@ from .special_days import (
 )
 from .sticker_seed import seed_stickers_from_manifest
 from .stickers import STICKERS
-from .storage import EpisodeRecord, LiteStore, MAX_MYTHOS_PER_SCOPE, StickerRecord
+from .storage import EpisodeRecord, LiteStore, MAX_MYTHOS_PER_SCOPE, StickerRecord, detail_query
 
 logger = logging.getLogger(__name__)
 
@@ -128,6 +134,8 @@ class RuntimeHub:
             default_bot_timezone=self.config.bot_timezone,
         )
         self.life = DafeiyuLifeEngine(self.config.life_state_path)
+        initialize_dates(self.store, self.get_user_now()[0])
+        self._prompt_scopes: dict[str, str] = {}
         self.memory_backup = MemoryBackupManager(
             self.config.memory_backup_dir,
             max_auto_keep=int(self.config.memory_auto_backup_keep),
@@ -310,13 +318,13 @@ class RuntimeHub:
                     await asyncio.sleep(120.0)
                     if not self._started or self.limiter.lock.locked() or self._lifecycle_lock.locked():
                         continue
-                    if self.config.backend != "agy_acp":
-                        continue
-                    await self._run_lifecycle_tick()
+                    try:
+                        await self._run_lifecycle_tick()
+                    except Exception as err:
+                        # 一次异常不应关闭后续每日备份、生活更新与记忆维护。
+                        logger.warning("后台巡检本轮跳过: %s", type(err).__name__)
             except asyncio.CancelledError:
                 raise
-            except Exception as err:
-                logger.warning("后台窗口生命周期巡检异常（已忽略）: %s", err)
             finally:
                 self._lifecycle_task = None
 
@@ -334,7 +342,12 @@ class RuntimeHub:
         max_age_sec = max(1, int(self.config.window_max_age_hours)) * 3600.0
         idle_sec = max(1, int(self.config.compact_idle_minutes)) * 60.0
         async with self._lifecycle_lock:
-            for sc in self.store.list_scopes():
+            if not self._started or self.limiter.lock.locked():
+                return
+            await asyncio.to_thread(self.store.backfill_turn_details)
+            # 跨后端通用任务不依赖 ACP 的窗口、额度和压缩策略。
+            scopes = self.store.list_scopes() if self.config.backend == "agy_acp" else ()
+            for sc in scopes:
                 if not self._started or self.limiter.lock.locked():
                     return
                 sk = str(sc.get("scope_key") or "").strip()
@@ -383,12 +396,12 @@ class RuntimeHub:
                     if await self._maybe_auto_classify_scope(sk, now_ts=ts, latest_turn_ts=latest_turn_ts):
                         continue
                 except Exception as err:
-                    logger.warning("作用域 %s 生命周期维护跳过: %s", sk, err)
+                    logger.warning("会话生命周期维护跳过: %s", type(err).__name__)
 
             # 5) 定期空闲自动刷新「大肥鱼对你的印象」手账
             if self._started and not self.limiter.lock.locked() and self.cognition.is_impression_due(now=ts):
                 try:
-                    if self._collect_impression_sources()[0] or self._collect_impression_sources()[1]:
+                    if any(self._collect_impression_sources()):
                         await self._generate_cognition_impression_unlocked()
                 except Exception as err:
                     logger.warning("后台自动刷新大肥鱼印象跳过: %s", err)
@@ -398,7 +411,7 @@ class RuntimeHub:
                 try:
                     lkw = self._life_context_kwargs()
                     self.life.tick(**lkw)
-                    if not self.limiter.lock.locked() and self.life.needs_daily_llm_enrichment(bot_tz=lkw["bot_tz"]):
+                    if not self.limiter.lock.locked() and self.life.claim_daily_enrichment(bot_tz=lkw["bot_tz"]):
                         await self._enrich_life_schedule_unlocked()
                 except Exception as err:
                     logger.warning("后台推进大肥鱼生活日程跳过: %s", err)
@@ -411,9 +424,8 @@ class RuntimeHub:
             ):
                 try:
                     self.memory_backup.set_max_auto_keep(int(self.config.memory_auto_backup_keep))
-                    self.memory_backup.create_snapshot(
-                        self.store,
-                        kind="auto",
+                    await asyncio.to_thread(
+                        self.memory_backup.create_snapshot, self.store, kind="auto",
                         include_turns=False,
                         tz_name=self.config.user_timezone,
                     )
@@ -491,7 +503,7 @@ class RuntimeHub:
             except asyncio.CancelledError:
                 raise
             except Exception as err:
-                logger.warning("异步窗口压缩跳过 (%s): %s", scope_key, err)
+                logger.warning("异步窗口压缩跳过: %s", type(err).__name__)
             finally:
                 self._compact_pending_tasks.pop(scope_key, None)
 
@@ -565,23 +577,53 @@ class RuntimeHub:
         target_scope: str = "",
         restore_turns: bool = False,
     ) -> dict:
-        # 任何导入/还原前先自动拍一份应急快照，确保误操作可随时回退
-        pre_snap = self.memory_backup.create_snapshot(
-            self.store,
-            kind="pre_restore",
-            include_turns=False,
-            tz_name=self.config.user_timezone,
-        )
+        # 先校验模式和目标会话。无效导入不能挤掉真正用于回退的快照。
+        pre_snap = {}
+
+        def save_rollback() -> None:
+            nonlocal pre_snap
+            pre_snap = self.memory_backup.create_snapshot(
+                self.store, kind="pre_restore",
+                include_turns=bool(restore_turns and payload.get("turns")),
+                tz_name=self.config.user_timezone,
+            )
+
         res = restore_memory_bundle(
             self.store,
             payload,
             mode=mode,
             target_scope=target_scope,
             restore_turns=restore_turns,
+            tz_name=self.config.user_timezone,
+            before_restore=save_rollback,
         )
+        if restore_turns and res.get("turns_imported"):
+            initialize_dates(self.store, self.get_user_now()[0])
+        self._prompt_scopes.clear()
+        if res["mode"] == "replace" and set(bound_scopes()).intersection(res["scopes_touched"]):
+            self.life.clear_group_hurt()
         res["pre_restore_backup"] = pre_snap.get("name", "")
-        self.schedule_vector_sync(delay_sec=1.0)
         return res
+
+    async def restore_memories(
+        self, source: str | bytes, *, mode: str, target_scope: str, restore_turns: bool,
+    ) -> dict:
+        """上传和快照恢复共用一个写入边界，防止旧摘要或向量在替换后写回。"""
+        restore = self.import_memories_from_bytes if isinstance(source, bytes) else self.restore_memory_from_snapshot
+        # 向量补算可能等待外部请求，先等它完成再短暂占用聊天锁。
+        async with self._vector_sync_lock, self.limiter.lock, self._lifecycle_lock:
+            task = asyncio.create_task(asyncio.to_thread(
+                restore, source, mode=mode, target_scope=target_scope, restore_turns=restore_turns,
+            ))
+            try:
+                return await asyncio.shield(task)
+            except asyncio.CancelledError:
+                # 断开网页不能终止已开始的 SQLite 线程，等它提交或回滚后再放行其他写入。
+                await task
+                raise
+            finally:
+                if task.done() and not task.cancelled() and task.exception() is None:
+                    self.schedule_vector_sync(delay_sec=1.0)
 
     def import_memories_from_bytes(
         self,
@@ -748,7 +790,8 @@ class RuntimeHub:
                 sk = str(sc.get("scope_key") or "").strip()
                 if not sk:
                     continue
-                episodes_created += self.store.sync_turn_episodes(
+                episodes_created += await asyncio.to_thread(
+                    self.store.sync_turn_episodes,
                     sk,
                     topic_gap_sec=self.config.turn_topic_gap_sec,
                     exclude_recent_turns=self.config.max_turns,
@@ -1000,8 +1043,14 @@ class RuntimeHub:
         return True, "已放开白名单群内群友 @"
 
     def update_guardrails(self, payload: dict) -> dict:
+        decision_model = str(payload.get("decision_model") or "").strip()
+        if (decision_model and decision_model != self.config.decision_model
+                and not re.fullmatch(r"gemini-decision-[a-zA-Z0-9.-]{1,60}", decision_model)):
+            raise ValueError("请填写决策模型名称，例如 gemini-decision-1")
         if "strict_tos_mode" in payload:
             self.config.strict_tos_mode = bool(payload["strict_tos_mode"])
+            if self.config.strict_tos_mode:
+                self.life.clear_group_hurt()
         if "max_requests_per_hour" in payload:
             val = clamp_setting("max_requests_per_hour", int(payload["max_requests_per_hour"]))
             self.config.max_requests_per_hour = val
@@ -1020,7 +1069,9 @@ class RuntimeHub:
         if "model_cooldown_sec" in payload:
             self.config.model_cooldown_sec = clamp_setting("model_cooldown_sec", int(payload["model_cooldown_sec"]))
         if "owner_name" in payload:
-            self.config.owner_name = str(payload.get("owner_name") or "").strip()[:40] or "主人"
+            name = str(payload.get("owner_name") or "").strip()[:40]
+            self.cognition.update_profile({"owner": {"nickname": name}})
+            self.config.owner_name = name or os.getenv("DAFEIYU_OWNER_NAME", "").strip()[:40] or "主人"
         if "bot_location_label" in payload:
             val = str(payload.get("bot_location_label") or "").strip()
             if not val:
@@ -1042,10 +1093,9 @@ class RuntimeHub:
             self.config.post_review_mode = mode
         if "decision_enabled" in payload:
             self.config.decision_enabled = bool(payload["decision_enabled"])
-        if "decision_model" in payload:
-            val = str(payload.get("decision_model") or "").strip()
-            if val:
-                self.config.decision_model = val[:80]
+        if decision_model and decision_model != self.config.decision_model:
+            self.config.decision_model = decision_model
+            self.decision_breaker.record_success()
         if "decision_memory_rerank" in payload:
             self.config.decision_memory_rerank = bool(payload["decision_memory_rerank"])
         for field_name in ("decision_rewrite_threshold", "web_search_threshold"):
@@ -1103,6 +1153,7 @@ class RuntimeHub:
             bot_location=self.config.bot_location_label,
             bot_timezone=self.config.bot_timezone,
         )
+        self._prompt_scopes.clear()
         return self.get_guardrails()
 
     # ---------- 主人认知、性格调教、双渠道地图与手账印象 ----------
@@ -1131,33 +1182,34 @@ class RuntimeHub:
             "bot": snap.get("bot"),
         }
 
-    def _collect_impression_sources(self) -> tuple[list, list]:
+    def console_scopes(self) -> list[dict]:
+        """新部署尚未聊天时也让配置落入已绑定的会话，私聊优先。"""
         scopes = self.store.list_scopes()
-        # 优先主人私聊作用域，其次主群聊作用域
-        ordered_scopes = sorted(
-            scopes,
-            key=lambda s: (0 if str(s.get("scope_key") or "").startswith("private:") else 1, -int(s.get("turn_count") or 0)),
-        )
-        mems = []
-        turns = []
-        for sc in ordered_scopes[:3]:
-            sk = str(sc.get("scope_key") or "").strip()
-            if not sk:
-                continue
-            if len(mems) < 28:
-                pinned = self.store.list_pinned_memories(sk, limit=12)
-                active = self.store.list_memories(sk)[:24]
-                seen = {m.id for m in mems}
-                for m in [*pinned, *active]:
-                    if m.id not in seen and len(mems) < 28:
-                        mems.append(m)
-                        seen.add(m.id)
-            if len(turns) < 16:
-                recent = self.store.recent_turns(sk, limit=12)
-                for t in recent:
-                    turns.append(t)
-        turns.sort(key=lambda x: x.created_at)
-        return mems, turns[-16:]
+        private, group = bound_scopes()
+        keys = {sc["scope_key"] for sc in scopes}
+        for key in (private, group):
+            if key and key not in keys:
+                scopes.append({"scope_key": key, "memories": 0, "turns": 0,
+                               "learned_memories": 0, "latest_at": 0})
+        if private:
+            scopes.sort(key=lambda sc: sc["scope_key"] != private)
+        return scopes
+
+    def _collect_impression_sources(self) -> tuple[list, list]:
+        # 长期印象可能被再次注入主人私聊。群友、试聊和旧账号不能经这条旁路变成主人画像。
+        private, _ = bound_scopes()
+        if not private:
+            candidates = [sc["scope_key"] for sc in self.store.list_scopes()
+                          if sc["scope_key"].startswith("private:") and sc["scope_key"] != "private:sandbox"]
+            if len(candidates) != 1:
+                return [], []
+            private = candidates[0]
+        pinned = self.store.list_pinned_memories(private, limit=12)
+        active = self.store.list_memories(private, status="active")[:24]
+        mems = list({m.id: m for m in [*pinned, *active] if safe_detail(m.content)}.values())[:28]
+        turns = [t for t in self.store.recent_turns(private, limit=16)
+                 if not t.exclude_recall and t.sender_id != "webui_owner" and safe_detail(t.content)]
+        return mems, turns
 
     def get_owner_display_name(self) -> str:
         """返回动态配置的主人显示名（优先「认知与印象」昵称，其次环境变量/settings，默认「主人」）。"""
@@ -1182,6 +1234,14 @@ class RuntimeHub:
             "bot_weather": str(w_snap.get("bot_weather") or ""),
         }
 
+    def _prompt_location(self, scope_type: str) -> str:
+        if scope_type == "group":
+            owner = self.cognition.get_profile().get("owner") or {}
+            if owner.get("group_location_visibility") == "hidden":
+                return "各自所在地"
+            return self.cognition.get_public_user_location()
+        return self.config.user_location_label
+
     def _build_cognition_and_life_note(
         self,
         *,
@@ -1189,11 +1249,13 @@ class RuntimeHub:
         is_owner: bool,
         user_text: str = "",
         now_utc: datetime.datetime | None = None,
+        life_view: DafeiyuLifeEngine | None = None,
     ) -> str:
         cog_note = self.cognition.build_prompt_note(scope_type=scope_type, is_owner=is_owner)
         tuning = (self.cognition.get_profile().get("tuning") or {})
         life_inf = str(tuning.get("life_influence") or "gentle")
-        life_note = self.life.build_prompt_note(
+        view = life_view or self.life.conversation_view(group="group:preview" if scope_type == "group" else "")
+        life_note = view.build_prompt_note(
             life_influence=life_inf,
             tuning=tuning,
             scope_type=scope_type,
@@ -1202,33 +1264,73 @@ class RuntimeHub:
             now_utc=now_utc,
             **self._life_context_kwargs(),
         )
+        if life_note:
+            cal = calendar_snapshot(self.store, self.get_user_now(now_utc)[0].date())
+            life_note += "\n" + calendar_note(cal, private_owner=scope_type == "private" and is_owner)
         parts = [p.strip() for p in (cog_note, life_note) if p and p.strip()]
         return "\n".join(parts)
 
     def get_life_snapshot(self, *, now_utc: datetime.datetime | None = None) -> dict:
-        return self.life.tick(now_utc=now_utc, **self._life_context_kwargs())
+        snap = self.life.tick(now_utc=now_utc, **self._life_context_kwargs())
+        snap["companion"] = calendar_snapshot(self.store, self.get_user_now(now_utc)[0].date())
+        snap["sharing"] = {k: getattr(self.config, k) for k in BRIDGE_KEYS}
+        snap["group_bound"] = all(bound_scopes())
+        snap["group_owner_bound"] = bool(os.getenv("QQ_OWNER_GROUP_OPENID", "").strip())
+        snap["strict_tos_mode"] = self.config.strict_tos_mode
+        snap["qq_push_authorized"] = qq_push_authorized()
+        return snap
 
     def interact_with_life(self, action: str) -> dict:
         res = self.life.apply_interaction(action, **self._life_context_kwargs())
         res["cognition"] = self.get_cognition_snapshot()
+        res["life"] = res["cognition"]["life"]
         return res
 
     async def reroll_life_schedule(self, *, use_llm: bool = False) -> dict:
-        snap = self.life.reroll_today_schedule(**self._life_context_kwargs())
+        self.life.reroll_today_schedule(**self._life_context_kwargs())
         enriched = False
         if use_llm:
             async with self.limiter.lock:
                 enriched = await self._enrich_life_schedule_unlocked()
-            snap = self.get_life_snapshot()
-        return {"ok": True, "enriched": enriched, "life": snap, "cognition": self.get_cognition_snapshot()}
+        cognition = self.get_cognition_snapshot()
+        return {"ok": True, "enriched": enriched, "life": cognition["life"], "cognition": cognition}
+
+    def confirm_first_meeting(self, payload: dict) -> dict:
+        if not isinstance(payload, dict) or payload.get("confirm") is not True:
+            raise ValueError("请明确确认初识日期，确认后无法更改")
+        confirm_meeting(self.store, observed=payload.get("observed"), chosen=payload.get("chosen"),
+                        today=self.get_user_now()[0].date())
+        self._prompt_scopes.pop(bound_scopes()[0], None)
+        return {"ok": True, "life": self.get_life_snapshot()}
 
     def update_life_settings(self, payload: dict) -> dict:
+        if not isinstance(payload, dict):
+            raise ValueError("生活设置格式不正确")
+        sharing = payload.get("sharing", {})
+        if (not isinstance(sharing, dict) or set(sharing) - set(BRIDGE_KEYS)
+                or any(type(v) is not bool for v in sharing.values())):
+            raise ValueError("请选择有效的会话互通开关")
+        today = self.get_user_now()[0].date()
+        if "dates" in payload:
+            validate_settings_dates(payload["dates"], today)
         self.life.update_settings(payload)
-        return {"ok": True, "life": self.get_life_snapshot(), "cognition": self.get_cognition_snapshot()}
+        if "dates" in payload:
+            update_dates(self.store, payload["dates"], today)
+        if sharing:
+            for k, v in sharing.items():
+                setattr(self.config, k, v)
+            self.config.save_persisted_settings()
+            if not group_pair(self.config):
+                self.life.clear_group_hurt()
+        self._prompt_scopes.clear()
+        cognition = self.get_cognition_snapshot()
+        return {"ok": True, "life": cognition["life"], "cognition": cognition}
 
     async def _enrich_life_schedule_unlocked(self) -> bool:
         lkw = self._life_context_kwargs()
         snap = self.life.tick(**lkw)
+        if not self.life.is_enabled():
+            return False
         day_key = snap["day_key"]
         slots = [
             f"- {it['slot_id']}（{it['time_range']} {it['title']}）"
@@ -1237,7 +1339,7 @@ class RuntimeHub:
         ]
         prompt = (
             "你是住在「" + snap["bot_location"] + "」的大肥鱼（蓝色小鲸鱼娘，性格可爱嘴硬心软、贪吃大白饭和零食、像真实异地熟人一样生动过日子）。\n"
-            f"今天是当地 {day_key}，当地天气：{snap['bot_weather'] or '晴朗微风'}。\n"
+            f"今天是当地 {day_key}，当地天气：{snap['bot_weather'] or '暂无实况，不编造天气'}。\n"
             + (f"昨天小记：{snap['yesterday_summary']}\n" if snap.get("yesterday_summary") else "")
             + f"请结合「{snap['bot_location']}」当地的风土街景与天气，为今天的以下时段编排具体、有烟火气、绝不雷同的生活日常与好玩小趣事（可以包含散步、咖啡店、买菜做大白饭、偶遇小动物、看番打游戏、听歌、逛小店等真实感画面，口语自然不要写动作括号）：\n"
             + "\n".join(slots)
@@ -1253,22 +1355,14 @@ class RuntimeHub:
             "required": ["dream_note", "slots"],
         }
         try:
-            res = await self.backend.generate(
-                ReplyRequest(
-                    scope_key="system:life_daily",
-                    prompt_text=prompt,
-                    schema=schema,
-                    allow_memory=False,
-                    allow_sticker_hint=False,
-                    timeout_sec=min(45.0, float(self.config.request_timeout_sec)),
-                )
+            raw, _, _, _ = await self.backend.complete_text(
+                scope_key="system:life_daily", prompt_text=prompt, schema=schema,
+                timeout_sec=min(45.0, float(self.config.request_timeout_sec)), reset_scope=True,
             )
-            raw = (res.raw_text or res.reply or "").strip()
-            m_start = raw.find("{")
-            if m_start < 0:
-                return False
-            parsed, _ = json.JSONDecoder().raw_decode(raw, m_start)
-            if not isinstance(parsed, dict):
+            parsed = _extract_json_object(raw)
+            fresh = self._life_context_kwargs()
+            if (not self.life.is_enabled() or any(fresh[k] != lkw[k] for k in ("bot_location", "bot_tz"))
+                    or self.life.tick(**fresh)["day_key"] != day_key):
                 return False
             slot_updates = parsed.get("slots") if isinstance(parsed.get("slots"), dict) else {}
             dream_note = str(parsed.get("dream_note") or "").strip()
@@ -1283,6 +1377,8 @@ class RuntimeHub:
 
     async def generate_proactive_life_message(self, candidate: dict) -> str:
         """为克制主动私聊生成 1 句自然口语化的驻地日常分享。"""
+        if candidate.get("slot_id") == "group_hurt":
+            return candidate["text"]
         snap = candidate["snapshot"]
         cur = snap["current_slot"]
         place = snap.get("bot_location") or "这边"
@@ -1290,7 +1386,7 @@ class RuntimeHub:
         prompt = (
             self.get_persona()
             + "\n\n## 当前任务：给主人私聊发 1 句简短自然的日常分享\n"
-            f"- 你此刻在 {snap['bot_location']}（当地 {snap['bot_clock_hm']}），天气：{snap['bot_weather'] or '挺舒服'}\n"
+            f"- 你此刻在 {snap['bot_location']}（当地 {snap['bot_clock_hm']}），天气：{snap['bot_weather'] or '未获取'}\n"
             f"- 此刻在做的事：{cur['activity']}\n"
             f"- 刚遇到的小趣事：{cur.get('story') or '一切安好'}\n"
             f"- 当前心情：{snap['mood_label']}\n"
@@ -1298,17 +1394,12 @@ class RuntimeHub:
         )
         try:
             async with self.limiter.lock:
-                res = await self.backend.generate(
-                    ReplyRequest(
-                        scope_key="system:life_proactive",
-                        prompt_text=prompt,
-                        schema={"type": "object", "properties": {"reply": {"type": "string"}}, "required": ["reply"]},
-                        allow_memory=False,
-                        allow_sticker_hint=False,
-                        timeout_sec=min(30.0, float(self.config.request_timeout_sec)),
-                    )
+                raw, _, _, _ = await self.backend.complete_text(
+                    scope_key="system:life_proactive", prompt_text=prompt, reset_scope=True,
+                    schema={"type": "object", "properties": {"reply": {"type": "string"}}, "required": ["reply"]},
+                    timeout_sec=min(30.0, float(self.config.request_timeout_sec)),
                 )
-            text = (res.reply or "").strip()
+            text = str(_extract_json_object(raw).get("reply") or "").strip()
             if text:
                 return text[:140]
         except Exception as err:
@@ -1345,9 +1436,11 @@ class RuntimeHub:
             payload["bot"]["timezone"] = validate_timezone(str(payload["bot"]["timezone"]))
 
         prof = self.cognition.update_profile(payload)
+        self._prompt_scopes.clear()
         # 同步主人昵称、公开城市与双地时区到 config（绝不将详细门牌写入公开 user_location_label）
         if isinstance(payload.get("owner"), dict) and "nickname" in payload["owner"]:
-            self.config.owner_name = str(prof["owner"].get("nickname") or "").strip()[:40] or "主人"
+            self.config.owner_name = (str(prof["owner"].get("nickname") or "").strip()[:40]
+                                      or os.getenv("DAFEIYU_OWNER_NAME", "").strip()[:40] or "主人")
         pub_loc = self.cognition.get_public_user_location()
         if pub_loc:
             self.config.user_location_label = pub_loc[:80]
@@ -1621,6 +1714,7 @@ class RuntimeHub:
             "today_special_days": [d.to_dict() for d in today_days],
             "upcoming_days": upcoming[:8],
             "custom_days": [d.to_dict() for d in all_custom],
+            "qq_push_authorized": qq_push_authorized(),
             "proactive_festival_enabled": self.config.proactive_festival_enabled,
             "proactive_festival_hour": self.config.proactive_festival_hour,
             "proactive_states": proactive_states,
@@ -1647,7 +1741,7 @@ class RuntimeHub:
         spacetime_note = build_spacetime_note(
             bot_location=self.config.bot_location_label,
             bot_tz=self.config.bot_timezone,
-            user_location=self.config.user_location_label,
+            user_location=self._prompt_location(scope_type),
             user_tz=self.config.user_timezone,
             custom_special_days=special_days,
             scope_key=scope_key,
@@ -1683,11 +1777,11 @@ class RuntimeHub:
                     if cleaned.startswith("{"):
                         from .persona import parse_model_output
                         parsed = parse_model_output(cleaned, valid_stickers=())
-                        cleaned = (parsed.get("reply") or "").strip()
+                        cleaned = (parsed[0] or "").strip()
                     if cleaned and len(cleaned) <= 280:
                         return cleaned
         except Exception as err:
-            logger.warning("主动节日祝福生成降级到默认模板 (%s): %s", scope_key, err)
+            logger.warning("主动节日祝福生成降级到默认模板: %s", type(err).__name__)
         return fallback_text
 
     def get_guardrails(self) -> dict:
@@ -1736,6 +1830,7 @@ class RuntimeHub:
             "consolidate_min_chars": self.config.consolidate_min_chars,
             "consolidate_min_delta": self.config.consolidate_min_delta,
             "consolidation_model": self.config.consolidation_model,
+            "qq_push_authorized": qq_push_authorized(),
             "proactive_festival_enabled": self.config.proactive_festival_enabled,
             "proactive_festival_hour": self.config.proactive_festival_hour,
         }
@@ -1952,9 +2047,9 @@ class RuntimeHub:
         raw_chain: list[str] = []
         for mid in (primary, base_primary, self.config.fallback_model_1, self.config.fallback_model_2):
             m = (mid or "").strip()
-            if not m or is_excluded_model(m) or m in raw_chain:
+            if not m or is_excluded_model(m, catalog.get(m, "")) or m in raw_chain:
                 continue
-            if catalog and m not in catalog and m != primary:
+            if catalog and m not in catalog:
                 continue
             raw_chain.append(m)
 
@@ -1972,20 +2067,24 @@ class RuntimeHub:
             healthy_models.append(mid)
 
         # 不再强制按 10% 熔断阻断对话：若某池 0% 则优先尝试有余量的池子，全部 0% 时仍保留候选兜底
-        ordered_pool = healthy_models + depleted_models
-        if not ordered_pool:
-            ordered_pool = [primary]
+        if not healthy_models and not depleted_models:
+            if catalog:
+                raise ValueError("路由配置中的模型均不在可用目录，请重新选择主模型")
+            if is_excluded_model(primary):
+                raise ValueError("调度模型不能用于聊天")
+            healthy_models = [primary]
 
         ready: list[str] = []
         cooling: list[str] = []
-        for mid in ordered_pool:
+        for mid in healthy_models:
             if mid in self._model_cooldowns:
                 _, reason = self._model_cooldowns[mid]
                 skip_reasons[mid] = f"短熔断冷却中({reason})"
                 cooling.append(mid)
             else:
                 ready.append(mid)
-        return (ready + cooling), skip_reasons
+        # 有余额的冷却模型也排在 0% 耗尽的模型之前。
+        return (ready + cooling + depleted_models), skip_reasons
 
     def _format_runtime_note(
         self,
@@ -2100,6 +2199,60 @@ class RuntimeHub:
                 continue
         return removed
 
+    def _recall_episodes(self, scope_key: str, query: str, query_vec, *, model: str, dim: int,
+                         oldest_recent_id: int | None) -> list[EpisodeRecord]:
+        if (not self.config.episode_recall_enabled or not oldest_recent_id or not safe_detail(query)
+                or not detail_query(query)):
+            return []
+        # 口述细节通过本地索引查，向量服务不可用时仍有回忆。两条来源合计最多 2 段。
+        details = self.store.search_turn_details(scope_key, query, before_id=oldest_recent_id, limit=2)
+        semantic = []
+        if query_vec is not None:
+            semantic = self.store.search_turn_episodes(
+                scope_key, query_vec, model=model, dim=dim, exclude_after_turn_id=oldest_recent_id,
+                min_score=self.config.episode_min_score, limit=2,
+            )
+        episodes = []
+        for ep in [*details[:1], *semantic, *details[1:]]:
+            if not safe_detail(ep.content) or any(ep.start_turn_id <= old.end_turn_id
+                                                 and ep.end_turn_id >= old.start_turn_id for old in episodes):
+                continue
+            episodes.append(ep)
+            if len(episodes) == 2:
+                break
+        return episodes
+
+    def _apply_chat_mood(self, view: DafeiyuLifeEngine, *, scope_key: str, sender_id: str, is_owner: bool,
+                         text: str, reply: str, mood_op: dict | None, peer, group: bool, preview: bool,
+                         pair: str, prior_turns: list, quoted: bool, hurt_note: str) -> dict:
+        if not self.life.is_enabled():
+            return {}
+        now = datetime.datetime.now(datetime.timezone.utc)
+        lkw = self._life_context_kwargs()
+        after = view.on_chat_interaction(user_text=text, assistant_reply=reply, is_owner=is_owner,
+                                         mood_op=mood_op, now_utc=now, **lkw)
+        if preview:
+            return after
+        event = after.get("chat_event")
+        if group:
+            self.life.save_group_view(scope_key, sender_id, view, now_ts=now.timestamp())
+            if peer.mood_scope and event:
+                self.life.absorb_chat_mood(event, from_group=True, owner_spoke=is_owner, now_utc=now, **lkw)
+            if pair and peer.mood_scope and not quoted:
+                prev = next((t.content for t in reversed(prior_turns) if t.role == "user"
+                             and t.sender_id != "webui_owner" and not t.image_note and not t.reply_to_msg_id
+                             and 0 <= now.timestamp() - t.created_at < 600 and safe_detail(t.content)), "")
+                self.life.observe_group_exchange(pair=pair, text=text, event=event, owner_spoke=is_owner,
+                                                 previous_text=prev, now_ts=now.timestamp())
+        else:
+            if peer.mood_scope and event:
+                other = self.life.conversation_view(group=peer.mood_scope)
+                other.absorb_chat_mood(event, from_group=False, owner_spoke=is_owner, now_utc=now, **lkw)
+                self.life.save_group_view(peer.mood_scope, "", other, now_ts=now.timestamp())
+            if pair and peer.memory_scope and (hurt_note or (event and event["mood_delta"] >= 4)):
+                self.life.clear_group_hurt()
+        return after
+
     async def chat_turn(
         self,
         *,
@@ -2120,6 +2273,9 @@ class RuntimeHub:
         persist_turns: bool = True,
     ) -> dict:
         """执行单轮合规检查、上下文组装、后端推理、表情包解析与记忆写入。"""
+        # 网页可借用真实会话作预览，但不能把模拟消息写回 QQ 的历史及记忆。
+        if channel == "webui_sandbox" and scope_key not in {"sandbox:group", "private:sandbox"}:
+            allow_memory = persist_turns = False
         try:
             async with self.limiter.lock:
                 def _record_failure(err: Exception) -> None:
@@ -2166,14 +2322,29 @@ class RuntimeHub:
                         healthy, snap = await self.backend.check_quota()
                     self.last_quota = snap
 
-                    if self.config.backend == "agy_acp" and self.config.model_routing_enabled:
-                        candidates_models, skip_reasons = self._build_candidate_models(snap)
-                    else:
-                        candidates_models, skip_reasons = [self.current_model_label()], {}
+                    candidates_models, skip_reasons = [self.current_model_label()], {}
 
                     persona_text = self.get_persona()
+                    preview = not persist_turns or channel not in {"qq_private", "qq_group"}
+                    verified_owner = not preview and owner_in_scope(
+                        channel=channel, scope_key=scope_key, sender_id=sender_id, is_owner=is_owner,
+                    )
+                    if verified_owner:
+                        record_meeting(self.store, self.get_user_now()[0].date())
+                    peer = peer_route(self.config, channel=channel, scope_key=scope_key, sender_id=sender_id,
+                                      is_owner=is_owner, persist=persist_turns)
+                    pair = group_pair(self.config)
+                    backend_scope = "sandbox:preview" if preview else scope_key
                     quoted_ref = self.store.lookup_ref(scope_key, ref_msg_id) if ref_msg_id else None
-                    recent_turns = self.store.recent_turns(scope_key, limit=self.config.max_turns)
+                    # 被要求不记的消息仅保留空引用以拦截重复投递。QQ 附带的引用原文也不能重新带回它。
+                    if quoted_ref and (not quoted_ref.content and not quoted_ref.image_note
+                                       or quoted_ref.content and not safe_detail(quoted_ref.content)):
+                        quoted_ref = None
+                        ref_raw_text = ""
+                    elif ref_raw_text and not safe_detail(ref_raw_text):
+                        ref_raw_text = ""
+                    recent_turns = [t for t in self.store.recent_turns(scope_key, limit=self.config.max_turns)
+                                    if not t.exclude_recall]
                     search_query = text + (" " + quoted_ref.content if quoted_ref else "")
                     pinned_memories = self.store.list_pinned_memories(scope_key, limit=12)
                     pinned_ids = {m.id for m in pinned_memories}
@@ -2200,43 +2371,19 @@ class RuntimeHub:
 
                     emb_model = self.embedding_client.model
                     emb_dim = self.embedding_client.dim
-                    if query_vec is not None:
-                        hybrid_cands, _vec_scores = self.store.hybrid_search_memories(
-                            scope_key,
-                            search_query,
-                            query_vec,
-                            model=emb_model,
-                            dim=emb_dim,
-                            limit=24,
-                            exclude_ids=pinned_ids,
-                            sender_label=sender_label,
-                            is_owner=is_owner,
-                        )
-                        fts_recalled = hybrid_cands[: self.config.top_k_memories]
-                    else:
-                        hybrid_cands = []
-                        fts_recalled = self.store.search_memories(
-                            scope_key,
-                            search_query,
-                            limit=self.config.top_k_memories,
-                            exclude_ids=pinned_ids,
-                        )
-
-                    # L3 历史情景切片检索（严格排除近期轮次，高相似度才注入）
-                    recalled_episodes: list[EpisodeRecord] = []
-                    if query_vec is not None and self.config.episode_recall_enabled:
-                        oldest_recent_id = self.store.oldest_recent_turn_id(
-                            scope_key, limit=self.config.max_turns
-                        )
-                        recalled_episodes = self.store.search_turn_episodes(
-                            scope_key,
-                            query_vec,
-                            model=emb_model,
-                            dim=emb_dim,
-                            exclude_after_turn_id=oldest_recent_id,
-                            min_score=self.config.episode_min_score,
-                            limit=2,
-                        )
+                    cues = detail_query(search_query)
+                    hybrid_cands, _vec_scores = await asyncio.to_thread(
+                        self.store.hybrid_search_memories,
+                        scope_key, cues, query_vec if cues or images else None, model=emb_model, dim=emb_dim,
+                        limit=24, exclude_ids=pinned_ids, sender_label=sender_label, is_owner=is_owner,
+                        include_fallback=False,
+                    )
+                    fts_recalled = hybrid_cands[: self.config.top_k_memories]
+                    recalled_episodes = await asyncio.to_thread(
+                        self._recall_episodes,
+                        scope_key, search_query, query_vec, model=emb_model, dim=emb_dim,
+                        oldest_recent_id=recent_turns[0].id if recent_turns else None,
+                    )
 
                     primary_model = self.config.agy_model if self.config.backend == "agy_acp" else self.current_model_label()
                     user_dt_now, day_start_ts = self.get_user_now()
@@ -2255,7 +2402,7 @@ class RuntimeHub:
                     spacetime_note = build_spacetime_note(
                         bot_location=self.config.bot_location_label,
                         bot_tz=self.config.bot_timezone,
-                        user_location=self.config.user_location_label,
+                        user_location=self._prompt_location(scope_type),
                         user_tz=self.config.user_timezone,
                         custom_special_days=custom_special_days,
                         scope_key=scope_key,
@@ -2277,10 +2424,9 @@ class RuntimeHub:
                     if self.decision_client.is_available() and (
                         self.config.decision_memory_rerank or allow_native_search or want_dynamic_d2
                     ):
-                        if hybrid_cands:
-                            non_pinned_cands = hybrid_cands
-                        else:
-                            non_pinned_cands = [
+                        non_pinned_cands = []
+                        if self.config.decision_memory_rerank and cues:
+                            non_pinned_cands = hybrid_cands or [
                                 m for m in self.store.list_memories(scope_key, status="active")
                                 if m.id not in pinned_ids
                             ][:40]
@@ -2292,7 +2438,11 @@ class RuntimeHub:
                             top_k=self.config.top_k_memories,
                         )
                         extra_latency_ms += preflight_dec.latency_ms
-                        if preflight_dec.used and preflight_dec.reranked_memory_ids:
+                        if self.config.decision_memory_rerank and preflight_dec.used and preflight_dec.rejected_memory_ids:
+                            rejected = set(preflight_dec.rejected_memory_ids)
+                            hybrid_cands = [m for m in hybrid_cands if m.id not in rejected]
+                            recalled = fts_recalled = hybrid_cands[:self.config.top_k_memories]
+                        if self.config.decision_memory_rerank and preflight_dec.used and preflight_dec.reranked_memory_ids:
                             cand_map = {m.id: m for m in non_pinned_cands}
                             merged: list = []
                             seen_m: set[int] = set()
@@ -2309,19 +2459,15 @@ class RuntimeHub:
                         if preflight_dec.used and preflight_dec.need_web_search and allow_native_search:
                             suggest_web_search = True
 
-                    # 为 Sonnet 日常细节保留独立轻巧槽位（最多 3 条，不挤占 Opus 长期记忆席位）
-                    opus_limit = max(2, int(self.config.top_k_memories) - 2)
-                    opus_recalled = [m for m in recalled if getattr(m, "tier", 2) != 3][:opus_limit]
-                    sonnet_pool = [m for m in recalled if getattr(m, "tier", 2) == 3]
-                    if len(sonnet_pool) < 3 and hybrid_cands:
-                        seen_s = {m.id for m in sonnet_pool}
-                        for cand in hybrid_cands:
-                            if getattr(cand, "tier", 2) == 3 and cand.id not in seen_s and _vec_scores.get(cand.id, 0.0) >= 0.52:
-                                sonnet_pool.append(cand)
-                                seen_s.add(cand.id)
-                                if len(sonnet_pool) >= 3:
-                                    break
-                    recalled = opus_recalled + sonnet_pool[:3]
+                    # 只为实际匹配到的细节留位置，长期记忆可以用完空位，总量不超过设置。
+                    budget = self.config.top_k_memories
+                    pool = list({m.id: m for m in [*recalled, *hybrid_cands]}.values())
+                    details = [m for m in pool if m.tier == 3][:min(3, budget)]
+                    keep = min(len(details), max(0, min(2, budget - 1)))
+                    picked = {m.id for m in details[:keep]}
+                    picked.update([m.id for m in pool if m.tier != 3 or m in details
+                                   if m.id not in picked][:budget - keep])
+                    recalled = [m for m in pool if m.id in picked]
 
                     # 动态模型路由、思考强度自适配与低额度省电降档（agy_acp 生效，优先叠加于三级容灾链之前）
                     dyn_plan = DynamicRoutePlan(
@@ -2415,11 +2561,30 @@ class RuntimeHub:
                     int_ctx_text, int_actions_guide, int_trace = await self.integrations.build_prompt_context_with_trace(
                         int_ctx, text
                     )
+                    now = datetime.datetime.now(datetime.timezone.utc)
+                    if not preview:
+                        self.life.tick(now_utc=now, **self._life_context_kwargs())
+                    life_view = self.life.conversation_view(group=scope_key if scope_type == "group" else "",
+                                                            sender=sender_id, preview=preview)
                     cognition_note = self._build_cognition_and_life_note(
-                        scope_type=scope_type,
-                        is_owner=is_owner,
-                        user_text=text,
+                        scope_type=scope_type, is_owner=is_owner, user_text=text, now_utc=now, life_view=life_view,
                     )
+                    hurt_note = ""
+                    cross_note = ""
+                    if peer.memory_scope and verified_owner and not explicit_memory(text):
+                        if scope_type == "private" and self.cognition.get_profile()["tuning"].get("life_influence") != "off":
+                            hurt_note = self.life.private_hurt_note(pair, text, now_ts=now.timestamp())
+                        if not hurt_note:
+                            cross_note = await asyncio.to_thread(
+                                peer_context,
+                                self.store, peer.memory_scope, text, query_vec=query_vec, model=emb_model,
+                                dim=emb_dim, now_ts=now.timestamp(),
+                                last_local_ts=recent_turns[-1].created_at if recent_turns else 0,
+                            )
+                    cognition_note = "\n".join(p for p in (cognition_note, cross_note, hurt_note) if p)
+                    # 跨会话线索仅当轮可见，不允许模型把对端信息重新存进本地长期库。
+                    allow_memory = bool(allow_memory and not images and image_status == "none"
+                                        and not (cross_note or hurt_note) and safe_detail(text))
                     private_maps_guide = self.cognition.build_private_maps_actions_guide(
                         scope_type=scope_type,
                         is_owner=is_owner,
@@ -2434,7 +2599,15 @@ class RuntimeHub:
                                 '"integration_op": {"service": "...", "action": "...", "params": {...}}\n'
                                 "当前可用动作：\n" + private_maps_guide
                             )
-                    persona_hash = content_sha1(persona_text)
+                    # 权限、置顶和只读线索有变化时必须真正换窗，避免关闭开关后模型仍使用上一轮资料。
+                    persona_hash = content_sha1(repr((
+                        persona_text, tuple(getattr(self.config, k) for k in BRIDGE_KEYS),
+                        self.life.is_enabled(), self._prompt_location(scope_type), is_owner,
+                        self.cognition.get_profile()["tuning"].get("life_influence"),
+                        tuple((m.id, m.content) for m in pinned_memories), cross_note, hurt_note,
+                    )))
+                    # 仅成功的生成可以复用。超时或任务取消后，下一次必须重新发送完整上下文。
+                    reset_prompt = preview or self._prompt_scopes.pop(backend_scope, None) != persona_hash
                     summary_rec = self.store.get_session_summary(scope_key)
                     latest_turn_ts = self.store.latest_turn_time(scope_key)
                     active_summary = ""
@@ -2488,9 +2661,9 @@ class RuntimeHub:
                             allow_mood_op=self.life.is_enabled(),
                         )
                         is_warm = bool(
-                            self.config.incremental_window_enabled
+                            not reset_prompt and self.config.incremental_window_enabled
                             and self.backend.has_warm_session(
-                                scope_key,
+                                backend_scope,
                                 target_model=cand_model,
                                 persona_hash=persona_hash,
                                 max_age_sec=float(self.config.window_max_age_hours) * 3600.0,
@@ -2499,14 +2672,14 @@ class RuntimeHub:
                             )
                         )
                         if is_warm:
-                            inj_mem_ids, inj_ep_ids = self.backend.get_session_injected_ids(scope_key)
+                            inj_mem_ids, inj_ep_ids = self.backend.get_session_injected_ids(backend_scope)
                             delta_bundle = build_delta_turn_prompt(
                                 schema=self.schema,
                                 scope_type=scope_type,
                                 sender_label=sender_label,
                                 is_owner=is_owner,
                                 current_text=text,
-                                new_memories=[m for m in recalled if m.id not in inj_mem_ids and m.id not in pinned_ids],
+                                new_memories=[m for m in [*pinned_memories, *recalled] if m.id not in inj_mem_ids],
                                 new_episodes=[ep for ep in recalled_episodes if ep.id not in inj_ep_ids],
                                 user_tz=self.config.user_timezone,
                                 quoted_ref=quoted_ref,
@@ -2533,7 +2706,8 @@ class RuntimeHub:
                         try:
                             res = await self.backend.generate(
                                 ReplyRequest(
-                                    scope_key=scope_key,
+                                    scope_key=backend_scope,
+                                    reset_scope=reset_prompt,
                                     prompt_text=send_prompt,
                                     full_prompt_fallback=fallback_prompt,
                                     schema=full_bundle.schema,
@@ -2546,16 +2720,21 @@ class RuntimeHub:
                             )
                             used_delta_window = is_warm
                             self.backend.record_session_injection(
-                                scope_key,
+                                backend_scope,
                                 persona_hash=persona_hash,
                                 memory_ids=[m.id for m in pinned_memories] + [m.id for m in recalled],
                                 episode_ids=[ep.id for ep in recalled_episodes],
                                 has_images=bool(images),
                             )
+                            if not preview:
+                                self._prompt_scopes[backend_scope] = persona_hash
+                                if len(self._prompt_scopes) > 128:
+                                    self._prompt_scopes.pop(next(iter(self._prompt_scopes)))
                             self._model_cooldowns.pop(cand_model, None)
                             routed_reason = cur_reason if cand_model != primary_model else ""
                             break
                         except Exception as model_err:
+                            reset_prompt = True
                             err_brief = f"{type(model_err).__name__}: {model_err}" if str(model_err) else type(model_err).__name__
                             attempt_errors.append(f"{cand_model}({err_brief[:120]})")
                             if self.config.backend == "agy_acp" and self.config.model_cooldown_sec > 0:
@@ -2572,6 +2751,7 @@ class RuntimeHub:
                             raise RuntimeError(f"所有路由模型均失败: {'; '.join(attempt_errors)}") from model_err
 
                     assert res is not None
+                    primary_mood = extract_mood_op(res.raw_text) if self.life.is_enabled() else None
                 except Exception as err:
                     _record_failure(err)
                     raise
@@ -2660,7 +2840,7 @@ class RuntimeHub:
                                 )
                                 fu_res = await self.backend.generate(
                                     ReplyRequest(
-                                        scope_key=scope_key,
+                                        scope_key=backend_scope,
                                         prompt_text=fu_bundle.prompt_text,
                                         schema=fu_bundle.schema,
                                         images=images,
@@ -2758,7 +2938,7 @@ class RuntimeHub:
                         )
                         rw_res = await self.backend.generate(
                             ReplyRequest(
-                                scope_key=scope_key,
+                                scope_key=backend_scope,
                                 prompt_text=rw_bundle.prompt_text,
                                 schema=rw_bundle.schema,
                                 images=images,
@@ -2782,6 +2962,11 @@ class RuntimeHub:
                         review_res.error = f"重答失败:{type(rw_err).__name__}"
 
                 final_reply = review_res.final_reply
+                # 本轮的临时引用或不应记忆的内容也不能通过模型热窗口留到下一轮。
+                exclude_reply = bool(cross_note or hurt_note or not safe_detail(text)
+                                     or (final_reply and not safe_detail(final_reply)))
+                if exclude_reply:
+                    self._prompt_scopes.pop(backend_scope, None)
                 final_bubbles = list(res.reply_bubbles) if res.reply_bubbles else ([final_reply] if final_reply else [])
                 review_badge = review_res.metric_badge()
                 total_latency_ms = round(res.latency_ms + extra_latency_ms + review_res.latency_ms + rewrite_latency_ms, 1)
@@ -2822,6 +3007,7 @@ class RuntimeHub:
                         sender_label="大肥鱼",
                         content=final_reply or f"[表情包:{chosen_alias}]",
                         sticker=chosen_alias,
+                        exclude_recall=exclude_reply,
                     )
                     if today_special_days and not greeted_today and reply_mentions_special_day_greeting(final_reply, today_special_days):
                         self.store.set_kv(greet_kv_key, "1")
@@ -2831,13 +3017,29 @@ class RuntimeHub:
                     memory_saved = False
                     if allow_memory:
                         op = res.memory_op or {}
+                        if verified_owner and not ref_msg_id and not ref_raw_text and op.get("action", "none") == "none":
+                            op = explicit_memory(text) or op
+                        if op.get("action") == "update" and (
+                            type(op.get("target_id")) is not int or op["target_id"] not in seen_ids
+                            or (scope_type == "group" and not is_owner)
+                        ):
+                            op = {"action": "none"}
+                        if scope_type == "group" and not is_owner and op.get("action") == "add":
+                            # 群友说的话只能作为群内的日常线索，不修改主人资料或占据核心常驻槽。
+                            op = dict(op, subject=sender_label, tier="sonnet", importance=3)
+                        if op.get("action") in ("add", "update") and not safe_detail(str(op.get("content") or "")):
+                            op = {"action": "none", "target_id": None, "content": ""}
+                        res.memory_op = op
                         act = str(op.get("action") or "none").strip()
                         op_content = str(op.get("content") or "").strip()
                         new_mem_vec = None
                         dup_hit = None
                         if act in ("add", "update") and op_content and self.embedding_client.is_available():
+                            prior_tags = next((m.trigger_tags for m in [*pinned_memories, *recalled]
+                                               if act == "update" and m.id == op.get("target_id")), "")
+                            doc = memory_document(op_content, clean_tags(op.get("trigger_tags")) or prior_tags)
                             mem_emb = await self.embedding_client.embed_content(
-                                text=op_content,
+                                text=doc,
                                 task_type="RETRIEVAL_DOCUMENT",
                                 timeout_sec=5.0,
                             )
@@ -2851,7 +3053,7 @@ class RuntimeHub:
                                         dim=len(new_mem_vec),
                                         min_score=self.config.memory_dedup_threshold,
                                     )
-                        if dup_hit is not None:
+                        if dup_hit is not None and not has_new_detail(dup_hit[0].content, op_content):
                             memory_op_label = "语义去重跳过"
                         else:
                             default_subj = self.get_owner_display_name() if is_owner else sender_label
@@ -2870,10 +3072,10 @@ class RuntimeHub:
                                         mem_id,
                                         model=emb_model,
                                         dim=len(new_mem_vec),
-                                        content_hash=content_sha1(op_content),
+                                        content_hash=content_sha1(doc),
                                         vec=new_mem_vec,
                                     )
-                                for sd_item in extract_special_days_from_text(op_content):
+                                for sd_item in (extract_special_days_from_text(op_content) if is_owner else []):
                                     try:
                                         self.store.upsert_special_day(
                                             scope_key=scope_key,
@@ -2893,14 +3095,13 @@ class RuntimeHub:
                     memory_saved = False
 
                 life_after: dict = {}
-                parsed_mood_op = extract_mood_op(res.raw_text) if self.life.is_enabled() else None
+                parsed_mood_op = (extract_mood_op(res.raw_text) or primary_mood) if self.life.is_enabled() else None
                 try:
-                    life_after = self.life.on_chat_interaction(
-                        user_text=text,
-                        assistant_reply=final_reply,
-                        is_owner=is_owner,
-                        mood_op=parsed_mood_op,
-                        **self._life_context_kwargs(),
+                    life_after = self._apply_chat_mood(
+                        life_view, scope_key=scope_key, sender_id=sender_id, is_owner=is_owner,
+                        text=text, reply=final_reply, mood_op=parsed_mood_op, peer=peer,
+                        group=scope_type == "group", preview=preview, pair=pair, prior_turns=recent_turns,
+                        quoted=bool(ref_msg_id or ref_raw_text or images), hurt_note=hurt_note,
                     )
                 except Exception as err:
                     logger.debug("更新大肥鱼对话心境跳过: %s", err)
@@ -2930,6 +3131,7 @@ class RuntimeHub:
                 return {
                     "reply": final_reply,
                     "reply_bubbles": final_bubbles,
+                    "exclude_recall": exclude_reply,
                     "sticker": chosen_alias,
                     "sticker_file": chosen_file,
                     "memory_op": res.memory_op,
@@ -2952,18 +3154,14 @@ class RuntimeHub:
                             "mood_key": life_after.get("mood_key", ""),
                             "mood_label": life_after.get("mood_label", ""),
                             "mood": (life_after.get("vitals") or {}).get("mood"),
-                            "source": "llm" if parsed_mood_op is not None else "rule",
-                            "reason": (parsed_mood_op or {}).get("reason", ""),
+                            "bot_clock_hm": life_after.get("bot_clock_hm", ""),
+                            "source": (life_after.get("chat_event") or {}).get("source", ""),
+                            "reason": (life_after.get("chat_event") or {}).get("reason", ""),
                         }
                         if life_after
                         else None
                     ),
                     "integrations_trace": list(int_trace),
-                    "life_mood": {
-                        "mood_key": life_after.get("mood_key", ""),
-                        "mood_label": life_after.get("mood_label", ""),
-                        "bot_clock_hm": life_after.get("bot_clock_hm", ""),
-                    } if life_after else None,
                     "vector_search": {
                         "used": query_vec is not None,
                         "latency_ms": round(vec_latency_ms, 1),
@@ -3055,7 +3253,7 @@ class RuntimeHub:
             "quota": quota_dict,
             "stickers_total": len(stickers_all),
             "stickers_enabled": len(stickers_enabled),
-            "scopes": self.store.list_scopes(),
+            "scopes": self.console_scopes(),
             "p50_latency_ms": p50,
             "recent_metrics": [
                 {

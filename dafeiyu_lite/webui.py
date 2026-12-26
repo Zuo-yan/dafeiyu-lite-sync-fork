@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import datetime
 import json
 import re
 from pathlib import Path
@@ -14,7 +13,9 @@ from urllib.parse import quote
 from aiohttp import web
 
 from . import __version__
-from .config import AppConfig, PACKAGE_ROOT
+from .config import AppConfig
+from .companionship import MeetingConflict
+from .memory_backup import MAX_UPLOAD_BYTES
 from .qq_media import image_extension
 from .runtime_hub import RuntimeHub
 from .stickers import STICKERS
@@ -102,13 +103,14 @@ class WebUIServer:
 
     def __init__(self, hub: RuntimeHub) -> None:
         self.hub = hub
+        self._backup_lock = asyncio.Lock()
         self.app = self._build_app()
         self._runner: web.AppRunner | None = None
         self._site: web.TCPSite | None = None
 
     def _build_app(self) -> web.Application:
         auth = ConsoleAuth()
-        app = web.Application(client_max_size=12 * 1024 * 1024, middlewares=[auth.middleware()])
+        app = web.Application(client_max_size=MAX_UPLOAD_BYTES, middlewares=[auth.middleware()])
         app.router.add_get("/", self._handle_index)
         app.router.add_get("/assets/{file_name}", self._handle_asset_file)
         app.router.add_get("/assets/pet/{file_name}", self._handle_pet_asset_file)
@@ -191,6 +193,7 @@ class WebUIServer:
         app.router.add_post("/api/life/interact", self._handle_life_interact)
         app.router.add_post("/api/life/reroll", self._handle_life_reroll)
         app.router.add_post("/api/life/settings", self._handle_life_settings)
+        app.router.add_post("/api/life/meeting/confirm", self._handle_confirm_meeting)
         app.router.add_post("/api/sandbox/chat", self._handle_sandbox_chat)
         return app
 
@@ -413,7 +416,7 @@ class WebUIServer:
         valid_filters = {"learned", "manual", "legacy", "pinned", "mythos", "opus", "sonnet", "pending_mythos"}
         source = raw_source if raw_source in valid_filters else ""
         if not scope_key:
-            scopes = self.hub.store.list_scopes()
+            scopes = self.hub.console_scopes()
             scope_key = scopes[0]["scope_key"] if scopes else "group:default"
         search_mode = "list"
         if q:
@@ -589,6 +592,7 @@ class WebUIServer:
             tier_locked=locked_arg,
         )
         if new_id is not None:
+            self.hub._prompt_scopes.pop(scope_key, None)
             self.hub.schedule_vector_sync(delay_sec=0.5)
         return web.json_response({"ok": new_id is not None, "id": new_id})
 
@@ -596,35 +600,48 @@ class WebUIServer:
         mid = int(request.match_info["mid"])
         scope_key = request.query.get("scope", "").strip()
         ok = self.hub.store.archive_memory(scope_key, mid)
+        if ok:
+            self.hub._prompt_scopes.pop(scope_key, None)
         return web.json_response({"ok": ok})
 
-    async def _handle_export_memories(self, request: web.Request) -> web.Response:
+    async def _handle_export_memories(self, request: web.Request) -> web.StreamResponse:
         fmt = (request.query.get("format") or "json").strip().lower()
         scope_key = (request.query.get("scope") or "").strip()
         include_turns = (request.query.get("include_turns") or "0").strip().lower() in ("1", "true", "yes")
         include_inactive = (request.query.get("include_inactive") or "1").strip().lower() in ("1", "true", "yes")
-        ts_tag = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        scope_slug = "all" if (not scope_key or scope_key.lower() == "all") else re.sub(r"[^A-Za-z0-9_-]+", "_", scope_key)[:28]
+        ts_tag = self.hub.get_user_now()[0].strftime("%Y%m%d_%H%M%S")
+        scope_slug = "all" if not scope_key or scope_key.lower() == "all" else "scope"
 
         if fmt == "sqlite":
+            if scope_slug != "all":
+                return web.json_response({"ok": False, "error": "SQLite 是全库备份，请选择全部会话"}, status=400)
             with TemporaryDirectory(prefix="dafeiyu-db-bak-") as tmp:
                 dst = Path(tmp) / f"dafeiyu_lite_{ts_tag}.sqlite3"
-                self.hub.create_sqlite_backup_file(dst)
-                raw = dst.read_bytes()
-            return web.Response(
-                body=raw,
-                content_type="application/octet-stream",
-                headers={
-                    "Content-Disposition": f'attachment; filename="dafeiyu_lite_{ts_tag}.sqlite3"',
-                    "Cache-Control": "no-store",
-                },
-            )
+                try:
+                    async with self._backup_lock:
+                        size = await asyncio.to_thread(self.hub.create_sqlite_backup_file, dst)
+                except TimeoutError as err:
+                    return web.json_response({"ok": False, "error": str(err)}, status=503)
+                stream = web.StreamResponse(headers={
+                    "Content-Type": "application/octet-stream",
+                    "Content-Disposition": f'attachment; filename="{dst.name}"',
+                    "Cache-Control": "no-store", "Content-Length": str(size),
+                })
+                await stream.prepare(request)
+                with dst.open("rb") as fh:
+                    while chunk := await asyncio.to_thread(fh.read, 128 * 1024):
+                        await stream.write(chunk)
+                await stream.write_eof()
+                return stream
 
-        bundle = self.hub.export_memories_data(
-            scope_key=scope_key,
-            include_inactive=include_inactive,
-            include_turns=include_turns,
-        )
+        try:
+            async with self._backup_lock:
+                bundle = await asyncio.to_thread(
+                    self.hub.export_memories_data, scope_key=scope_key,
+                    include_inactive=include_inactive, include_turns=include_turns,
+                )
+        except ValueError as err:
+            return web.json_response({"ok": False, "error": str(err)}, status=400)
         if fmt in ("md", "markdown"):
             md_text = self.hub.render_memories_markdown(bundle)
             return web.Response(
@@ -638,7 +655,9 @@ class WebUIServer:
             )
         if fmt != "json":
             return web.json_response({"ok": False, "error": f"不支持的导出格式：{fmt}"}, status=400)
-        raw_json = json.dumps(bundle, ensure_ascii=False, indent=2).encode("utf-8")
+        raw_json = json.dumps(bundle, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if len(raw_json) > MAX_UPLOAD_BYTES:
+            return web.json_response({"ok": False, "error": "JSON 超过 12 MiB，请按会话导出或创建压缩快照"}, status=400)
         return web.Response(
             body=raw_json,
             content_type="application/json",
@@ -657,7 +676,9 @@ class WebUIServer:
         scope_key = str((body or {}).get("scope_key") or "").strip()
         include_turns = bool((body or {}).get("include_turns", False))
         try:
-            snap = self.hub.create_memory_snapshot(kind="manual", scope_key=scope_key, include_turns=include_turns)
+            async with self._backup_lock:
+                snap = await asyncio.to_thread(self.hub.create_memory_snapshot, kind="manual",
+                                               scope_key=scope_key, include_turns=include_turns)
             return web.json_response({"ok": True, "snapshot": snap, **self.hub.get_memory_backups_status()})
         except Exception as err:
             return web.json_response({"ok": False, "error": str(err)}, status=400)
@@ -691,14 +712,15 @@ class WebUIServer:
         body = await request.json() if request.can_read_body else {}
         mode = str((body or {}).get("mode") or "merge").strip().lower()
         target_scope = str((body or {}).get("target_scope") or "").strip()
-        restore_turns = bool((body or {}).get("restore_turns", False))
+        restore_turns = (body or {}).get("restore_turns", False)
+        if type(restore_turns) is not bool:
+            return web.json_response({"ok": False, "error": "恢复历史开关无效"}, status=400)
         try:
-            res = self.hub.restore_memory_from_snapshot(
-                name,
-                mode=mode,
-                target_scope=target_scope,
-                restore_turns=restore_turns,
-            )
+            async with self._backup_lock:
+                res = await self.hub.restore_memories(
+                    name,
+                    mode=mode, target_scope=target_scope, restore_turns=restore_turns,
+                )
             return web.json_response({"ok": True, "result": res, **self.hub.get_memory_backups_status()})
         except FileNotFoundError as err:
             return web.json_response({"ok": False, "error": str(err)}, status=404)
@@ -722,15 +744,26 @@ class WebUIServer:
 
         if "multipart/" in ctype:
             reader = await request.multipart()
+            total = 0
+            fields = {}
             async for part in reader:
-                if part.name == "file":
-                    raw_bytes = await part.read(decode=False)
-                elif part.name == "mode":
-                    mode = (await part.text()).strip().lower() or "merge"
-                elif part.name == "target_scope":
-                    target_scope = (await part.text()).strip()
-                elif part.name == "restore_turns":
-                    restore_turns = (await part.text()).strip().lower() in ("1", "true", "yes")
+                if part.name not in {"file", "mode", "target_scope", "restore_turns"} or part.name in fields:
+                    return web.json_response({"ok": False, "error": "请上传唯一的记忆文件"}, status=400)
+                value = bytearray()
+                while chunk := await part.read_chunk(64 * 1024):
+                    total += len(chunk)
+                    if total > MAX_UPLOAD_BYTES or (part.name != "file" and len(value) + len(chunk) > 512):
+                        return web.json_response({"ok": False, "error": "上传文件不可超过 12 MiB，字段不可超过 512 字节"}, status=413)
+                    value.extend(chunk)
+                fields[part.name] = value
+            raw_bytes = bytes(fields.pop("file", b""))
+            try:
+                fields = {k: v.decode("utf-8").strip() for k, v in fields.items()}
+            except UnicodeError:
+                return web.json_response({"ok": False, "error": "上传选项格式错误"}, status=400)
+            mode = fields.get("mode", "merge").lower()
+            target_scope = fields.get("target_scope", "")
+            restore_turns = fields.get("restore_turns", "").lower() in ("1", "true", "yes")
         else:
             raw_bytes = await request.read()
             mode = (request.query.get("mode") or "merge").strip().lower()
@@ -738,12 +771,11 @@ class WebUIServer:
             restore_turns = (request.query.get("restore_turns") or "0").strip().lower() in ("1", "true", "yes")
 
         try:
-            res = self.hub.import_memories_from_bytes(
-                raw_bytes,
-                mode=mode,
-                target_scope=target_scope,
-                restore_turns=restore_turns,
-            )
+            async with self._backup_lock:
+                res = await self.hub.restore_memories(
+                    raw_bytes,
+                    mode=mode, target_scope=target_scope, restore_turns=restore_turns,
+                )
             return web.json_response({"ok": True, "result": res, **self.hub.get_memory_backups_status()})
         except ValueError as err:
             return web.json_response({"ok": False, "error": str(err)}, status=400)
@@ -751,7 +783,7 @@ class WebUIServer:
     async def _handle_get_memory_lifecycle(self, request: web.Request) -> web.Response:
         scope_key = request.query.get("scope", "").strip()
         if not scope_key:
-            scopes = self.hub.store.list_scopes()
+            scopes = self.hub.console_scopes()
             scope_key = scopes[0]["scope_key"] if scopes else "group:default"
         return web.json_response(self.hub.get_memory_lifecycle_status(scope_key))
 
@@ -1291,10 +1323,24 @@ class WebUIServer:
         except Exception as err:
             return web.json_response({"ok": False, "error": str(err)}, status=500)
 
+    async def _handle_confirm_meeting(self, request: web.Request) -> web.Response:
+        try:
+            result = self.hub.confirm_first_meeting(await request.json())
+            return web.json_response(result)
+        except MeetingConflict as err:
+            return web.json_response({"ok": False, "error": str(err)}, status=409)
+        except ValueError as err:
+            return web.json_response({"ok": False, "error": str(err)}, status=400)
+
     async def _handle_life_settings(self, request: web.Request) -> web.Response:
         body = await request.json()
         try:
-            res = self.hub.update_life_settings(body if isinstance(body, dict) else {})
+            if isinstance(body, dict) and "sharing" in body:
+                # 保存互通偏好和进行中的回复串行，避免旧权限的结果在新设置生效后写回。
+                async with self.hub.limiter.lock:
+                    res = self.hub.update_life_settings(body)
+            else:
+                res = self.hub.update_life_settings(body)
             return web.json_response(res)
         except Exception as err:
             return web.json_response({"ok": False, "error": str(err)}, status=400)

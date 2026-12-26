@@ -373,7 +373,7 @@ def _infer_event_name(text: str, cue: str, *, owner_name: str = "") -> str:
     clean = text.strip()
     if cue in ("生日", "过生日", "破壳日", "诞辰"):
         # 优先识别主人/大肥鱼/具体称呼
-        m_sub = re.search(r"(主人|大肥鱼|我|[\u4e00-\u9fffA-Za-z0-9_]{1,8})(?:的)?(?:阳历|公历|农历|阴历)?(?:生日|过生日|破壳日|诞辰)", clean)
+        m_sub = re.search(r"(主人|大肥鱼|我|[\u4e00-\u9fffA-Za-z0-9_]{1,8}?)(?:的)?(?:阳历|公历|农历|阴历)?(?:生日|过生日|破壳日|诞辰)", clean)
         if m_sub:
             subj = m_sub.group(1)
             if subj in ("我", "用户", "主人"):
