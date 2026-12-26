@@ -199,7 +199,7 @@ def default_cognition_profile(
         "impression": {
             "bond_title": "海屿手账的专属主人",
             "mood": "元气值班中",
-            "mood_note": "正在玻璃鱼缸边晃尾巴，等主人随时来聊天~",
+            "mood_note": "正在小岛上晃尾巴，等主人随时来聊天~",
             "summary": "还没有生成过专属手账印象呢！点击「让大肥鱼重写印象」，本鱼会根据长期记忆和近期聊天，亲手写下对你的第一人称印象手账~",
             "tags": ["海屿搭档", "等待了解"],
             "manual_note": "",

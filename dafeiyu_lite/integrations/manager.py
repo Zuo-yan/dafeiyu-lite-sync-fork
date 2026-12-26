@@ -41,6 +41,15 @@ _SHORT_SERVICE_NAMES: dict[str, str] = {
 }
 
 _ACTION_LABELS: dict[str, str] = {
+    "now_playing": "当前播放",
+    "recent_tracks": "最近收听",
+    "top_tracks": "常听排行",
+    "play": "继续播放",
+    "pause": "暂停播放",
+    "next": "下一首",
+    "previous": "上一首",
+    "save_track": "收藏歌曲",
+    "add_to_playlist": "加入歌单",
     "lookup_wiki": "查词条",
     "query_city": "查天气",
     "set_city": "改城市",
@@ -145,6 +154,15 @@ class IntegrationManager:
 
     def register(self, service: BaseIntegration, *, meta: dict[str, Any] | None = None) -> None:
         service.bind_host(self.host)
+        if hasattr(service, "bind_oauth"):
+            sid = service.service_id
+
+            def save_tokens(updates):
+                if self._services.get(sid) is not service:
+                    raise ValueError("拓展已卸载或更新")
+                self.secret_store.update_service(sid, updates)
+
+            service.bind_oauth(lambda: self.secret_store.get_service(sid), save_tokens)
         self._services[service.service_id] = service
         if meta is not None:
             self._plugin_meta[service.service_id] = dict(meta)
@@ -308,13 +326,23 @@ class IntegrationManager:
     ) -> dict[str, Any]:
         if service_id not in self._services:
             raise ValueError(f"未知或未安装的扩展插件: {service_id}")
-        cur = dict(self._configs.get(service_id, self._services[service_id].default_config()))
+        svc = self._services[service_id]
+        cur = dict(self._configs.get(service_id, svc.default_config()))
+        if hasattr(svc, "bind_oauth"):
+            if secret_updates or set(config_updates or {}) - set(svc.default_config()):
+                raise ValueError("请通过官方授权页面绑定")
+            for key in ("enabled", "allow_in_group"):
+                if key in (config_updates or {}) and not isinstance(config_updates[key], bool):
+                    raise ValueError("启用和群聊权限必须为布尔值")
         if config_updates:
             for k, v in config_updates.items():
                 if k in ("enabled", "allow_in_group"):
                     cur[k] = bool(v)
                 elif isinstance(v, (str, int, float, bool)):
                     cur[k] = v.strip() if isinstance(v, str) else v
+        if hasattr(svc, "bind_oauth") and cur.get("client_id") != self.get_config(service_id).get("client_id"):
+            svc.reset_auth()
+            self.secret_store.clear_service(service_id)
         self._configs[service_id] = cur
         self._save_configs()
         if secret_updates:
@@ -324,6 +352,9 @@ class IntegrationManager:
     def clear_service_secrets(self, service_id: str) -> dict[str, Any]:
         if service_id not in self._services:
             raise ValueError(f"未知或未安装的扩展插件: {service_id}")
+        svc = self._services[service_id]
+        if hasattr(svc, "reset_auth"):
+            svc.reset_auth()
         self.secret_store.clear_service(service_id)
         return self.get_service_summary(service_id)
 
@@ -667,6 +698,17 @@ class IntegrationManager:
             raise ValueError(f"未知或未安装的拓展功能: {service_id}")
         return svc.get_public_data(key)
 
+    async def oauth(self, service_id: str, callback: str | None = None) -> dict[str, Any]:
+        svc = self._services.get(service_id)
+        if not svc or not hasattr(svc, "bind_oauth"):
+            raise ValueError("该拓展不支持 OAuth")
+        cfg = self.get_config(service_id)
+        if callback is None:
+            return {"url": svc.start_oauth(cfg)}
+        await svc.finish_oauth(cfg, callback)
+        self._last_error.pop(service_id, None)
+        return {"item": self.get_service_summary(service_id), "summary": self.list_summary()}
+
     async def start_qr_login(self, service_id: str) -> dict[str, Any]:
         svc = self._services.get(service_id)
         if svc is None:
@@ -724,7 +766,8 @@ class IntegrationManager:
             "config_schema": svc.config_schema(),
             "secret_fields": svc.secret_fields(),
             "setup_guide": svc.setup_guide(),
-            "secrets_masked": self.secret_store.masked_summary(service_id),
+            "secrets_masked": ({"oauth": "已绑定"} if secrets else {}) if hasattr(svc, "bind_oauth")
+                              else self.secret_store.masked_summary(service_id),
             "cached_ambient": svc.get_cached_ambient(cfg) or "",
             "last_error": self._last_error.get(service_id, ""),
             "usage": {

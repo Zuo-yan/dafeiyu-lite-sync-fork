@@ -18,6 +18,19 @@ const TAB_TITLES = {
   changelog: '版本更新记录',
 };
 
+const COVER_COPY = {
+  overview: ['Overview', '运行总览', '查看引擎、订阅余量与两地时间。'],
+  models: ['Engine', '模型与接口', '切换推理引擎，管理路由、审核与接口凭据。'],
+  cognition: ['Profile', '认知与印象', '看看她眼中的你，调整陪伴方式。'],
+  persona: ['Persona', '人设工坊', '写下大肥鱼的性格、语气和故事。'],
+  stickers: ['Stickers', '表情收藏', '整理表情、情绪标签和适用场景。'],
+  memories: ['Memory', '记忆与上下文', '回顾对话，整理值得记住的事。'],
+  integrations: ['Extensions', '拓展中心', '为大肥鱼接入音乐、游戏、天气与更多日常。'],
+  sandbox: ['Playground', '试聊沙箱', '在这里测试新设定，不会向 QQ 发消息。'],
+  guardrails: ['Safety', '合规与护栏', '管理访问边界、请求频率和回复策略。'],
+  changelog: ['Changelog', '更新日志', '从第一篇手账开始，回顾每一次变化。'],
+};
+
 const state = {
   activeTab: 'overview',
   modelsSubtab: 'dispatch',
@@ -48,7 +61,8 @@ const state = {
   historyLoading: false,
   historyRequestId: 0,
   intCatalog: null,
-  intCatalogFilter: 'all',
+  intCatalogFilter: 'available',
+  intRawData: null,
   intHostLocation: '',
   intRegionDefs: {},
   cascaderCache: {},
@@ -203,7 +217,7 @@ async function api(url, opts = {}) {
   }
   const data = await res.json();
   if (!res.ok || data.ok === false) {
-    throw new Error(data.error || `HTTP ${res.status}`);
+    throw new Error(data.error || data.detail || `HTTP ${res.status}`);
   }
   return data;
 }
@@ -212,14 +226,17 @@ async function api(url, opts = {}) {
 function setMobileSidebar(open) {
   const sidebar = $('sidebar');
   const mobile = window.matchMedia('(max-width: 900px)').matches;
+  const host = mobile ? document.body : $('nav-slot');
+  if (sidebar.parentElement !== host) host.append(sidebar);
   if (!open && mobile && sidebar.contains(document.activeElement)) $('btn-mobile-menu').focus();
   sidebar.classList.toggle('open', open);
   sidebar.inert = mobile && !open;
   $('btn-mobile-menu').setAttribute('aria-expanded', String(open));
   if (open) sidebar.querySelector('.nav-item.active').focus();
+  document.querySelector('.app-shell').inert = mobile && open;
   if (open) {
     $('backdrop').classList.add('open');
-  } else if (!$('sticker-drawer').classList.contains('open') && !$('confirm-modal').classList.contains('open')) {
+  } else if (!document.querySelector('.drawer.open, .modal-wrap.open')) {
     $('backdrop').classList.remove('open');
   }
   window.DafeiyuPet?.onBackdropChange?.();
@@ -252,7 +269,24 @@ function switchTab(tabName, { updateHash = true, subtab = '' } = {}) {
     else el.removeAttribute('aria-current');
   });
   $(`tab-${tabName}`).classList.add('active');
-  $('page-title').textContent = TAB_TITLES[tabName];
+  const [code, title, deck] = COVER_COPY[tabName];
+  document.body.dataset.page = tabName;
+  const direct = document.querySelector(`[data-jump-tab="${tabName}"]`);
+  for (const btn of $('phone-dock').children) {
+    if (btn === (direct || $('btn-mobile-menu'))) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
+  }
+  $('console-controls').open = false;
+  $('page-number').textContent = String(Object.keys(COVER_COPY).indexOf(tabName) + 1).padStart(2, '0');
+  $('page-code').textContent = code;
+  $('page-title').textContent = title;
+  $('page-deck').textContent = deck;
+  const cover = document.querySelector('.cover-copy');
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    cover.animate([{opacity: 0, transform: 'translateY(6px)'}, {opacity: 1, transform: 'none'}],
+                  {duration: 200, easing: 'ease-out'});
+  }
+  document.title = title + ' · 大肥鱼 Lite';
   if (updateHash && window.location.hash !== `#${tabName}`) {
     history.pushState(null, '', `#${tabName}`);
   }
@@ -269,7 +303,7 @@ function switchTab(tabName, { updateHash = true, subtab = '' } = {}) {
   if (tabName === 'persona' && $('persona-editor').value === state.personaSavedText) loadPersona();
   if (tabName === 'stickers') loadStickers();
   if (tabName === 'memories') loadScopeData();
-  if (tabName !== 'integrations') stopAllQrPolls();
+  if (tabName !== 'integrations' && state.activeIntDrawerId) closeIntegrationDrawer();
   if (tabName === 'integrations') {
     loadIntegrations();
     loadIntegrationCatalog(false);
@@ -289,10 +323,10 @@ function formatResetTime(isoStr) {
   const hours = Math.floor((diffSec % 86400) / 3600);
   const mins = Math.floor((diffSec % 3600) / 60);
   const parts = [];
-  if (days > 0) parts.push(`${days} 天`);
-  if (hours > 0) parts.push(`${hours} 小时`);
-  if (days === 0 && mins > 0) parts.push(`${mins} 分钟`);
-  return `${parts.join(' ') || '1 分钟内'}后重置`;
+  if (days > 0) parts.push(`${days}天`);
+  if (hours > 0) parts.push(`${hours}小时`);
+  if (days === 0 && mins > 0) parts.push(`${mins}分钟`);
+  return `${parts.join('') || '1分钟内'}后重置`;
 }
 
 function getPoolKeyForModel(modelId) {
@@ -300,37 +334,26 @@ function getPoolKeyForModel(modelId) {
   return (low.startsWith('claude-') || low.startsWith('gpt-')) ? 'claude' : 'gemini';
 }
 
-function getBarColorClass(pct, threshold, defaultTheme) {
-  if (pct < threshold) return 'danger';
-  if (pct < Math.max(threshold + 15, 35)) return 'warn';
-  return defaultTheme;
-}
-
 function quotaPercent(value) {
   return typeof value === 'number' && Number.isFinite(value)
     ? Math.max(0, Math.min(100, value)) : null;
 }
 
-function quotaRing(radius, percent, threshold, style) {
-  const track = `<circle cx="64" cy="64" r="${radius}" class="dial-track"/>`;
-  if (percent === null) return track;
-  const arc = percent > 0 ? `<circle cx="64" cy="64" r="${radius}" class="${style}" pathLength="100" stroke-dasharray="${percent} 100"/>` : '';
-  return `${track}${arc}`;
-}
-
-function quotaWindow(label, percent, reset, theme) {
-  const color = getBarColorClass(percent ?? 100, 0, theme);
-  return `<div class="pool-metric">
-    <div class="pool-metric-row"><span>${label}</span><strong>${percent === null ? '—' : percent + '%'}</strong></div>
-    <div class="progress-track"><div class="progress-fill ${color}" style="width:${percent ?? 0}%"></div></div>
-    <div class="pool-reset">${reset ? esc(formatResetTime(reset)) : percent === null ? '等待配额数据' : '暂无重置时间'}</div>
+function quotaWindow(label, percent, reset) {
+  const available = percent !== null;
+  const value = percent > 0 && percent < 0.1 ? '&lt;0.1' : percent?.toFixed(1).replace(/\.0$/, '');
+  const tone = !available ? 'pending' : percent === 0 ? 'empty' : percent < 35 ? 'low' : '';
+  const resetText = !available ? '等待配额数据' : reset ? formatResetTime(reset) : '暂无重置时间';
+  return `<div class="pool-metric ${tone}">
+    <div class="pool-metric-label">${label}</div>
+    <strong class="tabular">${available ? value + '<small>%</small>' : '—'}</strong>
+    <div class="progress-track" aria-hidden="true"><div class="progress-fill" style="width:${percent ?? 0}%"></div></div>
+    <div class="pool-reset">${esc(resetText)}</div>
   </div>`;
 }
 
 function renderQuota(quota) {
   const s = state.status;
-  $('ov-threshold-tip').textContent = '双池配额实时观测（已移除 10% 强制熔断，0% 耗尽优先跨池容灾）';
-
   const liveKey = s?.backend === 'codex_app_server' ? 'claude' : quota?.active_pool || getPoolKeyForModel(s?.model);
   const previewKey = state.selectedModel && (state.selectedBackend === 'codex_app_server' ? 'claude' : getPoolKeyForModel(state.selectedModel));
   const pools = quota?.pools?.length ? quota.pools : quota ? [{ ...quota, key: liveKey }] : [];
@@ -345,13 +368,14 @@ function renderQuota(quota) {
     const name = key === 'gemini' ? 'Gemini' : 'Claude &amp; GPT';
     const poolLogo = key === 'gemini' ? brandIconHtml('gemini') : brandPairHtml(['claude', 'gpt']);
     return `<article class="pool-card ${key} ${preview ? 'preview-pool' : ''}">
-      <div class="pool-head"><h3 class="pool-title-line">${poolLogo}<span>${name}</span> <small>模型池</small></h3><span class="pool-state"><i></i>${status}</span></div>
-      <div class="pool-body"><div class="dial">
-        <svg viewBox="0 0 128 128" aria-hidden="true"><circle class="dial-ticks" cx="64" cy="64" r="60" pathLength="120" stroke-dasharray=".5 1.5"/>
-        <g transform="rotate(-90 64 64)">${quotaRing(52, five, 0, 'dial-five')}${quotaRing(44, week, 0, 'dial-week')}</g></svg>
-        <div class="dial-readout"><b>${five ?? '—'}${five === null ? '' : '<small>%</small>'}</b><span>5h 剩余</span></div>
-      </div><div class="pool-windows">${quotaWindow('5 小时剩余', five, data?.five_hour_reset_at, key)}
-        ${quotaWindow('本周剩余', week, data?.weekly_reset_at, key)}</div></div>
+      <div class="pool-head">
+        <h3 class="pool-title-line">${poolLogo}<span>${name}</span></h3>
+        <span class="pool-state ${live && data && !preview ? 'live' : ''}">${status}</span>
+      </div>
+      <div class="pool-windows">
+        ${quotaWindow('5 小时剩余', five, data?.five_hour_reset_at)}
+        ${quotaWindow('本周剩余', week, data?.weekly_reset_at)}
+      </div>
     </article>`;
   }).join('');
 }
@@ -602,6 +626,8 @@ function renderSpacetime(st) {
 /* ==================== 状态刷新与动作 ==================== */
 async function refreshAll({ silent = false } = {}) {
   const request = ++state.statusRequest;
+  $('btn-refresh-all').disabled = true;
+  document.querySelector('.topbar').setAttribute('aria-busy', 'true');
   const refreshBtn = $('btn-refresh-all');
   const svg = refreshBtn.querySelector('svg');
   svg?.classList.add('spin');
@@ -621,6 +647,8 @@ async function refreshAll({ silent = false } = {}) {
 
     $('hdr-version').textContent = `v${s.version}`;
     if ($('nav-changelog-ver')) $('nav-changelog-ver').textContent = `v${s.version}`;
+    $('console-controls').dataset.gateway = s.qq_ready ? 'online' : 'local';
+    $('console-controls').querySelector('summary').title = s.qq_ready ? 'QQ 网关在线 · 工作台设置' : '仅 WebUI 模式 · 工作台设置';
     const qqEl = $('hdr-qq');
     qqEl.innerHTML = `<span class="dot ${s.qq_ready ? 'ok' : 'warn'}"></span>${s.qq_ready ? 'QQ 网关在线' : '仅 WebUI 模式'}`;
     qqEl.className = `badge ${s.qq_ready ? 'ok' : 'warn'}`;
@@ -664,14 +692,24 @@ async function refreshAll({ silent = false } = {}) {
     $('sync-time').textContent = new Date().toLocaleTimeString('zh-CN', {hour12: false}) + ' 更新';
     renderRoutingHealth(s.recent_metrics || []);
     renderMetrics(s.recent_metrics || []);
+    const oldScope = state.selectedScope;
     renderScopes(s.scopes || []);
+    if (state.activeTab === 'memories' && oldScope !== state.selectedScope) loadScopeData();
     renderModelsSummary();
 
     if (!silent) showToast('控制台状态已同步', 'ok');
   } catch (e) {
-    showToast(`状态加载失败：${e.message}`, 'err');
+    if (request === state.statusRequest) {
+      $('console-controls').dataset.gateway = 'error';
+      $('sync-time').textContent = state.status ? '同步失败，显示上次数据' : '未能连接服务';
+      showToast(`状态加载失败：${e.message}`, 'err');
+    }
   } finally {
-    svg?.classList.remove('spin');
+    if (request === state.statusRequest) {
+      refreshBtn.disabled = false;
+      document.querySelector('.topbar').removeAttribute('aria-busy');
+      svg?.classList.remove('spin');
+    }
   }
 }
 
@@ -2129,9 +2167,9 @@ function applyGuardrailFields(g) {
   if ($('gr-consolidate-min-chars')) $('gr-consolidate-min-chars').value = g.consolidate_min_chars ?? 8000;
   if ($('gr-consolidation-model')) $('gr-consolidation-model').value = g.consolidation_model || '';
   $('gr-bot-loc').value = g.bot_location_label || '';
-  $('gr-bot-tz').value = g.bot_timezone || 'America/Los_Angeles';
+  setTimezoneField('gr-bot-tz', g.bot_timezone || 'America/Los_Angeles');
   $('gr-user-loc').value = g.user_location_label || '';
-  $('gr-user-tz').value = g.user_timezone || 'Asia/Shanghai';
+  setTimezoneField('gr-user-tz', g.user_timezone || 'Asia/Shanghai');
   if ($('gr-proactive-festival-enabled')) $('gr-proactive-festival-enabled').checked = g.proactive_festival_enabled !== false;
   if ($('gr-proactive-festival-hour')) $('gr-proactive-festival-hour').value = g.proactive_festival_hour ?? 9;
   if (state.status?.spacetime?.note) {
@@ -2834,11 +2872,57 @@ async function sendSandbox() {
 }
 
 /* ==================== 事件绑定初始化 ==================== */
+function setTimezoneField(id, value) {
+  const input = $(id);
+  const preset = $(id + '-preset');
+  input.value = value;
+  preset.value = [...preset.options].some(option => option.value === value) ? value : '';
+  input.hidden = !!preset.value;
+}
+
 function bindEvents() {
-  // 侧边栏导航
+  for (const id of ['gr-bot-tz', 'gr-user-tz']) {
+    const input = $(id);
+    const preset = $(id + '-preset');
+    preset.append($('tz-presets').content.cloneNode(true));
+    preset.addEventListener('change', () => {
+      input.hidden = !!preset.value;
+      if (preset.value) input.value = preset.value;
+      else input.select();
+    });
+  }
+  const controls = $('console-controls');
+  document.addEventListener('pointerdown', e => {
+    if (!controls.contains(e.target)) controls.open = false;
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && controls.open) {
+      controls.open = false;
+      controls.querySelector('summary').focus();
+    }
+  });
+  $('catalog-group').addEventListener('change', () => {
+    if (state.intCatalogFilter === 'installed') {
+      if (state.intRawData) renderIntegrations(state.intRawData);
+    } else {
+      renderIntegrationCatalog(state.intCatalog);
+    }
+  });
+  $('catalog-region').addEventListener('change', () => renderIntegrationCatalog(state.intCatalog));
+  // 电脑横向导航与手机底部常用入口
   document.querySelectorAll('.nav-item').forEach((btn) => {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   });
+  const dock = $('phone-dock');
+  for (const tab of ['overview', 'sandbox', 'integrations', 'memories']) {
+    const nav = document.querySelector(`.nav-item[data-tab="${tab}"]`);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.dataset.jumpTab = tab;
+    btn.append(nav.querySelector('svg').cloneNode(true), nav.querySelector('span').cloneNode(true));
+    btn.addEventListener('click', () => switchTab(tab));
+    dock.insertBefore(btn, $('btn-mobile-menu'));
+  }
   $('btn-mobile-menu').addEventListener('click', () => setMobileSidebar(true));
   $('btn-refresh-all').addEventListener('click', () => refreshAll());
 
@@ -2873,9 +2957,6 @@ function bindEvents() {
   });
   $('btn-refresh-quota').addEventListener('click', refreshQuota);
   $('btn-reset-sessions').addEventListener('click', resetSessions);
-  $('btn-quick-models')?.addEventListener('click', () => switchTab('models'));
-  $('btn-quick-persona').addEventListener('click', () => switchTab('persona'));
-  $('btn-quick-stickers').addEventListener('click', () => switchTab('stickers'));
   $('btn-quick-sandbox').addEventListener('click', () => switchTab('sandbox'));
 
   // 模型与接口：页内子标签 & 审校与联网独立保存
@@ -3089,14 +3170,22 @@ function bindEvents() {
   $('btn-int-catalog-refresh')?.addEventListener('click', () => loadIntegrationCatalog(true));
   $('btn-int-plugin-upload')?.addEventListener('click', uploadPluginZip);
   $('btn-int-plugin-install-url')?.addEventListener('click', installPluginFromUrl);
+  $('catalog-search').addEventListener('input', () => renderIntegrationCatalog(state.intCatalog));
   $('int-catalog-filters')?.addEventListener('click', (e) => {
     const pill = e.target.closest('[data-int-filter]');
     if (!pill) return;
-    state.intCatalogFilter = pill.dataset.intFilter || 'all';
-    document.querySelectorAll('#int-catalog-filters .filter-pill').forEach((el) => {
+    state.intCatalogFilter = pill.dataset.intFilter;
+    $('catalog-search').value = '';
+    $('catalog-group').value = '';
+    $('catalog-region').value = '';
+    document.querySelectorAll('#int-catalog-filters button').forEach((el) => {
       el.classList.toggle('active', el === pill);
+      el.setAttribute('aria-pressed', String(el === pill));
     });
     renderIntegrationCatalog(state.intCatalog);
+    if (state.intCatalogFilter === 'installed' && state.intRawData) {
+      renderIntegrations(state.intRawData);
+    }
   });
   $('int-np-allow-group')?.addEventListener('change', (e) => saveNowPlayingPrivacy(e.target.checked));
   $('integrations-list')?.addEventListener('click', (e) => {
@@ -3118,7 +3207,15 @@ function bindEvents() {
   $('btn-close-int-drawer')?.addEventListener('click', closeIntegrationDrawer);
   $('btn-int-drawer-cancel')?.addEventListener('click', closeIntegrationDrawer);
   $('btn-int-drawer-save')?.addEventListener('click', () => {
-    if (state.activeIntDrawerId) saveIntegrationCard(state.activeIntDrawerId);
+    if (state.activeIntDrawerId) {
+      const save = $('btn-int-drawer-save');
+      save.disabled = true;
+      save.textContent = '保存中…';
+      saveIntegrationCard(state.activeIntDrawerId).finally(() => {
+        save.disabled = false;
+        save.textContent = '保存配置';
+      });
+    }
   });
   $('btn-int-drawer-test')?.addEventListener('click', () => {
     if (state.activeIntDrawerId) testIntegrationCard(state.activeIntDrawerId);
@@ -3133,6 +3230,8 @@ function bindEvents() {
     if (copyBtn) { copyIntegrationGuideText(copyBtn.dataset.intCopy || ''); return; }
     const clearBtn = e.target.closest('[data-int-clear]');
     if (clearBtn) { clearIntegrationSecrets(clearBtn.dataset.intClear); return; }
+    const oauth = e.target.closest('[data-spotify-auth]');
+    if (oauth) { authorizeSpotify(oauth); return; }
     const qrStartBtn = e.target.closest('[data-int-qr-start]');
     if (qrStartBtn) { startIntegrationQrLogin(qrStartBtn.dataset.intQrStart); return; }
     const qrCancelBtn = e.target.closest('[data-int-qr-cancel]');
@@ -3167,8 +3266,19 @@ function bindEvents() {
     }
   });
   $('integrations-catalog-grid')?.addEventListener('click', (e) => {
+    const settings = e.target.closest('[data-cat-open]');
+    if (settings) { openIntegrationDrawer(settings.dataset.catOpen); return; }
     const instBtn = e.target.closest('[data-cat-install]');
-    if (instBtn) { installCatalogPlugin(instBtn.dataset.catInstall); return; }
+    if (instBtn) {
+      const label = instBtn.textContent;
+      instBtn.disabled = true;
+      instBtn.textContent = '正在校验…';
+      installCatalogPlugin(instBtn.dataset.catInstall).finally(() => {
+        instBtn.disabled = false;
+        instBtn.textContent = label;
+      });
+      return;
+    }
     const rmBtn = e.target.closest('[data-cat-uninstall]');
     if (rmBtn) { uninstallIntegrationPlugin(rmBtn.dataset.catUninstall); }
   });
@@ -3249,10 +3359,11 @@ function bindEvents() {
   $('btn-confirm-ok').addEventListener('click', () => closeConfirm(true));
 
   document.addEventListener('keydown', (e) => {
+    if ($('quick-nav').open) return;
     if (e.key === 'Tab') {
       const layer = [$('confirm-modal'), $('integration-drawer'), $('sticker-drawer'), $('sidebar')].find((el) => el?.classList.contains('open'));
       if (layer) {
-        const controls = [...layer.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled)')].filter((el) => el.getClientRects().length);
+        const controls = [...layer.querySelectorAll('a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled)')].filter((el) => el.getClientRects().length);
         const first = controls[0], last = controls[controls.length - 1];
         if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last?.focus(); }
         if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first?.focus(); }
@@ -3288,6 +3399,53 @@ const INT_CAT_LABEL = {
   productivity: '效率待办',
   social: '跨平台社交',
 };
+
+const INT_GROUPS = [
+  {
+    key: 'utility',
+    title: '实用与知识库',
+    desc: '天气、百科等免绑外部账号的日常信息与知识查询能力',
+  },
+  {
+    key: 'third_party',
+    title: '第三方应用',
+    desc: '连接 B站、Steam、Spotify、Discord 等外部平台与个人账号',
+  },
+];
+
+function getIntegrationGroupKey(item) {
+  const cat = String(item?.category || '').toLowerCase();
+  if (cat === 'media' || cat === 'social') return 'third_party';
+  if (cat === 'companion' || cat === 'knowledge' || cat === 'productivity') return 'utility';
+  const auth = String(item?.auth_mode || 'none').toLowerCase();
+  return auth === 'none' ? 'utility' : 'third_party';
+}
+
+function renderGroupedIntegrationSections(items, groupFilter, cardsClass, renderCard) {
+  const activeGroups = groupFilter
+    ? INT_GROUPS.filter((g) => g.key === groupFilter)
+    : INT_GROUPS;
+  const sections = [];
+  for (const g of activeGroups) {
+    const bucket = items.filter((it) => getIntegrationGroupKey(it) === g.key);
+    if (!bucket.length) continue;
+    sections.push(`
+      <section class="int-group-section" data-int-group="${esc(g.key)}">
+        <header class="int-group-head">
+          <div class="int-group-title-row">
+            <h3 class="int-group-title">${esc(g.title)}</h3>
+            <span class="int-group-count tabular">${bucket.length}</span>
+          </div>
+          <p class="int-group-desc">${esc(g.desc)}</p>
+        </header>
+        <div class="${cardsClass}">
+          ${bucket.map(renderCard).join('')}
+        </div>
+      </section>
+    `);
+  }
+  return sections.join('');
+}
 
 function normalizeRegionOption(item) {
   if (item && typeof item === 'object') {
@@ -3421,6 +3579,9 @@ function formatIntegrationSummary(it) {
     }
     return { text: `当前关注：${raw.replace(/^CN\|/, '').replace(/\|/g, '·')}`, cls: '' };
   }
+  if (it.service_id === 'spotify') {
+    return { text: it.configured ? '已授权 · 可查询播放状态与收听记录' : '待绑定 · 打开接入教程，连接 Spotify 账号', cls: '' };
+  }
   if (it.auth_mode === 'qr_cookie') {
     const hasSecrets = Object.keys(it.secrets_masked || {}).length > 0;
     return {
@@ -3432,6 +3593,7 @@ function formatIntegrationSummary(it) {
 }
 
 function renderIntegrations(data) {
+  state.intRawData = data || null;
   const items = Array.isArray(data?.items) ? data.items : [];
   state.intItems = items;
   const installedCount = data?.installed_count ?? items.length;
@@ -3441,14 +3603,15 @@ function renderIntegrations(data) {
     $('nav-integrations-cnt').textContent = installedCount ? `${enabledCount}/${installedCount}` : '0';
   }
   if ($('int-installed-summary')) {
-    $('int-installed-summary').textContent = `已装 ${installedCount} · 启用 ${enabledCount}`;
+    $('int-installed-summary').textContent = String(installedCount);
   }
   const listEl = $('integrations-list');
   if (listEl) {
+    const groupFilter = $('catalog-group')?.value || '';
     if (!items.length) {
-      listEl.innerHTML = '<div class="empty-state">暂未安装任何拓展功能，可在下方「可选拓展功能」按需点击安装。</div>';
+      listEl.innerHTML = '<div class="empty-state">还没有安装拓展，前往「发现拓展」挑选。</div>';
     } else {
-      listEl.innerHTML = items.map((it) => {
+      const renderInstalledCard = (it) => {
         const sid = esc(it.service_id);
         const ver = esc(it.plugin_version || '1.0.0');
         const regionTag = it.region === 'cn' ? '国内可用' : '海外直连';
@@ -3496,7 +3659,9 @@ function renderIntegrations(data) {
             </div>
           </article>
         `;
-      }).join('');
+      };
+      const groupedHtml = renderGroupedIntegrationSections(items, groupFilter, 'int-installed-cards', renderInstalledCard);
+      listEl.innerHTML = groupedHtml || '<div class="empty-state">当前分类下还没有已安装的拓展，切换「全部分类」或前往「发现拓展」安装。</div>';
     }
   }
 
@@ -3522,7 +3687,7 @@ function renderIntegrations(data) {
       const songPart = np.artist ? `${np.artist}《${np.title}》` : `《${np.title}》`;
       $('int-np-status').textContent = `当前感知到主人正在播放${appPart}：${songPart}`;
     } else {
-      $('int-np-status').textContent = '当前暂无实时播放上报（后续接入网易云/Spotify/本机小助手后自动实时展示）';
+      $('int-np-status').textContent = '当前暂无实时播放上报（接入本机小助手后自动实时展示）';
     }
   }
 }
@@ -3567,7 +3732,7 @@ function copyIntegrationGuideText(text) {
   if (!val) return;
   if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
     navigator.clipboard.writeText(val).then(
-      () => toast('已复制到剪贴板', 'ok'),
+      () => showToast('已复制到剪贴板', 'ok'),
       () => fallbackCopyGuideText(val)
     );
     return;
@@ -3584,11 +3749,12 @@ function fallbackCopyGuideText(val) {
     ta.style.left = '-9999px';
     document.body.appendChild(ta);
     ta.select();
-    document.execCommand('copy');
-    document.body.removeChild(ta);
-    toast('已复制到剪贴板', 'ok');
+    let copied;
+    try { copied = document.execCommand('copy'); } finally { ta.remove(); }
+    if (!copied) throw new Error('复制未获允许');
+    showToast('已复制到剪贴板', 'ok');
   } catch {
-    toast(`请手动复制：${val}`, 'warn');
+    showToast(`请手动复制：${val}`, 'err');
   }
 }
 
@@ -3608,11 +3774,11 @@ function switchIntegrationDrawerTab(tab, focusInput = false) {
   if (cfgPanel) cfgPanel.hidden = target !== 'config';
   if (guidePanel) guidePanel.hidden = target !== 'guide';
   if (focusInput && target === 'config' && cfgPanel) {
-    body.scrollTo({ top: 0, behavior: 'smooth' });
-    const targetEl = cfgPanel.querySelector('[data-int-qr-start]') || cfgPanel.querySelector('input[data-int-sec-key]');
+    body.scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+    const targetEl = cfgPanel.querySelector('[data-int-qr-start]') || cfgPanel.querySelector('input[data-int-sec-key], input[data-int-cfg-key="client_id"]');
     if (targetEl) setTimeout(() => targetEl.focus(), 80);
   } else if (focusInput && target === 'guide') {
-    body.scrollTo({ top: 0, behavior: 'smooth' });
+    body.scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
   }
 }
 
@@ -3773,7 +3939,8 @@ function renderIntegrationDrawer(it) {
     return `<span class="badge ${pCls}" title="${esc(a.description)}">${esc(a.name)} · ${pLabel}</span>`;
   }).join('');
   const cacheLine = it.cached_ambient || (it.last_error ? `最近错误：${it.last_error}` : '保存并启用后将自动刷新缓存（也可点左下角「测试连通」立即查看）');
-  const showAuthSection = isQrAuth || (it.secret_fields || []).length > 0;
+  const isSpotify = it.service_id === 'spotify' && it.auth_mode === 'oauth2';
+  const showAuthSection = isSpotify || isQrAuth || (it.secret_fields || []).length > 0;
 
   body.innerHTML = `
     ${hasGuide ? `
@@ -3796,10 +3963,17 @@ function renderIntegrationDrawer(it) {
         ${it.is_personal_ambient ? `
           <label class="mem-pin-check" style="align-self:flex-start;">
             <input id="int-group-${sid}" type="checkbox" ${it.allow_in_group ? 'checked' : ''} />
-            <span>允许群聊感知状态（关闭时仅主人私聊可见）</span>
+            <span>${isSpotify ? '允许群聊查看播放状态、收听历史和常听歌曲' : '允许群聊感知状态（关闭时仅主人私聊可见）'}</span>
           </label>
         ` : ''}
       </div>
+
+      ${cfgInputs ? `
+        <div class="int-drawer-section">
+          <h4 class="int-drawer-section-title">参数配置</h4>
+          <div class="integration-form-body">${cfgInputs}</div>
+        </div>
+      ` : ''}
 
       ${showAuthSection ? `
         <div class="int-drawer-section">
@@ -3819,6 +3993,17 @@ function renderIntegrationDrawer(it) {
               <button type="button" class="btn btn-secondary btn-sm" data-int-switch-tab="guide">查看完整接入教程 →</button>
             </div>
           ` : ''}
+          ${isSpotify ? `
+            <div class="spotify-connect">
+              <p>先保存 Client ID，再生成授权链接。无需输入 Spotify 密码或 Client Secret。</p>
+              <button type="button" class="btn btn-secondary" data-spotify-auth="start">生成 Spotify 授权链接</button>
+              <div id="spotify-auth-panel" hidden>
+                <a id="spotify-authorize" class="btn btn-primary" target="_blank" rel="noopener noreferrer">前往 Spotify 授权 ↗</a>
+                <label for="spotify-callback">同意后，本机回调页可能显示无法连接。请在 5 分钟内复制地址栏完整网址并粘贴到这里，勿分享给他人。</label>
+                <input class="input" id="spotify-callback" autocomplete="off" spellcheck="false" type="password" placeholder="http://127.0.0.1:43819/callback?…" />
+                <button type="button" class="btn btn-primary" data-spotify-auth="finish">完成绑定</button>
+              </div>
+            </div>` : ''}
           ${isQrAuth ? `<div id="int-qr-box-${sid}" class="int-qr-box" hidden></div>` : ''}
           ${secInputs ? (isQrAuth ? `
             <details class="advanced-fold">
@@ -3833,13 +4018,6 @@ function renderIntegrationDrawer(it) {
           ` : `
             <div class="integration-form-body">${secInputs}</div>
           `) : ''}
-        </div>
-      ` : ''}
-
-      ${cfgInputs ? `
-        <div class="int-drawer-section">
-          <h4 class="int-drawer-section-title">参数配置</h4>
-          <div class="integration-form-body">${cfgInputs}</div>
         </div>
       ` : ''}
 
@@ -3865,6 +4043,8 @@ function openIntegrationDrawer(serviceId, initialTab = 'config') {
   const it = (state.intItems || []).find((x) => x.service_id === serviceId);
   if (!it) return;
   stopAllQrPolls();
+  state.integrationOpener = document.activeElement;
+  $('int-drawer-body').scrollTop = 0;
   state.activeIntDrawerId = serviceId;
   state.activeIntDrawerTab = (initialTab === 'guide' && it.setup_guide) ? 'guide' : 'config';
   renderIntegrationDrawer(it);
@@ -3880,7 +4060,12 @@ function openIntegrationDrawer(serviceId, initialTab = 'config') {
 
 function closeIntegrationDrawer() {
   stopAllQrPolls();
+  const sid = state.activeIntDrawerId;
   state.activeIntDrawerId = null;
+  const opener = state.integrationOpener;
+  state.integrationOpener = null;
+  if (sid) (opener?.isConnected && opener !== document.body ? opener :
+    document.querySelector(`[data-int-open="${CSS.escape(sid)}"]`))?.focus();
   const drawer = $('integration-drawer');
   if (drawer) {
     drawer.classList.remove('open');
@@ -4088,57 +4273,71 @@ async function hydrateWorldCascaders() {
   }
 }
 
+function catalogIcon(id) {
+  const paths = {
+    weather: 'M7 19a4 4 0 1 1 1-8 6 6 0 0 1 11 3 3 3 0 0 1-1 6H7 M4 8a4 4 0 0 1 7-4',
+    steam: 'M2 13l6 3 5-7a4.5 4.5 0 1 1 4 4l-5 5a3 3 0 1 1-4-4l3 2 M16 8a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0',
+    wiki_moegirl: 'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
+    bilibili: 'M7 3l4 4m6-4-4 4M5 7h14q3 0 3 3v8q0 3-3 3H5q-3 0-3-3v-8q0-3 3-3M8 12v3m8-3v3',
+    spotify: 'M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4',
+  };
+  return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[id] || 'M4 4h16v13H9l-5 4Z'}"/></svg>`;
+}
+
+const pluginNotes = {
+  spotify: '看看正在听的歌和近期排行，切歌、收藏，或加入你喜欢的歌单。',
+  steam: '随手查游戏折扣、在线人数和成就，连接账号后还能分享正在玩的游戏。',
+  bilibili: '分享视频链接就能看懂内容，扫码后还可查询历史、点赞和加入稍后再看。',
+  weather: '同步两地的天气与空气质量，出门前提醒带伞，也能查全球城市。',
+  wiki_moegirl: '从动漫角色到日常冷知识，一次查询萌娘百科和维基百科。',
+};
+
 function renderIntegrationCatalog(cat) {
-  const gridEl = $('integrations-catalog-grid');
-  if (!gridEl) return;
-  const all = Array.isArray(cat?.plugins) ? cat.plugins : [];
-  const flt = state.intCatalogFilter || 'all';
-  const list = all.filter((p) => {
-    if (flt === 'available') return p.status === 'available';
-    if (flt === 'cn') return p.region === 'cn';
-    if (flt === 'global') return p.region === 'global';
-    return true;
-  });
-  if (!list.length) {
-    gridEl.innerHTML = '<div class="empty-state">当前筛选下暂无拓展功能</div>';
+  const filter = state.intCatalogFilter;
+  const installed = filter === 'installed';
+  const tools = filter === 'tools';
+  const grid = $('integrations-catalog-grid');
+  grid.hidden = installed || tools;
+  $('integrations-list').hidden = !installed;
+  $('integration-tools').hidden = !tools;
+  $('btn-int-refresh').hidden = !installed;
+  $('catalog-group').hidden = tools;
+  $('catalog-region').hidden = installed || tools;
+  $('catalog-search').parentElement.hidden = installed || tools;
+  if (installed || tools) return;
+  const query = $('catalog-search').value.trim().toLowerCase();
+  const groupFilter = $('catalog-group').value;
+  const region = $('catalog-region').value;
+  const items = (cat?.plugins || []).filter(p =>
+    p.status === filter &&
+    (!groupFilter || getIntegrationGroupKey(p) === groupFilter) &&
+    (!region || region === p.region) &&
+    [p.plugin_id, p.display_name, p.summary, pluginNotes[p.plugin_id]].join(' ').toLowerCase().includes(query)
+  );
+  items.sort((a, b) => Number(b.plugin_id === 'spotify') - Number(a.plugin_id === 'spotify'));
+  if (!items.length) {
+    grid.innerHTML = '<div class="empty-state">没有匹配的拓展，换个分类、关键词或地区试试。</div>';
     return;
   }
-  gridEl.innerHTML = list.map((p) => {
+  const renderCatalogCard = (p) => {
     const pid = esc(p.plugin_id);
-    const isAvail = p.status === 'available';
-    const catLabel = INT_CAT_LABEL[p.category] || '拓展';
-    const authLabel = INT_AUTH_LABEL[p.auth_mode] || p.auth_mode || '标准';
-    let statusBadge = '<span class="badge">规划中</span>';
-    let actionHtml = '<button type="button" class="btn btn-secondary btn-sm" disabled>即将推出</button>';
-    if (p.installed && p.update_available) {
-      statusBadge = `<span class="badge warn tabular">可升级 v${esc(p.version)}</span>`;
-      actionHtml = `
-        <button type="button" class="btn btn-primary btn-sm" data-cat-install="${pid}">更新</button>
-        <button type="button" class="btn btn-danger btn-sm" data-cat-uninstall="${pid}">卸载</button>
-      `;
-    } else if (p.installed) {
-      statusBadge = `<span class="badge ok tabular">已安装 v${esc(p.installed_version || p.version)}</span>`;
-      actionHtml = `<button type="button" class="btn btn-danger btn-sm" data-cat-uninstall="${pid}">卸载</button>`;
-    } else if (isAvail) {
-      statusBadge = `<span class="badge ok tabular">可安装 v${esc(p.version)}</span>`;
-      actionHtml = `<button type="button" class="btn btn-primary btn-sm" data-cat-install="${pid}">安装功能</button>`;
-    }
-    return `
-      <article class="catalog-card ${isAvail ? 'is-available' : ''}">
-        <div class="row-between" style="gap:6px; align-items:flex-start;">
-          <strong>${esc(p.display_name)}</strong>
-          <span class="badge ${p.region === 'cn' ? 'gemini' : ''}">${p.region === 'cn' ? '国内' : '海外'}</span>
-        </div>
-        <div class="row" style="gap:6px; flex-wrap:wrap;">
-          ${statusBadge}
-          <span class="badge">${esc(catLabel)}</span>
-          <span class="badge">${esc(authLabel)}</span>
-        </div>
-        <p class="integration-planned-desc">${esc(p.summary)}</p>
-        <div class="catalog-card-foot">${actionHtml}</div>
-      </article>
-    `;
-  }).join('');
+    const isInstalled = p.installed && !p.update_available;
+    const action = p.status !== 'available' ? '<span>敬请期待</span>' : isInstalled
+      ? `<button type="button" class="btn btn-secondary" data-cat-open="${pid}">设置 ↗</button>`
+      : `<button type="button" class="btn btn-primary" data-cat-install="${pid}">${p.update_available ? '更新 ↑' : '＋ 安装'}</button>`;
+    return `<article data-plugin="${pid}" class="catalog-card">
+      <div class="plugin-top">
+        ${catalogIcon(p.plugin_id)}
+        <div><small>${esc(INT_CAT_LABEL[p.category] || '拓展')}　/　${p.region === 'cn' ? '国内' : '海外'}</small>
+          <h3>${esc(p.display_name)}</h3></div>
+      </div>
+      <p>${esc(pluginNotes[p.plugin_id] || p.summary)}</p>
+      <div class="catalog-card-foot">
+        <span>${isInstalled ? '✓ 已安装' : esc(INT_AUTH_LABEL[p.auth_mode] || '标准')} · v${esc(p.version)}</span>${action}
+      </div>
+    </article>`;
+  };
+  grid.innerHTML = renderGroupedIntegrationSections(items, groupFilter, 'int-catalog-cards', renderCatalogCard);
 }
 
 async function loadIntegrations() {
@@ -4179,6 +4378,9 @@ async function installCatalogPlugin(pluginId) {
     if (res.catalog) {
       state.intCatalog = res.catalog;
       renderIntegrationCatalog(res.catalog);
+    }
+    if (state.activeTab === 'integrations' && !state.activeIntDrawerId && res.item?.auth_mode === 'oauth2') {
+      openIntegrationDrawer(pluginId, 'guide');
     }
     showToast(`已安装并启用「${res.item?.display_name || pluginId}」v${res.item?.plugin_version || ''}`, 'ok');
   } catch (e) {
@@ -4303,6 +4505,7 @@ async function testIntegrationCard(serviceId) {
   const outEl = $(`int-test-result-${serviceId}`);
   if (outEl) {
     outEl.hidden = false;
+    outEl.scrollIntoView({ block: 'nearest' });
     outEl.className = 'cred-test-result';
     outEl.textContent = '正在测试连通性…';
   }
@@ -4320,8 +4523,48 @@ async function testIntegrationCard(serviceId) {
     if (outEl) {
       outEl.hidden = false;
       outEl.className = 'cred-test-result err';
-      outEl.textContent = `测试请求异常：${e.message}`;
+      outEl.textContent = `连通失败：${e.message}`;
     }
+  }
+}
+
+async function authorizeSpotify(button) {
+  const finish = button.dataset.spotifyAuth === 'finish';
+  const callback = $('spotify-callback');
+  const panel = $('spotify-auth-panel');
+  const link = $('spotify-authorize');
+  if (!finish) {
+    const client = $('int-drawer-body').querySelector('[data-int-cfg-key="client_id"]');
+    const saved = state.intItems.find(it => it.service_id === 'spotify')?.config?.client_id;
+    if (!saved || client.value.trim() !== saved) {
+      showToast('请先填写 Client ID 并保存配置', 'err');
+      client.focus();
+      return;
+    }
+    panel.hidden = true;
+  }
+  button.disabled = true;
+  try {
+    const payload = finish ? {callback: callback.value.trim()} : {};
+    callback.value = '';
+    const res = await api('/api/integrations/spotify/oauth', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload),
+    });
+    if (finish) {
+      renderIntegrations(res.summary);
+      if (button.isConnected && state.activeIntDrawerId === 'spotify') renderIntegrationDrawer(res.item);
+      showToast('Spotify 已绑定，可测试连通性', 'ok');
+    } else {
+      const url = new URL(res.url);
+      if (url.origin !== 'https://accounts.spotify.com' || url.pathname !== '/authorize') throw new Error('无效的授权地址');
+      link.href = url.href;
+      panel.hidden = false;
+      if (button.isConnected && state.activeIntDrawerId === 'spotify') link.focus();
+    }
+  } catch (err) {
+    showToast(err.message, 'err');
+  } finally {
+    button.disabled = false;
   }
 }
 
@@ -4482,7 +4725,7 @@ function updateCognitionSliderLabels() {
       stBadge.textContent = `已增量微调 ${overrides} 项`;
     } else {
       stBadge.className = 'badge ok';
-      stBadge.textContent = '跟随人设卡 · 零冗余';
+      stBadge.textContent = '跟随人设卡';
     }
   }
 }
@@ -4496,7 +4739,7 @@ function resetCognitionTuningDefaults() {
   if ($('cog-tune-proactive-care')) $('cog-tune-proactive-care').checked = false;
   if ($('cog-tune-directives')) $('cog-tune-directives').value = '';
   updateCognitionSliderLabels();
-  showToast('已全部恢复为「跟随人设卡默认」，点击右侧保存立即生效', 'ok');
+  showToast('已全部恢复为「跟随人设卡默认」，保存后生效', 'ok');
 }
 
 function renderCognition(snap) {
@@ -4514,7 +4757,7 @@ function renderCognition(snap) {
   if ($('cog-bond-title')) $('cog-bond-title').textContent = imp.bond_title || '海屿手账的专属主人';
   if ($('cog-mood-badge')) $('cog-mood-badge').textContent = imp.mood || '元气值班中';
   if ($('nav-cognition-badge')) $('nav-cognition-badge').textContent = (imp.mood || '手账').slice(0, 6);
-  if ($('cog-mood-note')) $('cog-mood-note').textContent = imp.mood_note || '正在玻璃鱼缸边晃尾巴，等主人随时来聊天~';
+  if ($('cog-mood-note')) $('cog-mood-note').textContent = imp.mood_note || '正在小岛上晃尾巴，等主人随时来聊天~';
   if ($('cog-impression-summary')) $('cog-impression-summary').textContent = imp.summary || '';
   if ($('cog-impression-tags')) {
     const tags = Array.isArray(imp.tags) ? imp.tags : [];
@@ -4845,6 +5088,4 @@ async function refreshCognitionImpression() {
   renderQuota(null);
   switchTab(location.hash.slice(1) || 'overview', { updateHash: false });
   await refreshAll({ silent: true });
-  if (state.activeTab === 'models') await loadModelsConfig();
-  if (state.activeTab === 'memories') loadScopeData();
 })();

@@ -104,12 +104,24 @@
     {
       "plugin_id": "spotify",
       "display_name": "Spotify",
-      "version": "0.1.0",
+      "version": "1.0.0",
       "region": "global",
       "category": "media",
       "auth_mode": "oauth2",
-      "status": "planned",
-      "summary": "实时感知正在播放的歌曲与最近常听，支持聊天遥控切歌、暂停、红心收藏与加歌单。"
+      "status": "available",
+      "summary": "连接 Spotify，感知当前播放、查询最近与常听歌曲，主人可遥控播放、收藏或加入歌单。",
+      "files": [
+        {
+          "path": "plugin.json",
+          "sha256": "492e1ac69998c4a83c78481eb04acdb1ea0b6591716c5468eff6df5b9b9de227",
+          "size": 714
+        },
+        {
+          "path": "plugin.py",
+          "sha256": "33e75326386cda48dbc4849cb9a65462a6613aca5616b048131d2eba38a998be",
+          "size": 13961
+        }
+      ]
     },
     {
       "plugin_id": "discord",

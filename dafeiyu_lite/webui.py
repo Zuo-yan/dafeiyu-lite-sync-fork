@@ -160,6 +160,7 @@ class WebUIServer:
         app.router.add_post("/api/integrations/now-playing", self._handle_update_now_playing)
         app.router.add_post("/api/integrations/{service_id}", self._handle_update_integration)
         app.router.add_get("/api/integrations/{service_id}/data/{data_key}", self._handle_integration_public_data)
+        app.router.add_post("/api/integrations/{service_id}/oauth", self._handle_integration_oauth)
         app.router.add_post("/api/integrations/{service_id}/qr/start", self._handle_integration_qr_start)
         app.router.add_post("/api/integrations/{service_id}/qr/poll", self._handle_integration_qr_poll)
         app.router.add_post("/api/integrations/{service_id}/test", self._handle_test_integration)
@@ -926,6 +927,16 @@ class WebUIServer:
             return web.json_response(data, headers={"Cache-Control": "public, max-age=86400"})
         except (ValueError, KeyError) as err:
             return web.json_response({"ok": False, "error": str(err)}, status=404)
+
+    async def _handle_integration_oauth(self, request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+            if not isinstance(body, dict) or not isinstance(body.get("callback", ""), str):
+                raise ValueError("授权请求格式无效")
+            result = await self.hub.integrations.oauth(request.match_info["service_id"], body.get("callback"))
+            return web.json_response({"ok": True, **result}, headers={"Cache-Control": "no-store"})
+        except ValueError as err:
+            return web.json_response({"ok": False, "error": str(err)}, status=400)
 
     async def _handle_integration_qr_start(self, request: web.Request) -> web.Response:
         service_id = request.match_info["service_id"].strip()

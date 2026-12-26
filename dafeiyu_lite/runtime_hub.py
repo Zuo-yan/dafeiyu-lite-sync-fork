@@ -1201,7 +1201,7 @@ class RuntimeHub:
             "请严格只输出一个合法 JSON 对象，字段如下：\n"
             '{"bond_title": "4~12字专属羁绊称号", '
             '"mood": "2~8字大肥鱼当前心情状态", '
-            '"mood_note": "15~45字大肥鱼在鱼缸边的状态独白", '
+            '"mood_note": "15~45字大肥鱼在小岛上的状态独白", '
             '"summary": "90~200字第一人称印象手账评语，生动自然像写给主人的小纸条", '
             '"tags": ["4到6个2~8字的可爱关键词标签"]}'
         )
@@ -2220,7 +2220,7 @@ class RuntimeHub:
                                 fallback_text = act_res.summary
                                 res.reply = fallback_text
                                 res.reply_bubbles = (fallback_text,)
-                        elif not act_res.ok and (not res.reply or act_res.error == "owner_only"):
+                        elif op_svc == "spotify" or (not act_res.ok and (not res.reply or act_res.error == "owner_only")):
                             res.reply = act_res.summary
                             res.reply_bubbles = (act_res.summary,)
 
