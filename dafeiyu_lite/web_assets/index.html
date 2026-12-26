@@ -430,6 +430,142 @@
               </div>
             </div>
           </div>
+
+          <div class="card" id="dyn-routing-card" style="margin-top:16px;">
+            <div class="card-header">
+              <div>
+                <div class="row" style="gap:8px; flex-wrap:wrap;">
+                  <h2 class="card-title">智能动态调度与低额度省电</h2>
+                  <span id="dyn-status-badge" class="badge">固定单模型</span>
+                </div>
+                <div class="card-desc">由 Decision 2 零额外延迟判别任务复杂度（闲聊 / 常规 / 深度），支持双模型分工、同家族动态思考强度（保留热窗）与低额度自动省电降档</div>
+              </div>
+              <button id="btn-save-dynamic-routing" class="btn btn-primary btn-sm" type="button">保存动态调度</button>
+            </div>
+
+            <div class="dyn-mode-grid" id="dyn-mode-group" role="radiogroup" aria-label="模型动态调度模式">
+              <label class="dyn-mode-card">
+                <input type="radio" name="dyn-mode" id="dyn-mode-fixed" value="fixed" checked />
+                <div class="dyn-mode-body">
+                  <strong>固定单模型</strong>
+                  <span>全部对话统一使用上方主力模型，经典稳定零切换（仍可单独开启低额度省电）</span>
+                </div>
+              </label>
+              <label class="dyn-mode-card">
+                <input type="radio" name="dyn-mode" id="dyn-mode-dual" value="dual" />
+                <div class="dyn-mode-body">
+                  <strong>双模型分工（推荐）</strong>
+                  <span>日常闲聊用上方主模型，遇到代码/分析/长文等正经任务自动升舱至强模型</span>
+                </div>
+              </label>
+              <label class="dyn-mode-card">
+                <input type="radio" name="dyn-mode" id="dyn-mode-auto" value="auto" />
+                <div class="dyn-mode-body">
+                  <strong>全权决策动态调优</strong>
+                  <span>由 Decision 2 自动按任务复杂度在账号全部可用模型与思考档位中择优分配</span>
+                </div>
+              </label>
+            </div>
+
+            <div id="dyn-routing-body" class="dyn-section-box" style="margin-top:14px;">
+              <div class="grid-2" style="gap:12px;">
+                <div>
+                  <label class="field-label" for="dyn-deep-model">正经任务强模型（深度任务自动升舱）</label>
+                  <select id="dyn-deep-model" class="select"></select>
+                </div>
+                <div style="display:flex; align-items:flex-end;">
+                  <label class="mem-pin-check" style="margin-bottom:6px;">
+                    <input id="dyn-effort-enabled" type="checkbox" checked />
+                    <span>开启动态思考强度（同家族 Low ⇄ Medium ⇄ High 自动调节并保留热窗）</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <div class="dyn-section-box" style="margin-top:12px;">
+              <div class="row-between" style="gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+                <label class="mem-pin-check">
+                  <input id="dyn-saver-enabled" type="checkbox" />
+                  <strong>低额度自动省电降档（独立护栏 · 任意模式均生效）</strong>
+                </label>
+                <span class="muted" style="font-size:12px;">触发时先自动将思考强度封顶压低至 Low，减少思考消耗</span>
+              </div>
+              <div class="grid-2" style="gap:12px;">
+                <div>
+                  <label class="field-label" for="dyn-saver-threshold">省电触发阈值（当前模型池 5h 或本周剩余 ≤）</label>
+                  <select id="dyn-saver-threshold" class="select">
+                    <option value="10">≤ 10%（临近见底时省电）</option>
+                    <option value="15">≤ 15%</option>
+                    <option value="20" selected>≤ 20%（推荐平衡）</option>
+                    <option value="25">≤ 25%</option>
+                    <option value="30">≤ 30%（较早开启省电）</option>
+                    <option value="40">≤ 40%（保守续航）</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="field-label" for="dyn-saver-model">低额度省电模型（可选，留空自动压低档位或借道富余池）</label>
+                  <select id="dyn-saver-model" class="select"></select>
+                </div>
+              </div>
+              <label class="mem-pin-check" style="margin-top:10px;">
+                <input id="dyn-saver-cross-pool" type="checkbox" checked />
+                <span>允许切往指定省电模型或借道余量充裕的另一模型池（关闭则仅压低当前模型思考档至 Low，保持绝对一致语感）</span>
+              </label>
+            </div>
+
+            <details class="advanced-fold" style="margin-top:12px;">
+              <summary class="advanced-fold-summary">
+                <span>高级调度参数（三档思考强度映射 / 升级阈值 / 看图与联网加权）</span>
+                <span class="badge">可选调优</span>
+              </summary>
+              <div class="advanced-fold-body cognition-form-stack">
+                <div class="dyn-effort-grid">
+                  <div>
+                    <label class="field-label" for="dyn-effort-casual">日常闲聊思考强度</label>
+                    <select id="dyn-effort-casual" class="select">
+                      <option value="low" selected>Low（推荐·秒回省额）</option>
+                      <option value="medium">Medium</option>
+                      <option value="keep">保持模型原档位</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="field-label" for="dyn-effort-standard">常规问答思考强度</label>
+                    <select id="dyn-effort-standard" class="select">
+                      <option value="low">Low</option>
+                      <option value="medium" selected>Medium（推荐·均衡）</option>
+                      <option value="high">High</option>
+                      <option value="keep">保持模型原档位</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="field-label" for="dyn-effort-deep">深度任务思考强度</label>
+                    <select id="dyn-effort-deep" class="select">
+                      <option value="medium">Medium</option>
+                      <option value="high" selected>High（推荐·强推理）</option>
+                      <option value="xhigh">XHigh（若模型支持）</option>
+                      <option value="keep">保持模型原档位</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="spacetime-form-grid">
+                  <div>
+                    <label class="field-label" for="dyn-deep-threshold">深度任务升级置信度阈值（0.40 ~ 0.95）</label>
+                    <input id="dyn-deep-threshold" class="input tabular" type="number" min="0.40" max="0.95" step="0.02" value="0.68" />
+                  </div>
+                  <div style="display:flex; align-items:flex-end;">
+                    <label class="mem-pin-check" style="margin-bottom:6px;">
+                      <input id="dyn-boost-media-search" type="checkbox" checked />
+                      <span>附图或触发联网查证时保底使用「常规问答」档</span>
+                    </label>
+                  </div>
+                </div>
+                <div class="row-between" style="gap:8px; flex-wrap:wrap;">
+                  <span class="card-desc">当 Decision 2 未配置或冷却时，双模型/全自动模式会自动启用本地 0ms 复杂度启发式兜底。</span>
+                  <button id="btn-dyn-reset-defaults" class="btn btn-secondary btn-sm" type="button">恢复推荐默认值</button>
+                </div>
+              </div>
+            </details>
+          </div>
         </div>
 
         <!-- 子面板 2：决策与联网 -->
@@ -1237,6 +1373,71 @@
             <div class="advanced-fold-body">
               <div id="consolidation-logs-list" class="backup-list">
                 <div class="empty-state">暂无整理记录</div>
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="row" style="gap:8px; flex-wrap:wrap;">
+                <h2 class="card-title">记忆导出、导入与服务端备份</h2>
+                <span id="mem-bak-summary-badge" class="badge ok tabular">每日自动备份 · 保留 2 份</span>
+              </div>
+              <div class="card-desc">默认导出最优选全量无损 JSON（含 Mythos/Opus/Sonnet 分级、特殊日子与摘要），支持原样导入迁移；每日自动备份严格限额不占磁盘</div>
+            </div>
+            <div class="row" style="gap:8px; flex-wrap:wrap;">
+              <button id="btn-mem-export-json" class="btn btn-primary btn-sm" type="button">导出 JSON 备份（推荐）</button>
+              <button id="btn-mem-export-md" class="btn btn-secondary btn-sm" type="button">导出 Markdown 手账</button>
+              <button id="btn-mem-export-sqlite" class="btn btn-secondary btn-sm" type="button">下载 SQLite 热备</button>
+              <button id="btn-mem-bak-create" class="btn btn-secondary btn-sm" type="button">立即拍服务端快照</button>
+            </div>
+          </div>
+
+          <div class="mem-bak-toolbar">
+            <div class="row" style="gap:10px; flex-wrap:wrap; align-items:center;">
+              <select id="mem-bak-scope" class="select mem-bak-select" aria-label="导出与备份范围">
+                <option value="all" selected>范围：全部作用域（推荐）</option>
+                <option value="current">范围：仅当前选中作用域</option>
+              </select>
+              <label class="mem-pin-check" title="勾选后 JSON / Markdown 导出会附带历史聊天记录">
+                <input id="mem-bak-include-turns" type="checkbox" />
+                <span>导出附带历史聊天记录</span>
+              </label>
+            </div>
+            <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
+              <select id="mem-import-mode" class="select mem-bak-select" aria-label="导入合并方式">
+                <option value="merge" selected>导入模式：安全合并去重（推荐）</option>
+                <option value="replace">导入模式：覆盖还原（先自动应急备份）</option>
+              </select>
+              <input id="mem-import-file" type="file" accept=".json,.gz,application/json,application/gzip" hidden />
+              <button id="btn-mem-import" class="btn btn-secondary btn-sm" type="button">选择备份文件导入 (.json / .json.gz)</button>
+            </div>
+          </div>
+
+          <details class="advanced-fold" style="margin-top:10px;">
+            <summary class="advanced-fold-summary">
+              <span>服务端自动快照与一键还原</span>
+              <span id="mem-bak-count-badge" class="badge tabular">0 份</span>
+            </summary>
+            <div class="advanced-fold-body">
+              <div class="mem-bak-policy-row">
+                <label class="mem-pin-check">
+                  <input id="mem-auto-bak-enabled" type="checkbox" checked />
+                  <span>每天后台自动备份 1 份紧凑快照（Gzip 压缩，仅几十 KB）</span>
+                </label>
+                <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
+                  <select id="mem-auto-bak-keep" class="select mem-bak-keep-select" aria-label="自动备份保留份数">
+                    <option value="1">自动备份保留 1 份</option>
+                    <option value="2" selected>自动备份保留 2 份（推荐）</option>
+                    <option value="3">自动备份保留 3 份</option>
+                  </select>
+                  <button id="btn-mem-bak-save-cfg" class="btn btn-secondary btn-sm" type="button">保存备份策略</button>
+                </div>
+              </div>
+              <div id="mem-backups-list" class="backup-list" style="margin-top:10px;">
+                <div class="empty-state">暂无服务端快照，点击「立即拍服务端快照」或等待每日自动备份</div>
               </div>
             </div>
           </details>

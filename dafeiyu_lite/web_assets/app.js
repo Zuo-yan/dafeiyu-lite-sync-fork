@@ -840,6 +840,106 @@ function renderRouting(s) {
   };
   fillSelect('rt-fallback-1', rt.fallback_1);
   fillSelect('rt-fallback-2', rt.fallback_2);
+  renderDynamicRouting(rt.dynamic, models, agyInfo.model_labels || {});
+}
+
+function syncDynamicModeVisuals() {
+  const mode = document.querySelector('input[name="dyn-mode"]:checked')?.value || 'fixed';
+  const body = $('dyn-routing-body');
+  if (body) body.classList.toggle('is-muted', mode === 'fixed');
+  const saverOn = !!$('dyn-saver-enabled')?.checked;
+  if ($('dyn-saver-threshold')) $('dyn-saver-threshold').disabled = !saverOn;
+  if ($('dyn-saver-cross-pool')) $('dyn-saver-cross-pool').disabled = !saverOn;
+  if ($('dyn-saver-model')) $('dyn-saver-model').disabled = !saverOn || !$('dyn-saver-cross-pool')?.checked;
+}
+
+function renderDynamicRouting(dyn, models, modelLabels) {
+  if (!dyn || typeof dyn !== 'object') return;
+  const mode = dyn.mode || 'fixed';
+  const modeLabels = { fixed: '固定单模型', dual: '双模型分工', auto: '全权决策动态调优' };
+  const badge = $('dyn-status-badge');
+  if (badge) {
+    const saverPart = dyn.quota_saver_enabled ? ` · 省电≤${dyn.quota_saver_threshold_pct ?? 20}%` : '';
+    badge.textContent = `${modeLabels[mode] || mode}${saverPart}`;
+    badge.className = `badge tabular ${mode !== 'fixed' || dyn.quota_saver_enabled ? 'ok' : ''}`;
+  }
+  if (state.dynamicRoutingDirty) return;
+
+  const radio = $(`dyn-mode-${mode}`);
+  if (radio) radio.checked = true;
+  if ($('dyn-effort-enabled')) $('dyn-effort-enabled').checked = dyn.effort_enabled !== false;
+  if ($('dyn-saver-enabled')) $('dyn-saver-enabled').checked = !!dyn.quota_saver_enabled;
+  if ($('dyn-saver-threshold')) $('dyn-saver-threshold').value = String(dyn.quota_saver_threshold_pct ?? 20);
+  if ($('dyn-saver-cross-pool')) $('dyn-saver-cross-pool').checked = dyn.quota_saver_cross_pool !== false;
+  if ($('dyn-effort-casual')) $('dyn-effort-casual').value = dyn.casual_effort || 'low';
+  if ($('dyn-effort-standard')) $('dyn-effort-standard').value = dyn.standard_effort || 'medium';
+  if ($('dyn-effort-deep')) $('dyn-effort-deep').value = dyn.deep_effort || 'high';
+  if ($('dyn-deep-threshold')) $('dyn-deep-threshold').value = String(dyn.deep_threshold ?? 0.68);
+  if ($('dyn-boost-media-search')) $('dyn-boost-media-search').checked = dyn.boost_on_media_search !== false;
+
+  const populateOptSelect = (elId, emptyLabel, selectedVal) => {
+    const sel = $(elId);
+    if (!sel) return;
+    const opts = [`<option value="">${esc(emptyLabel)}</option>`].concat(
+      models.map((mid) => `<option value="${esc(mid)}">${esc(modelLabels[mid] || mid)}</option>`)
+    );
+    sel.innerHTML = opts.join('');
+    sel.value = selectedVal || '';
+  };
+  populateOptSelect('dyn-deep-model', '（自动择优旗舰模型 / 同主模型高档）', dyn.deep_model);
+  populateOptSelect('dyn-saver-model', '（自动压低档位或借道富余池）', dyn.quota_saver_model);
+  syncDynamicModeVisuals();
+}
+
+function resetDynamicRoutingDefaults() {
+  if ($('dyn-effort-enabled')) $('dyn-effort-enabled').checked = true;
+  if ($('dyn-effort-casual')) $('dyn-effort-casual').value = 'low';
+  if ($('dyn-effort-standard')) $('dyn-effort-standard').value = 'medium';
+  if ($('dyn-effort-deep')) $('dyn-effort-deep').value = 'high';
+  if ($('dyn-deep-threshold')) $('dyn-deep-threshold').value = '0.68';
+  if ($('dyn-boost-media-search')) $('dyn-boost-media-search').checked = true;
+  if ($('dyn-saver-threshold')) $('dyn-saver-threshold').value = '20';
+  if ($('dyn-saver-cross-pool')) $('dyn-saver-cross-pool').checked = true;
+  state.dynamicRoutingDirty = true;
+  syncDynamicModeVisuals();
+  showToast('已填入推荐动态调度默认值，点击「保存动态调度」生效', 'ok');
+}
+
+async function saveDynamicRoutingConfig() {
+  const btn = $('btn-save-dynamic-routing');
+  if (btn) btn.disabled = true;
+  try {
+    const mode = document.querySelector('input[name="dyn-mode"]:checked')?.value || 'fixed';
+    await api('/api/routing', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        dynamic: {
+          mode,
+          effort_enabled: !!$('dyn-effort-enabled')?.checked,
+          deep_model: $('dyn-deep-model')?.value || '',
+          deep_threshold: Number($('dyn-deep-threshold')?.value || 0.68),
+          casual_effort: $('dyn-effort-casual')?.value || 'low',
+          standard_effort: $('dyn-effort-standard')?.value || 'medium',
+          deep_effort: $('dyn-effort-deep')?.value || 'high',
+          boost_on_media_search: !!$('dyn-boost-media-search')?.checked,
+          quota_saver_enabled: !!$('dyn-saver-enabled')?.checked,
+          quota_saver_threshold_pct: Number($('dyn-saver-threshold')?.value || 20),
+          quota_saver_cross_pool: !!$('dyn-saver-cross-pool')?.checked,
+          quota_saver_model: $('dyn-saver-model')?.value || '',
+        },
+      }),
+    });
+    state.dynamicRoutingDirty = false;
+    showToast('动态模型调度与省电策略已保存生效', 'ok');
+    await refreshAll({ silent: true });
+    petReact('routing_saved', { targetEl: btn });
+  } catch (e) {
+    showToast(`保存动态调度失败：${e.message}`, 'err');
+    petReact('error', { targetEl: btn });
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function saveRoutingConfig() {
@@ -1442,7 +1542,7 @@ function renderSandboxSelectors(status) {
 
 async function loadScopeData() {
   if (!state.selectedScope) return;
-  await Promise.all([loadMemories(), loadTurns(), loadMemoryLifecycle()]);
+  await Promise.all([loadMemories(), loadTurns(), loadMemoryLifecycle(), loadMemoryBackups()]);
 }
 
 function renderMemoryLifecycle(data) {
@@ -1507,6 +1607,213 @@ function renderMemoryLifecycle(data) {
       </div>
     `;
   }).join('');
+}
+
+function formatCompactBytes(bytes) {
+  const n = Number(bytes || 0);
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function renderMemoryBackups(data) {
+  if (!data || typeof data !== 'object') return;
+  const items = Array.isArray(data.items) ? data.items : [];
+  const enabled = data.auto_enabled !== false;
+  const keep = Number(data.auto_keep || 2);
+  if ($('mem-auto-bak-enabled')) $('mem-auto-bak-enabled').checked = enabled;
+  if ($('mem-auto-bak-keep')) $('mem-auto-bak-keep').value = String(Math.max(1, Math.min(3, keep)));
+  if ($('mem-bak-summary-badge')) {
+    $('mem-bak-summary-badge').textContent = enabled
+      ? `每日自动备份 · 保留 ${keep} 份 · 共 ${items.length} 份 (${formatCompactBytes(data.total_bytes)})`
+      : `自动备份已暂停 · 共 ${items.length} 份 (${formatCompactBytes(data.total_bytes)})`;
+    $('mem-bak-summary-badge').className = `badge tabular ${enabled ? 'ok' : ''}`;
+  }
+  if ($('mem-bak-count-badge')) $('mem-bak-count-badge').textContent = `${items.length} 份`;
+
+  const listEl = $('mem-backups-list');
+  if (!listEl) return;
+  if (!items.length) {
+    listEl.innerHTML = '<div class="empty-state">暂无服务端快照，点击「立即拍服务端快照」或等待每日自动备份</div>';
+    return;
+  }
+  const kindMeta = {
+    auto: { label: '每日自动', cls: 'ok' },
+    manual: { label: '手动快照', cls: 'gemini' },
+    pre_restore: { label: '还原前保护', cls: 'warn' },
+  };
+  listEl.innerHTML = items.map((it) => {
+    const km = kindMeta[it.kind] || kindMeta.manual;
+    const c = it.counts || {};
+    const scopeTxt = it.scope_filter && it.scope_filter !== 'all' ? `作用域:${it.scope_filter.slice(-10)}` : '全部作用域';
+    const detail = `${c.active_memories ?? c.memories ?? 0} 条活跃记忆 · ${c.special_days ?? 0} 特殊日子 · ${scopeTxt} · ${formatCompactBytes(it.size_bytes)}`;
+    const dlUrl = `/api/memories/backups/${encodeURIComponent(it.name)}/download`;
+    return `
+      <div class="backup-item mem-bak-item">
+        <div class="mem-bak-item-info">
+          <div class="row" style="gap:6px; flex-wrap:wrap; align-items:center;">
+            <span class="badge ${km.cls}">${esc(km.label)}</span>
+            <strong class="tabular" style="font-size:12.5px;">${esc(it.mtime || it.name)}</strong>
+          </div>
+          <div class="muted tabular" style="font-size:11.5px;">${esc(detail)}</div>
+        </div>
+        <div class="row" style="gap:6px; flex-wrap:wrap;">
+          <a class="btn btn-secondary btn-sm" href="${dlUrl}" download="${esc(it.name)}">下载</a>
+          <button class="btn btn-secondary btn-sm" type="button" data-bak-act="merge" data-bak-name="${esc(it.name)}">合并还原</button>
+          <button class="btn btn-secondary btn-sm" type="button" data-bak-act="replace" data-bak-name="${esc(it.name)}">覆盖还原</button>
+          <button class="btn btn-danger btn-sm" type="button" data-bak-act="delete" data-bak-name="${esc(it.name)}">删除</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+async function loadMemoryBackups() {
+  try {
+    const d = await api('/api/memories/backups');
+    renderMemoryBackups(d);
+  } catch {
+    if ($('mem-bak-summary-badge')) $('mem-bak-summary-badge').textContent = '备份列表加载失败';
+  }
+}
+
+function getSelectedBackupScope() {
+  const mode = $('mem-bak-scope')?.value || 'all';
+  return mode === 'current' ? (state.selectedScope || 'all') : 'all';
+}
+
+function triggerMemoryExport(fmt) {
+  const scope = getSelectedBackupScope();
+  const incTurns = $('mem-bak-include-turns')?.checked ? '1' : '0';
+  const url = `/api/memories/export?format=${encodeURIComponent(fmt)}&scope=${encodeURIComponent(scope)}&include_turns=${incTurns}`;
+  window.location.assign(url);
+  const labels = { json: 'JSON 完整备份', md: 'Markdown 手账', sqlite: 'SQLite 整库热备' };
+  showToast(`正在下载 ${labels[fmt] || fmt}…`, 'ok');
+}
+
+async function createMemoryBackupNow() {
+  const btn = $('btn-mem-bak-create');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api('/api/memories/backups', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        scope_key: getSelectedBackupScope() === 'all' ? '' : getSelectedBackupScope(),
+        include_turns: !!$('mem-bak-include-turns')?.checked,
+      }),
+    });
+    renderMemoryBackups(res);
+    showToast(`已创建紧凑快照：${res.snapshot?.name || '成功'}`, 'ok');
+  } catch (e) {
+    showToast(`创建快照失败：${e.message}`, 'err');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function saveMemoryBackupSettings() {
+  const btn = $('btn-mem-bak-save-cfg');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api('/api/memories/backups/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        auto_enabled: !!$('mem-auto-bak-enabled')?.checked,
+        auto_keep: Number($('mem-auto-bak-keep')?.value || 2),
+      }),
+    });
+    renderMemoryBackups(res);
+    showToast('记忆自动备份策略已保存', 'ok');
+  } catch (e) {
+    showToast(`保存策略失败：${e.message}`, 'err');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function importMemoryBackupFile(file) {
+  if (!file) return;
+  const mode = $('mem-import-mode')?.value || 'merge';
+  const scope = getSelectedBackupScope();
+  const scopeArg = scope === 'all' ? '' : scope;
+  const restoreTurns = !!$('mem-bak-include-turns')?.checked;
+  if (mode === 'replace') {
+    const ok = await askConfirm(
+      '覆盖还原记忆',
+      `将用「${file.name}」覆盖恢复${scopeArg ? `作用域 ${scopeArg}` : '备份包内涉及的全部作用域'}。系统会自动先拍一份应急保护快照，确认继续？`,
+      { danger: true },
+    );
+    if (!ok) return;
+  }
+  const btn = $('btn-mem-import');
+  if (btn) btn.disabled = true;
+  try {
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('mode', mode);
+    fd.append('target_scope', scopeArg);
+    fd.append('restore_turns', restoreTurns ? '1' : '0');
+    const res = await api('/api/memories/import', { method: 'POST', body: fd });
+    renderMemoryBackups(res);
+    const r = res.result || {};
+    showToast(
+      `导入完成：新增 ${r.memories_imported || 0} 条记忆（跳过重复 ${r.memories_skipped || 0}），特殊日子 +${r.special_days_imported || 0}（已自动应急备份）`,
+      'ok',
+    );
+    await refreshAll({ silent: true });
+    await loadScopeData();
+  } catch (e) {
+    showToast(`导入失败：${e.message}`, 'err');
+  } finally {
+    if (btn) btn.disabled = false;
+    if ($('mem-import-file')) $('mem-import-file').value = '';
+  }
+}
+
+async function handleMemoryBackupAction(act, name) {
+  if (!name) return;
+  if (act === 'delete') {
+    const ok = await askConfirm('删除服务端快照', `确定删除快照「${name}」吗？`, { danger: true });
+    if (!ok) return;
+    try {
+      const res = await api(`/api/memories/backups/${encodeURIComponent(name)}`, { method: 'DELETE' });
+      renderMemoryBackups(res);
+      showToast('快照已删除', 'ok');
+    } catch (e) {
+      showToast(`删除失败：${e.message}`, 'err');
+    }
+    return;
+  }
+  const mode = act === 'replace' ? 'replace' : 'merge';
+  const ok = await askConfirm(
+    mode === 'replace' ? '覆盖还原记忆快照' : '合并还原记忆快照',
+    mode === 'replace'
+      ? `确定用快照「${name}」覆盖恢复对应作用域吗？还原前会自动生成应急保护快照。`
+      : `确定将快照「${name}」中的缺失记忆安全合并回当前数据库吗？（不会删除现有记忆）`,
+    { danger: mode === 'replace' },
+  );
+  if (!ok) return;
+  try {
+    const scope = getSelectedBackupScope();
+    const res = await api(`/api/memories/backups/${encodeURIComponent(name)}/restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode,
+        target_scope: scope === 'all' ? '' : scope,
+        restore_turns: !!$('mem-bak-include-turns')?.checked,
+      }),
+    });
+    renderMemoryBackups(res);
+    const r = res.result || {};
+    showToast(`还原完成：恢复 ${r.memories_imported || 0} 条记忆（跳过 ${r.memories_skipped || 0}），已自动补算向量`, 'ok');
+    await refreshAll({ silent: true });
+    await loadScopeData();
+  } catch (e) {
+    showToast(`还原失败：${e.message}`, 'err');
+  }
 }
 
 async function loadMemoryLifecycle() {
@@ -2855,6 +3162,8 @@ async function sendSandbox() {
     const moodNote = (lm && lm.mood_label)
       ? ` · 心境:${lm.mood_label}${lm.reason ? `(${lm.reason})` : ''}`
       : '';
+    const dr = res.dynamic_routing;
+    const dynNote = (dr && dr.used && dr.reason) ? ` · 动态[${dr.reason}]` : '';
     const traceList = Array.isArray(res.integrations_trace) ? res.integrations_trace : [];
     const hasActivePlugin = traceList.some((t) => t && (t.kind === 'action' || t.kind === 'enriched'));
     const hasWebSearch = !!(res.web_search && res.web_search.ok);
@@ -2870,7 +3179,7 @@ async function sendSandbox() {
       capParts.push('<span class="badge" title="本轮未调用拓展插件与原生联网">纯模型推理</span>');
     }
     const capStripHtml = `<div class="sb-cap-strip">${capParts.join('')}</div>`;
-    const metaHtml = `${capStripHtml}<div class="chat-meta tabular">${esc(res.model)}${esc(routeNote)} · ${res.latency_ms} ms · 召回 ${res.recalled_memories} 条记忆${esc(winNote)}${esc(bubbleNote)}${esc(vecNote)}${esc(intNote)}${esc(moodNote)}${esc(revNote)}${esc(memNote)}</div>`;
+    const metaHtml = `${capStripHtml}<div class="chat-meta tabular">${esc(res.model)}${esc(routeNote)}${esc(dynNote)} · ${res.latency_ms} ms · 召回 ${res.recalled_memories} 条记忆${esc(winNote)}${esc(bubbleNote)}${esc(vecNote)}${esc(intNote)}${esc(moodNote)}${esc(revNote)}${esc(memNote)}</div>`;
     if (bubbles.length > 1) {
       thinking.innerHTML = `<div>${esc(bubbles[0])}</div>`;
       bubbles.slice(1).forEach((textItem, idx) => {
@@ -2979,6 +3288,14 @@ function bindEvents() {
 
   $('btn-switch-backend').addEventListener('click', applyBackendSwitch);
   $('btn-save-routing').addEventListener('click', saveRoutingConfig);
+  $('btn-save-dynamic-routing')?.addEventListener('click', saveDynamicRoutingConfig);
+  $('btn-dyn-reset-defaults')?.addEventListener('click', resetDynamicRoutingDefaults);
+  ['dyn-mode-fixed', 'dyn-mode-dual', 'dyn-mode-auto', 'dyn-deep-model', 'dyn-effort-enabled', 'dyn-saver-enabled', 'dyn-saver-threshold', 'dyn-saver-cross-pool', 'dyn-saver-model', 'dyn-effort-casual', 'dyn-effort-standard', 'dyn-effort-deep', 'dyn-deep-threshold', 'dyn-boost-media-search'].forEach((id) => {
+    $(id)?.addEventListener('change', () => {
+      state.dynamicRoutingDirty = true;
+      syncDynamicModeVisuals();
+    });
+  });
   ['rt-enabled', 'rt-fallback-1', 'rt-fallback-2'].forEach((id) => $(id).addEventListener('change', (e) => {
     state.routingDirty = true;
     petReact('routing_edit', { targetEl: e.target });
@@ -3110,6 +3427,20 @@ function bindEvents() {
   $('btn-mem-classify')?.addEventListener('click', triggerClassifyScopeTiers);
   $('btn-mem-compact')?.addEventListener('click', triggerCompactScope);
   $('btn-mem-consolidate')?.addEventListener('click', triggerConsolidateScope);
+  $('btn-mem-export-json')?.addEventListener('click', () => triggerMemoryExport('json'));
+  $('btn-mem-export-md')?.addEventListener('click', () => triggerMemoryExport('md'));
+  $('btn-mem-export-sqlite')?.addEventListener('click', () => triggerMemoryExport('sqlite'));
+  $('btn-mem-bak-create')?.addEventListener('click', createMemoryBackupNow);
+  $('btn-mem-bak-save-cfg')?.addEventListener('click', saveMemoryBackupSettings);
+  $('btn-mem-import')?.addEventListener('click', () => $('mem-import-file')?.click());
+  $('mem-import-file')?.addEventListener('change', (e) => {
+    const f = e.target.files?.[0];
+    if (f) importMemoryBackupFile(f);
+  });
+  $('mem-backups-list')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-bak-act]');
+    if (btn) handleMemoryBackupAction(btn.dataset.bakAct, btn.dataset.bakName);
+  });
   $('consolidation-logs-list')?.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-log-revert]');
     if (btn) revertConsolidationLog(Number(btn.dataset.logRevert));

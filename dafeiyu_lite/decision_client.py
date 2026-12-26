@@ -47,12 +47,14 @@ class DecisionResponse:
 
 @dataclass(slots=True)
 class PreflightDecision:
-    """前置决策结果：联网时效判定 + 记忆语义重排。"""
+    """前置决策结果：联网时效判定 + 记忆语义重排 + 任务复杂度分级。"""
 
     used: bool
     need_web_search: bool = False
     search_prob: float = 0.0
     reranked_memory_ids: tuple[int, ...] = ()
+    task_complexity: str = ""  # "" | "casual" | "standard" | "deep"
+    complexity_confidence: float = 0.0
     latency_ms: float = 0.0
     error: str = ""
 
@@ -62,6 +64,8 @@ class PreflightDecision:
             "need_web_search": self.need_web_search,
             "search_prob": round(self.search_prob, 3),
             "reranked_count": len(self.reranked_memory_ids),
+            "task_complexity": self.task_complexity,
+            "complexity_confidence": round(self.complexity_confidence, 3),
             "latency_ms": round(self.latency_ms, 1),
             "error": self.error,
         }
@@ -328,6 +332,17 @@ class GeminiDecisionClient:
                     "才能准确回答，而不仅是闲聊或已知记忆？"
                 ),
             }
+        if str(getattr(self.config, "dynamic_routing_mode", "fixed") or "fixed").strip().lower() in ("dual", "auto"):
+            questions["task_complexity"] = {
+                "type": "choice",
+                "choices": ["casual", "standard", "deep"],
+                "instructions": (
+                    "判断当前用户消息的任务复杂度与推理深度需求："
+                    "casual=轻松日常闲聊、打招呼、情绪吐槽、斗图或简短互动；"
+                    "standard=普通生活咨询、简单科普、看图聊天或单步查资料；"
+                    "deep=代码编写或复杂排错、系统架构设计、深度多步推理计算、长文创作润色或专业方案对比分析。"
+                ),
+            }
         if self.config.decision_memory_rerank and cands:
             for m in cands:
                 snippet = (m.content or "").strip().replace("\n", " ")[:80]
@@ -369,11 +384,21 @@ class GeminiDecisionClient:
             scored_mems.sort(key=lambda pair: (-pair[0], -pair[1]))
         reranked_ids = tuple(mid for _, mid in scored_mems[: max(1, int(top_k))])
 
+        task_complexity = ""
+        complexity_confidence = 0.0
+        if "task_complexity" in questions:
+            raw_c, raw_conf, _probs = _get_choice(res.answers, "task_complexity")
+            if raw_c in ("casual", "standard", "deep"):
+                task_complexity = raw_c
+                complexity_confidence = raw_conf
+
         return PreflightDecision(
             used=True,
             need_web_search=need_search,
             search_prob=search_prob,
             reranked_memory_ids=reranked_ids,
+            task_complexity=task_complexity,
+            complexity_confidence=complexity_confidence,
             latency_ms=res.latency_ms,
         )
 

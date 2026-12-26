@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import datetime
 import json
 import re
 from pathlib import Path
@@ -130,6 +131,14 @@ class WebUIServer:
 
         app.router.add_get("/api/memories", self._handle_list_memories)
         app.router.add_post("/api/memories", self._handle_add_memory)
+        app.router.add_get("/api/memories/export", self._handle_export_memories)
+        app.router.add_post("/api/memories/import", self._handle_import_memories)
+        app.router.add_get("/api/memories/backups", self._handle_list_memory_backups)
+        app.router.add_post("/api/memories/backups", self._handle_create_memory_backup)
+        app.router.add_post("/api/memories/backups/settings", self._handle_memory_backup_settings)
+        app.router.add_get("/api/memories/backups/{name}/download", self._handle_download_memory_backup)
+        app.router.add_post("/api/memories/backups/{name}/restore", self._handle_restore_memory_backup)
+        app.router.add_delete("/api/memories/backups/{name}", self._handle_delete_memory_backup)
         app.router.add_patch("/api/memories/{mid}", self._handle_update_memory)
         app.router.add_delete("/api/memories/{mid}", self._handle_delete_memory)
         app.router.add_get("/api/memory/lifecycle", self._handle_get_memory_lifecycle)
@@ -588,6 +597,156 @@ class WebUIServer:
         scope_key = request.query.get("scope", "").strip()
         ok = self.hub.store.archive_memory(scope_key, mid)
         return web.json_response({"ok": ok})
+
+    async def _handle_export_memories(self, request: web.Request) -> web.Response:
+        fmt = (request.query.get("format") or "json").strip().lower()
+        scope_key = (request.query.get("scope") or "").strip()
+        include_turns = (request.query.get("include_turns") or "0").strip().lower() in ("1", "true", "yes")
+        include_inactive = (request.query.get("include_inactive") or "1").strip().lower() in ("1", "true", "yes")
+        ts_tag = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        scope_slug = "all" if (not scope_key or scope_key.lower() == "all") else re.sub(r"[^A-Za-z0-9_-]+", "_", scope_key)[:28]
+
+        if fmt == "sqlite":
+            with TemporaryDirectory(prefix="dafeiyu-db-bak-") as tmp:
+                dst = Path(tmp) / f"dafeiyu_lite_{ts_tag}.sqlite3"
+                self.hub.create_sqlite_backup_file(dst)
+                raw = dst.read_bytes()
+            return web.Response(
+                body=raw,
+                content_type="application/octet-stream",
+                headers={
+                    "Content-Disposition": f'attachment; filename="dafeiyu_lite_{ts_tag}.sqlite3"',
+                    "Cache-Control": "no-store",
+                },
+            )
+
+        bundle = self.hub.export_memories_data(
+            scope_key=scope_key,
+            include_inactive=include_inactive,
+            include_turns=include_turns,
+        )
+        if fmt in ("md", "markdown"):
+            md_text = self.hub.render_memories_markdown(bundle)
+            return web.Response(
+                body=md_text.encode("utf-8"),
+                content_type="text/markdown",
+                charset="utf-8",
+                headers={
+                    "Content-Disposition": f'attachment; filename="dafeiyu_memories_{scope_slug}_{ts_tag}.md"',
+                    "Cache-Control": "no-store",
+                },
+            )
+        if fmt != "json":
+            return web.json_response({"ok": False, "error": f"不支持的导出格式：{fmt}"}, status=400)
+        raw_json = json.dumps(bundle, ensure_ascii=False, indent=2).encode("utf-8")
+        return web.Response(
+            body=raw_json,
+            content_type="application/json",
+            charset="utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="dafeiyu_memories_{scope_slug}_{ts_tag}.json"',
+                "Cache-Control": "no-store",
+            },
+        )
+
+    async def _handle_list_memory_backups(self, _request: web.Request) -> web.Response:
+        return web.json_response({"ok": True, **self.hub.get_memory_backups_status()})
+
+    async def _handle_create_memory_backup(self, request: web.Request) -> web.Response:
+        body = await request.json() if request.can_read_body else {}
+        scope_key = str((body or {}).get("scope_key") or "").strip()
+        include_turns = bool((body or {}).get("include_turns", False))
+        try:
+            snap = self.hub.create_memory_snapshot(kind="manual", scope_key=scope_key, include_turns=include_turns)
+            return web.json_response({"ok": True, "snapshot": snap, **self.hub.get_memory_backups_status()})
+        except Exception as err:
+            return web.json_response({"ok": False, "error": str(err)}, status=400)
+
+    async def _handle_memory_backup_settings(self, request: web.Request) -> web.Response:
+        body = await request.json() if request.can_read_body else {}
+        try:
+            st = self.hub.update_memory_backup_settings(body or {})
+            return web.json_response({"ok": True, **st})
+        except Exception as err:
+            return web.json_response({"ok": False, "error": str(err)}, status=400)
+
+    async def _handle_download_memory_backup(self, request: web.Request) -> web.StreamResponse:
+        name = request.match_info["name"]
+        try:
+            path = self.hub.memory_backup.safe_path(name)
+        except ValueError as err:
+            raise web.HTTPBadRequest(text=str(err)) from err
+        if not path.is_file():
+            raise web.HTTPNotFound(text="备份快照不存在")
+        return web.FileResponse(
+            path,
+            headers={
+                "Content-Disposition": f'attachment; filename="{path.name}"',
+                "Cache-Control": "no-store",
+            },
+        )
+
+    async def _handle_restore_memory_backup(self, request: web.Request) -> web.Response:
+        name = request.match_info["name"]
+        body = await request.json() if request.can_read_body else {}
+        mode = str((body or {}).get("mode") or "merge").strip().lower()
+        target_scope = str((body or {}).get("target_scope") or "").strip()
+        restore_turns = bool((body or {}).get("restore_turns", False))
+        try:
+            res = self.hub.restore_memory_from_snapshot(
+                name,
+                mode=mode,
+                target_scope=target_scope,
+                restore_turns=restore_turns,
+            )
+            return web.json_response({"ok": True, "result": res, **self.hub.get_memory_backups_status()})
+        except FileNotFoundError as err:
+            return web.json_response({"ok": False, "error": str(err)}, status=404)
+        except ValueError as err:
+            return web.json_response({"ok": False, "error": str(err)}, status=400)
+
+    async def _handle_delete_memory_backup(self, request: web.Request) -> web.Response:
+        name = request.match_info["name"]
+        try:
+            ok = self.hub.memory_backup.delete_snapshot(name)
+            return web.json_response({"ok": ok, **self.hub.get_memory_backups_status()})
+        except ValueError as err:
+            return web.json_response({"ok": False, "error": str(err)}, status=400)
+
+    async def _handle_import_memories(self, request: web.Request) -> web.Response:
+        ctype = (request.headers.get("Content-Type") or "").lower()
+        raw_bytes = b""
+        mode = "merge"
+        target_scope = ""
+        restore_turns = False
+
+        if "multipart/" in ctype:
+            reader = await request.multipart()
+            async for part in reader:
+                if part.name == "file":
+                    raw_bytes = await part.read(decode=False)
+                elif part.name == "mode":
+                    mode = (await part.text()).strip().lower() or "merge"
+                elif part.name == "target_scope":
+                    target_scope = (await part.text()).strip()
+                elif part.name == "restore_turns":
+                    restore_turns = (await part.text()).strip().lower() in ("1", "true", "yes")
+        else:
+            raw_bytes = await request.read()
+            mode = (request.query.get("mode") or "merge").strip().lower()
+            target_scope = (request.query.get("target_scope") or "").strip()
+            restore_turns = (request.query.get("restore_turns") or "0").strip().lower() in ("1", "true", "yes")
+
+        try:
+            res = self.hub.import_memories_from_bytes(
+                raw_bytes,
+                mode=mode,
+                target_scope=target_scope,
+                restore_turns=restore_turns,
+            )
+            return web.json_response({"ok": True, "result": res, **self.hub.get_memory_backups_status()})
+        except ValueError as err:
+            return web.json_response({"ok": False, "error": str(err)}, status=400)
 
     async def _handle_get_memory_lifecycle(self, request: web.Request) -> web.Response:
         scope_key = request.query.get("scope", "").strip()
