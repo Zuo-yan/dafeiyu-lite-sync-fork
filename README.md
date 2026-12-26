@@ -1,6 +1,6 @@
 # 大肥鱼轻量单服务版 (`dafeiyu-lite`)
 
-- **当前版本**：`0.33.2`
+- **当前版本**：`0.35.2`
 - **默认主后端与模型**：`agy_acp` / `gemini-4-neon-low`（支持在 WebUI 运行时热切换 `Google AI Plan` 与 `OpenAI GPT Plan`）
 - **内置控制台**：`http://127.0.0.1:18080/`（默认仅监听本机回环，通过 SSH 隧道或可选 Caddy Unix Socket 鉴权代理访问）
 
@@ -8,7 +8,7 @@
 
 ---
 
-## 1. 核心能力 (`v0.33.2`)
+## 1. 核心能力 (`v0.35.2`)
 
 1. **双官方协议后端运行时热切换（Google AI Plan / OpenAI GPT Plan）**：
    - `agy_acp`（Google AI Plan · 官方 `agy acp --stdio`）：动态发现并按家族分组展示 Gemini 4（Neon / Carbon / Hydrogen）与 Claude 5.5（Sonnet / Opus）模型，自动过滤 Orchestrator 调度模型，支持三级容灾模型路由保护（按池配额跳过 + 熔断冷却 + 控制面超时进程自愈重启 + 推理超时即时 cancel 交棒），同屏展示 Gemini 与 Claude & GPT 双池订阅配额及重置倒计时；
@@ -17,7 +17,7 @@
    - 内置 `data/stickers/` 表情包图片资产与 `data/stickers_manifest.json` 元数据种子清单；
    - 首次启动时由 `dafeiyu_lite/sticker_seed.py` 幂等导入至 SQLite FTS5 索引（仅补充缺失别名，绝不覆盖你在 WebUI 中修改过的标签与启停状态），支持按对话语境检索、最近轮次防复读冷却及 QQ 官方 `file_type=1` 富媒体直发。
 3. **内置可定制 WebUI（`http://127.0.0.1:18080/`）**：
-   - 「潮汐工作台」海报风界面，集成 33 段透明背景 VP9 动作动画（精选自 MIT 协议开源项目 [`PC2005-cloud/dsh-pet`](https://github.com/PC2005-cloud/dsh-pet)，详见 `dafeiyu_lite/web_assets/pet/CREDITS.md`），采用 A/B 双 `<video>` 零闪烁无缝缓冲驱动「潮汐小岛上的大肥鱼」活体桌宠（踏浪出游、跳回小岛、8 种即兴表演动作、连戳情绪升级链、三段式睡眠状态机、配额档位钱袋联动、过阻尼弹簧拖拽与速度倾斜抛掷、右键快捷互动菜单及 Safari/WebKit 自动静态降级防黑底）；
+   - 「Google Workspace / Gemini M3 官方工作台」界面（参考 Apache-2.0 协议开源项目 [`material-components/material-web`](https://github.com/material-components/material-web)，浅色 `#F0F4F9` 外壳嵌 `#FFFFFF` 圆角画布 / 深色 `#131314` 外壳嵌 `#1B1C1D` 画布，Google 官方蓝 `#0B57D0` / 天蓝激活胶囊 `#C2E7FF`，配备可折叠左侧导航抽屉、顶栏居中宽药丸搜索栏、Google 四色环头像与三态深浅色零闪烁切换），集成 33 段透明背景 VP9 动作动画（精选自 MIT 协议开源项目 [`PC2005-cloud/dsh-pet`](https://github.com/PC2005-cloud/dsh-pet)，详见 `dafeiyu_lite/web_assets/pet/CREDITS.md`），采用 A/B 双 `<video>` 零闪烁无缝缓冲驱动「潮汐小岛上的大肥鱼」活体桌宠（踏浪出游、跳回小岛、8 种即兴表演动作、连戳情绪升级链、三段式睡眠状态机、配额档位钱袋联动、过阻尼弹簧拖拽与速度倾斜抛掷、右键快捷互动菜单及 Safari/WebKit 自动静态降级防黑底）；
    - 公网控制台登录页（`/_login`）采用「海屿晴空手账绘本风」全屏 2D 交互场景（支持桌面端/移动端 RPG 跟随镜头、左侧清泉池与右侧鲜奶池双液体区分舀取、古井干/半/满及奶蓝混色状态、伴随悬浮木桶与南北双朝向倒水、服务端 `LOGIN_ROUTES` 白名单分支路由、Flow Music 生成的传送短音效以及清透海蓝/奶白双主题暗道过场，同时完整保留原生表单降级与严格 `scrypt` / `__Host-dafeiyu-session` 安全鉴权）；
    - 精准本地托管 Claude / OpenAI / Gemini 御三家品牌图标、执勤手账护栏摘要卡、双地时空同步与同心双环配额仪表盘；
    - 新增独立主导航页**「认知与印象」**：进入该页时大肥鱼活体桌宠无缝放大进驻中央海屿光晕大舞台（自动隐藏随行小岛防重影），四周环绕展示大肥鱼当前心情、羁绊称号、双地实时天气与基于长期记忆定期/一键生成的第一人称手账印象及关键词标签；支持「主人档案与详细住址」单一数据源（一次填写自动联动同步「时空自知」与「实时天气」拓展并支持大肥鱼所在地天气感知）、高德地图 & Google Maps 双渠道 API（纯 Python GCJ-02 ⇄ WGS-84 互转、精准坐标解析及**硬性仅限主人私聊**的周边美食/商家与通勤路线查询，群聊绝对屏蔽详细门牌），并内置粘人度/吐槽度/温柔度滑块、回复详略与作息提醒边界等性格调教面板；

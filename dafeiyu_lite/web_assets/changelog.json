@@ -1,10 +1,55 @@
 {
-  "current_version": "0.33.2",
+  "current_version": "0.35.2",
   "releases": [
+    {
+      "version": "0.35.2",
+      "date": "2026-12-26",
+      "tag": "最新",
+      "title": "全量清除深色模式硬编码字体色并统一 M3 高对比度成对语义令牌",
+      "highlights": [
+        "修复模型调度三档卡片「动态 Low⇄Medium⇄High」徽章（.slot-pill.effort / .slot-pill.changed）、记忆分级标签（Mythos / Opus / Sonnet）、拓展向导链接及生活梦境标题等 45 处深色模式下硬编码暗色文字导致低对比度甚至不可见的问题",
+        "将挂在主色与强调底色上的硬编码白色文字（.tier-chip、.slot-tier-tag、.chat-msg.user、.auto-live-pill、.int-guide-num 等）与残留 var(--text)+white 组合全部统一为 M3 成对语义前景色（on-primary / on-warning / on-secondary-container）",
+        "通过 Chrome CDP 自动化巡检深色模式可见徽章、按钮与标签的 WCAG 对比度"
+      ]
+    },
+    {
+      "version": "0.35.1",
+      "date": "2026-12-26",
+      "tag": "修复",
+      "title": "修复状态弹层内引擎图标被头像样式误放大导致的排版异常",
+      "highlights": [
+        "将 styles.css 中 4 处 #console-controls img 选择器精确收窄为 #console-controls > summary > img，避免四色环头像的 100% 宽高样式误命中状态弹层里的 Gemini / Claude 品牌图标",
+        "为 .control-pop .brand-icon 显式加固 18×18 无边框无底色约束，并为 .theme-seg-btn:focus-visible 增加内缩聚焦环"
+      ]
+    },
+    {
+      "version": "0.35.0",
+      "date": "2026-12-26",
+      "tag": "重构",
+      "title": "升级为纯正 Google Workspace / Gemini 官方工作台外壳与可折叠导航抽屉",
+      "highlights": [
+        "重构桌面端整体架构：左侧 248px Google M3 Navigation Drawer（一键折叠为 72px 图标轨并持久化状态），主内容区为纯白圆角画布嵌于 #F0F4F9 外壳（深色 #131314 外壳嵌 #1B1C1D 画布）",
+        "顶栏升级为居中宽药丸搜索栏（Ctrl K 快速跳转）、无边框 40px 圆形工具按钮与 Google 四色环头像",
+        "全面切换至纯正 Google 官方色板（主蓝 #0B57D0 / 天蓝激活胶囊 #C2E7FF / 深色 #A8C7FA / #004A77），彻底移除彩虹 KPI 色块、46 处装饰性虚线边框与每页漫画插画横幅，统一中性白底/深灰卡片与 28px 圆形图标徽章",
+        "按钮升级为 Google 蓝药丸 / Outlined 细边按钮，分段标签升级为底部 3px 蓝条 Primary Tabs，进度条统一为 4px 极简线性指示条，并同步更新登录页 login.css 色板（web_auth.py 零改动）"
+      ]
+    },
+    {
+      "version": "0.34.0",
+      "date": "2026-12-26",
+      "tag": "重构",
+      "title": "基于 Google Material Design 3 全面重构全站视觉体系与深浅色主题",
+      "highlights": [
+        "参考官方开源项目 material-components/material-web (Apache-2.0) 引入完整 --md-sys-* 设计令牌体系（Seed #3B5BA9 鲸羽蓝紫），覆盖 Light / Dark 双套色阶、5 级 Surface 阶梯、Elevation 层级、Shape 圆角与 Emphasized 动效曲线",
+        "新增独立轻量模块 md3.js：支持「跟随系统 / 浅色 / 深色」三态零闪烁切换与 localStorage 持久化（顶栏图标按钮 + 状态弹层分段切换器），动态同步 theme-color、滚动顶栏层级及全站指针原点水波纹（Ripple）",
+        "彻底重构 styles.css（全部 10 个模块、模型调度工作台、认知与生活引擎、记忆与备份、拓展中心、抽屉/对话框/Snackbar 及桌宠气泡与菜单），清除硬黑描边与漫画偏移阴影，统一 M3 Pill 按钮、52×32 Switch、Outlined 输入框、移动端 Navigation Bar 胶囊底栏与 Bottom Sheet",
+        "同步升级登录页 login.css 为同源 M3 浅/深色自适应玻璃胶囊 HUD 与 28px Extra-Large 对话框（web_auth.py 鉴权核心零改动）"
+      ]
+    },
     {
       "version": "0.33.2",
       "date": "2026-12-26",
-      "tag": "最新",
+      "tag": "修复",
       "title": "修复右上角「工作台状态」浮层在多模型调度下的横向溢出问题",
       "highlights": [
         "修复 .control-pop 与 .sidebar-footer 缺少 grid-template-columns: minmax(0, 1fr) 及 min-width: 0 约束时，长引擎文案（如「全权智能调度 · Helium / Carbon / Neon」）把版本号徽章、运行引擎卡片与同步按钮撑出弹层右边界的问题",
