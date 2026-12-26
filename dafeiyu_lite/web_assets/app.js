@@ -4495,8 +4495,6 @@ function bindEvents() {
   ['cog-tune-reply-len', 'cog-tune-sleep-policy', 'cog-tune-life-influence', 'cog-tune-proactive-care'].forEach((id) => {
     $(id)?.addEventListener('change', updateCognitionSliderLabels);
   });
-  $('btn-life-reroll')?.addEventListener('click', () => rerollLifeSchedule(false));
-  $('btn-life-llm-enrich')?.addEventListener('click', () => rerollLifeSchedule(true));
   $('btn-confirm-meeting')?.addEventListener('click', confirmFirstMeeting);
   $('btn-confirm-deployed')?.addEventListener('click', confirmDeployedDate);
   $('sb-scope')?.addEventListener('change', updateSandboxPersistence);
@@ -6434,10 +6432,6 @@ function renderLifePanel(life) {
   const pro = life.proactive || {};
 
   const placeName = life.bot_location || '驻地';
-  if ($('life-enabled')) {
-    $('life-enabled').checked = true;
-    $('life-enabled').disabled = true;
-  }
   if ($('life-clock-badge')) {
     $('life-clock-badge').textContent = `${placeName} ${life.bot_clock_hm || '--:--'}`;
   }
@@ -6446,7 +6440,7 @@ function renderLifePanel(life) {
     $('life-mood-badge').className = `badge ${life.mood_badge_cls || 'ok'}`;
   }
   if ($('life-meta-desc')) {
-    const srcTag = life.day_llm_enriched ? '今日趣事已由大肥鱼亲笔润色' : '今日日程运行中（可点右上角让 AI 写今日趣事）';
+    const srcTag = life.day_llm_enriched ? '今日趣事已由大肥鱼亲笔润色' : '今日日程自动演化中';
     $('life-meta-desc').textContent = `按 ${placeName} 当地时间推进 · ${srcTag}`;
   }
   if ($('life-tl-heading')) {
@@ -6604,40 +6598,11 @@ async function interactWithLife(action, btnEl) {
   }
 }
 
-async function rerollLifeSchedule(useLlm) {
-  const btn = $(useLlm ? 'btn-life-llm-enrich' : 'btn-life-reroll');
-  const orig = btn ? btn.textContent : '';
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = useLlm ? '大肥鱼正在构思今日趣事…' : '刷新中…';
-  }
-  try {
-    const res = await api('/api/life/reroll', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ use_llm: !!useLlm }),
-    });
-    if (res.cognition) renderCognition(res.cognition);
-    else if (res.life) renderLifePanel(res.life);
-    if (useLlm && !res.enriched) showToast('AI 暂时未能写入，已换用本地日程。', 'warn');
-    else showToast(res.enriched ? '今天的趣事已写好' : '已更新今天的日程', 'ok');
-    petReact('life_reroll', { targetEl: btn });
-  } catch (e) {
-    showToast(`刷新日程失败：${e.message}`, 'err');
-  } finally {
-    if (btn) {
-      btn.disabled = false;
-      btn.textContent = orig;
-    }
-  }
-}
-
-async function saveLifeSettings(event) {
-  const toggle = event?.currentTarget?.id === 'life-enabled';
-  const btn = $(toggle ? 'life-enabled' : 'btn-life-save-settings');
+async function saveLifeSettings() {
+  const btn = $('btn-life-save-settings');
   if (btn) btn.disabled = true;
   try {
-    const payload = toggle ? { enabled: !!$('life-enabled')?.checked } : {
+    const payload = {
       proactive: {
         enabled: !!$('life-proactive-enabled')?.checked,
         group_hurt_enabled: !!$('life-proactive-hurt')?.checked,
@@ -6654,9 +6619,8 @@ async function saveLifeSettings(event) {
     });
     if (res.cognition) renderCognition(res.cognition);
     else if (res.life) renderLifePanel(res.life);
-    showToast(toggle ? '生活引擎设置已更新' : '私聊搭话设置已保存', 'ok');
+    showToast('私聊搭话设置已保存', 'ok');
   } catch (e) {
-    if (toggle) btn.checked = !btn.checked;
     showToast(`保存生活设置失败：${e.message}`, 'err');
   } finally {
     if (btn) btn.disabled = false;

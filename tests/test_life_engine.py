@@ -188,8 +188,7 @@ class LifeEngineTests(unittest.TestCase):
                     self.assertIn("cognition", d2)
 
                     r3 = await client.post("/api/life/reroll", json={"use_llm": False})
-                    self.assertEqual(r3.status, 200)
-                    self.assertTrue((await r3.json())["ok"])
+                    self.assertEqual(r3.status, 404)
 
                     r4 = await client.post("/api/life/settings", json={"enabled": True, "proactive": {"enabled": False}})
                     self.assertEqual(r4.status, 200)

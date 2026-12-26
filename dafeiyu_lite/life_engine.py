@@ -1066,36 +1066,6 @@ class DafeiyuLifeEngine:
         snap["chat_event"] = event
         return snap
 
-    def reroll_today_schedule(
-        self,
-        *,
-        bot_tz: str = "Asia/Shanghai",
-        bot_location: str = "云端海屿",
-        bot_weather: str = "",
-        now_utc: dt.datetime | None = None,
-    ) -> dict[str, Any]:
-        """立即用新随机种子换一份今日驻地生活时间轴与梦境（零 LLM 耗时）。"""
-        utc = now_utc or dt.datetime.now(dt.timezone.utc)
-        bot_dt = self._bot_now(bot_tz, utc)
-        today_key = bot_dt.date().isoformat()
-        salt = f"{utc.timestamp():.6f}"
-        short_loc = _short_bot_city(bot_location)
-        self._state["day_key"] = today_key
-        self._state["day_location"] = short_loc
-        self._state["day_weather_hint"] = str(bot_weather or "")[:120]
-        self._state["day_llm_enriched"] = False
-        self._state["shared_slot_ids"] = []
-        self._state["timeline"] = self._build_local_timeline(
-            today_key,
-            bot_location=bot_location,
-            weather_text=bot_weather,
-            salt=salt,
-        )
-        self._state["dream_note"] = self._pick_dream(today_key, bot_location=bot_location, salt=salt)
-        self._record_event(f"刷新了一份新的 {short_loc} 今日生活时间轴", now_ts=utc.timestamp())
-        self._save()
-        return self.get_snapshot(bot_tz=bot_tz, bot_location=bot_location, bot_weather=bot_weather, now_utc=utc)
-
     def apply_llm_daily_enrichment(
         self,
         *,
@@ -1140,7 +1110,7 @@ class DafeiyuLifeEngine:
         return not bool(self._state.get("day_llm_enriched", False))
 
     def claim_daily_enrichment(self, *, bot_tz: str, now_utc: dt.datetime | None = None) -> bool:
-        """自动润色每天仅请求一次，失败保留本地日程，控制台仍能手动重试。"""
+        """自动润色每天仅请求一次，失败保留本地自动日程。"""
         if (not self.needs_daily_llm_enrichment(bot_tz=bot_tz, now_utc=now_utc)
                 or self._state.get("day_llm_attempted")):
             return False

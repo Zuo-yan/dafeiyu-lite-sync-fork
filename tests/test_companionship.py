@@ -702,12 +702,13 @@ class ConversationFlow(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.hub.get_life_snapshot()["timeline"])
 
     async def test_daily_generation_uses_auxiliary_protocol(self):
-        res = await self.hub.reroll_life_schedule(use_llm=True)
-        self.assertTrue(res["enriched"])
-        self.assertEqual(res["life"]["dream_note"], "梦到西瓜船了")
+        enriched = await self.hub._enrich_life_schedule_unlocked()
+        self.assertTrue(enriched)
+        life = self.hub.get_life_snapshot()
+        self.assertEqual(life["dream_note"], "梦到西瓜船了")
         self.assertTrue(self.be.completions[-1]["reset_scope"])
-        self.assertIn("companion", res["life"])
-        text = await self.hub.generate_proactive_life_message({"snapshot": res["life"]})
+        self.assertIn("companion", life)
+        text = await self.hub.generate_proactive_life_message({"snapshot": life})
         self.assertEqual(text, "今天的西瓜超甜")
         self.assertFalse(self.be.requests)
 

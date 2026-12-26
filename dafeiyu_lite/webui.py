@@ -195,7 +195,6 @@ class WebUIServer:
         app.router.add_post("/api/cognition/impression/refresh", self._handle_refresh_cognition_impression)
         app.router.add_get("/api/life", self._handle_get_life)
         app.router.add_post("/api/life/interact", self._handle_life_interact)
-        app.router.add_post("/api/life/reroll", self._handle_life_reroll)
         app.router.add_post("/api/life/settings", self._handle_life_settings)
         app.router.add_post("/api/life/meeting/confirm", self._handle_confirm_meeting)
         app.router.add_post("/api/life/deployed/confirm", self._handle_confirm_deployed)
@@ -1337,15 +1336,6 @@ class WebUIServer:
             return web.json_response(res)
         except Exception as err:
             return web.json_response({"ok": False, "error": str(err)}, status=400)
-
-    async def _handle_life_reroll(self, request: web.Request) -> web.Response:
-        body = await request.json() if request.can_read_body else {}
-        use_llm = bool((body or {}).get("use_llm", False))
-        try:
-            res = await self.hub.reroll_life_schedule(use_llm=use_llm)
-            return web.json_response(res)
-        except Exception as err:
-            return web.json_response({"ok": False, "error": str(err)}, status=500)
 
     async def _handle_confirm_meeting(self, request: web.Request) -> web.Response:
         try:

@@ -1414,15 +1414,6 @@ class RuntimeHub:
         res["life"] = res["cognition"]["life"]
         return res
 
-    async def reroll_life_schedule(self, *, use_llm: bool = False) -> dict:
-        self.life.reroll_today_schedule(**self._life_context_kwargs())
-        enriched = False
-        if use_llm:
-            async with self.limiter.lock:
-                enriched = await self._enrich_life_schedule_unlocked()
-        cognition = self.get_cognition_snapshot()
-        return {"ok": True, "enriched": enriched, "life": cognition["life"], "cognition": cognition}
-
     def confirm_first_meeting(self, payload: dict) -> dict:
         if not isinstance(payload, dict) or payload.get("confirm") is not True:
             raise ValueError("请明确确认初识日期，确认后无法更改")

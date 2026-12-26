@@ -6814,30 +6814,7 @@ input[type=checkbox],input[type=radio],input[type=range] { accent-color: var(--a
   }
 }
 
-/* ==================== 生活引擎常开标识 & 强化主动关怀开关条 ==================== */
-.life-engine-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 4px 10px 4px 7px;
-  border-radius: 999px;
-  background: var(--md-sys-color-surface-container);
-  border: 1px solid var(--border);
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--text-soft);
-}
-
-.life-engine-pill .toggle-switch {
-  transform: scale(0.84);
-  transform-origin: left center;
-  margin-right: -4px;
-}
-
-.life-engine-pill-label {
-  white-space: nowrap;
-}
-
+/* ==================== 强化主动关怀开关条 & 陪伴日历确认行 ==================== */
 .bond-confirm-last {
   padding-bottom: 0;
   margin-bottom: 8px;
