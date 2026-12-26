@@ -592,7 +592,9 @@ class WebUIServer:
         scope_key = str((body or {}).get("scope_key") or request.query.get("scope", "") or "").strip()
         if not scope_key:
             return web.json_response({"ok": False, "error": "缺少 scope_key"}, status=400)
-        rec = self.hub.store.restore_memory(scope_key, mid, clear_expiry=True)
+        raw_sup = (body or {}).get("supersede_active_id")
+        sup_id = int(raw_sup) if isinstance(raw_sup, int) and not isinstance(raw_sup, bool) and raw_sup > 0 else None
+        rec = self.hub.store.restore_memory(scope_key, mid, clear_expiry=True, supersede_active_id=sup_id)
         if rec is None:
             return web.json_response({"ok": False, "error": "未找到可恢复的历史记忆"}, status=404)
         self.hub._prompt_scopes.pop(scope_key, None)

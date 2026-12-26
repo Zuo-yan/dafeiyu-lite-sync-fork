@@ -292,6 +292,7 @@ class _SessionMeta:
     last_life_hash: str = ""
     last_stickers_sig: str = ""
     last_spacetime_date: str = ""
+    last_runtime_sig: str = ""
 
 
 class AgyAcpBackend(LLMBackend):
@@ -619,6 +620,7 @@ class AgyAcpBackend(LLMBackend):
         life_hash: str = "",
         stickers_sig: str = "",
         spacetime_date: str = "",
+        runtime_sig: str = "",
     ) -> None:
         meta = self._session_meta.get(scope_key)
         if meta is None:
@@ -633,6 +635,8 @@ class AgyAcpBackend(LLMBackend):
             meta.last_stickers_sig = stickers_sig
         if spacetime_date:
             meta.last_spacetime_date = spacetime_date
+        if runtime_sig:
+            meta.last_runtime_sig = runtime_sig
         if has_images:
             meta.last_image_at = time.time()
 
@@ -650,6 +654,7 @@ class AgyAcpBackend(LLMBackend):
             "life_hash": meta.last_life_hash,
             "stickers_sig": meta.last_stickers_sig,
             "spacetime_date": meta.last_spacetime_date,
+            "runtime_sig": meta.last_runtime_sig,
         }
 
     async def _get_or_create_session(

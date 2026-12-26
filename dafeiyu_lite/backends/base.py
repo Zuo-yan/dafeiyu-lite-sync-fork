@@ -109,6 +109,7 @@ class LLMBackend(ABC):
         life_hash: str = "",
         stickers_sig: str = "",
         spacetime_date: str = "",
+        runtime_sig: str = "",
     ) -> None:
         """记录本轮已成功注入热窗口的记忆/情景 ID 与增量状态指纹，供后续去重。"""
         return None

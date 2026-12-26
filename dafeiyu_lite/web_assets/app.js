@@ -2935,8 +2935,8 @@ async function loadMemories() {
       ].filter(Boolean).join(' ');
       const actionsHtml = isInactive
         ? `
-            <div class="row" style="gap:6px;">
-              ${hasHistory ? `<button type="button" class="btn btn-secondary btn-sm" data-mem-action="history" data-mid="${m.id}">版本链</button>` : ''}
+            <div class="row" style="gap:6px; flex-wrap:wrap;">
+              ${(hasHistory || m.status === 'superseded') ? `<button type="button" class="btn btn-secondary btn-sm" data-mem-action="history" data-mid="${m.id}">版本链</button>` : ''}
               <button type="button" class="btn btn-primary btn-sm" data-mem-action="restore" data-mid="${m.id}">恢复启用</button>
             </div>
           `
@@ -3106,6 +3106,8 @@ async function toggleMemoryHistory(mid) {
       box.innerHTML = '<div class="muted" style="font-size:12px;">暂无更早的被替换版本</div>';
       return;
     }
+    const activeItem = items.find((x) => x.status === 'active');
+    const activeIdAttr = activeItem ? ` data-mem-rollback-active="${activeItem.id}"` : '';
     box.innerHTML = `
       <div class="mem-history-title">更新演进链（共 ${items.length} 版 · 最新在前）</div>
       ${items.map((it, idx) => `
@@ -3116,7 +3118,7 @@ async function toggleMemoryHistory(mid) {
               <span class="badge ${it.status === 'active' ? 'ok' : ''}">${it.status === 'active' ? '当前生效' : (it.status === 'superseded' ? '已被替换' : '已归档')}</span>
               <span class="muted tabular" style="font-size:11px;">${esc(formatEpoch(it.updated_at || it.created_at))}</span>
             </div>
-            ${it.status !== 'active' && idx > 0 ? `<button type="button" class="btn btn-secondary btn-sm" data-mem-action="restore" data-mid="${it.id}">恢复此版</button>` : ''}
+            ${it.status !== 'active' && idx > 0 ? `<button type="button" class="btn btn-secondary btn-sm" data-mem-action="restore" data-mid="${it.id}"${activeIdAttr}>回退此版</button>` : ''}
           </div>
           <div class="mem-history-body">${esc(it.content)}</div>
         </div>
@@ -3127,15 +3129,24 @@ async function toggleMemoryHistory(mid) {
   }
 }
 
-async function restoreMemoryById(mid) {
+async function restoreMemoryById(mid, { supersedeActiveId = null } = {}) {
   if (!mid || !state.selectedScope) return;
   try {
+    const payload = { scope_key: state.selectedScope };
+    if (supersedeActiveId && Number(supersedeActiveId) !== Number(mid)) {
+      payload.supersede_active_id = Number(supersedeActiveId);
+    }
     await api(`/api/memories/${mid}/restore`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ scope_key: state.selectedScope }),
+      body: JSON.stringify(payload),
     });
-    showToast(`已恢复记忆 #${mid} 为生效状态`, 'ok');
+    showToast(
+      payload.supersede_active_id
+        ? `已回退至历史版本 #${mid}（原新版 #${payload.supersede_active_id} 已归档）`
+        : `已恢复记忆 #${mid} 为生效状态`,
+      'ok',
+    );
     await loadMemories();
     await loadMemoryLifecycle();
   } catch (e) {
@@ -4632,6 +4643,7 @@ function bindEvents() {
   $('mem-search').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadMemories(); });
   $('btn-mem-add').addEventListener('click', addMemory);
   $('mem-new-content').addEventListener('keydown', (e) => { if (e.key === 'Enter') addMemory(); });
+  $('mem-new-content').addEventListener('input', hideSimilarBanner);
   $('btn-clear-turns').addEventListener('click', clearTurns);
   $('btn-open-history')?.addEventListener('click', openHistoryModal);
   $('btn-close-history')?.addEventListener('click', closeHistoryModal);
@@ -4661,7 +4673,10 @@ function bindEvents() {
       if (act.dataset.memAction === 'approve-mythos') updateMemoryTierQuick(mid, 'mythos', { pendingMythos: false });
       if (act.dataset.memAction === 'dismiss-mythos') updateMemoryTierQuick(mid, 'opus', { pendingMythos: false });
       if (act.dataset.memAction === 'history') toggleMemoryHistory(mid);
-      if (act.dataset.memAction === 'restore') restoreMemoryById(mid);
+      if (act.dataset.memAction === 'restore') {
+        const supId = act.dataset.memRollbackActive ? Number(act.dataset.memRollbackActive) : null;
+        restoreMemoryById(mid, { supersedeActiveId: supId });
+      }
       if (act.dataset.memAction === 'edit') startInlineMemoryEdit(mid);
       if (act.dataset.memAction === 'delete') archiveMemory(mid);
       return;

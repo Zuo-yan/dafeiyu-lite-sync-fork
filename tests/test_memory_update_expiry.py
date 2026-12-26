@@ -169,6 +169,32 @@ class MemoryUpdateExpiryUnitTests(unittest.TestCase):
             self.assertTrue(store.revert_consolidation_log(scope, log_id))
             self.assertEqual(store.get_memory_by_id(scope, m1).status, "active")
 
+            # 3) set_memory_pin 原地修改主语/触发词必须同步更新海马体图谱边
+            pin_upd = store.set_memory_pin(scope, m1, subject="星海实验室", trigger_tags="手冲咖啡,深烘")
+            self.assertIsNotNone(pin_upd)
+            stats = store.get_memory_graph_stats(scope, top_entities=20)
+            ent_names = {e["entity"] for e in stats["top_entities"]}
+            self.assertIn("星海实验室", ent_names)
+            self.assertIn("手冲咖啡", ent_names)
+
+            # 4) 版本链真回退（supersede_active_id）同步归档当前新版，绝不留下新旧双活
+            v2_id = store.update_memory(scope, m1, "主人改为偏爱浅烘手冲咖啡", source="manual")
+            assert v2_id is not None
+            rolled = store.restore_memory(scope, m1, supersede_active_id=v2_id)
+            self.assertIsNotNone(rolled)
+            self.assertEqual(store.get_memory_by_id(scope, m1).status, "active")
+            self.assertEqual(store.get_memory_by_id(scope, v2_id).status, "archived")
+
+            # 5) 记忆备份覆盖还原后必须自动重建海马体图谱边
+            from dafeiyu_lite.memory_backup import export_memory_bundle, restore_memory_bundle
+
+            bundle = export_memory_bundle(store, scope_key=scope)
+            store2 = LiteStore(Path(tmp) / "restored.sqlite3")
+            restore_memory_bundle(store2, bundle, mode="replace", target_scope=scope)
+            stats2 = store2.get_memory_graph_stats(scope, top_entities=20)
+            self.assertGreater(stats2["edges_count"], 0)
+            self.assertIn("星海实验室", {e["entity"] for e in stats2["top_entities"]})
+
 
 class MemoryReconcilerAndApiTests(AioHTTPTestCase):
     async def get_application(self):

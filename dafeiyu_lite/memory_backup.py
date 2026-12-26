@@ -521,7 +521,7 @@ def restore_memory_bundle(
         if clean_mode == "replace":
             # 每一类数据只覆盖文件里确实包含的会话。保留不在包内的其他群、日期及对话。
             for tables, scopes in (
-                (("memories_fts", "consolidation_logs", "memories"), mem_scopes),
+                (("memories_fts", "memory_graph_edges", "consolidation_logs", "memories"), mem_scopes),
                 (("session_summaries",), summary_scopes | turn_scopes),
                 (("special_days",), day_scopes),
                 (("turn_episodes", "ref_index", "turns"), turn_scopes),
@@ -588,6 +588,14 @@ def restore_memory_bundle(
                 db.execute(
                     "INSERT INTO memories_fts(memory_id, scope_key, tokens) VALUES(?, ?, ?)",
                     (new_id, sk, tokens),
+                )
+                store._sync_memory_graph_edges(
+                    db,
+                    new_id,
+                    sk,
+                    content,
+                    subject=subject,
+                    trigger_tags=trigger_tags,
                 )
                 existing_active_keys.add((sk, content))
             existing_mem_keys.add((sk, content, status))

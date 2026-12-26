@@ -1431,6 +1431,14 @@ class LiteStore:
                 "INSERT INTO memories_fts (memory_id, scope_key, tokens) VALUES (?, ?, ?)",
                 (memory_id, scope_key, toks),
             )
+            self._sync_memory_graph_edges(
+                db,
+                memory_id,
+                scope_key,
+                str(row["content"] or ""),
+                subject=next_subject,
+                trigger_tags=next_tags,
+            )
             updated = db.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
             return self._row_to_memory(updated) if updated else None
 
@@ -1905,9 +1913,10 @@ class LiteStore:
         memory_id: int,
         *,
         clear_expiry: bool = True,
+        supersede_active_id: int | None = None,
         now: float | None = None,
     ) -> MemoryRecord | None:
-        """将已归档或已替换的记忆安全恢复为 active 并重建 FTS5 与图谱索引。"""
+        """将已归档或已替换的记忆安全恢复为 active 并重建 FTS5 与图谱索引；回退版本链时可同步归档被替代的新版。"""
         ts = time.time() if now is None else float(now)
         mid = int(memory_id)
         with closing(self._connect()) as db, db:
@@ -1917,6 +1926,18 @@ class LiteStore:
             ).fetchone()
             if not row:
                 return None
+            # 若从版本演进链回退旧版，同步将当前生效的新版软归档，避免新旧两版并存
+            if supersede_active_id is not None and int(supersede_active_id) != mid:
+                cur_id = int(supersede_active_id)
+                cur_active = db.execute(
+                    "SELECT id FROM memories WHERE id = ? AND scope_key = ? AND status = 'active'",
+                    (cur_id, scope_key),
+                ).fetchone()
+                if cur_active:
+                    db.execute("UPDATE memories SET status = 'archived', updated_at = ? WHERE id = ?", (ts, cur_id))
+                    db.execute("DELETE FROM memories_fts WHERE memory_id = ?", (cur_id,))
+                    db.execute("DELETE FROM memory_vectors WHERE memory_id = ?", (cur_id,))
+                    db.execute("DELETE FROM memory_graph_edges WHERE memory_id = ?", (cur_id,))
             # 若存在完全相同内容的活跃记忆，直接返回该活跃条避免唯一约束冲突
             dup = db.execute(
                 "SELECT * FROM memories WHERE scope_key = ? AND status = 'active' AND content = ?",
@@ -3879,7 +3900,7 @@ class LiteStore:
                 ).fetchone()
                 if not m_row:
                     continue
-                toks = _tokenize_zh(f"{m_row['content']} {m_row['trigger_tags'] or ''}".strip())
+                toks = _tokenize_zh(f"{m_row['content']} {m_row['subject'] or ''} {m_row['trigger_tags'] or ''}".strip())
                 try:
                     db.execute(
                         "UPDATE memories SET status = 'active', tokens = ?, updated_at = ? WHERE id = ?",

@@ -51,6 +51,7 @@ class _WarmMockBackend(LLMBackend):
                 "life_hash": "",
                 "stickers_sig": "",
                 "spacetime_date": "",
+                "runtime_sig": "",
                 "turns": 0,
             }
         self._warm[req.scope_key]["turns"] += 1
@@ -89,6 +90,7 @@ class _WarmMockBackend(LLMBackend):
         life_hash: str = "",
         stickers_sig: str = "",
         spacetime_date: str = "",
+        runtime_sig: str = "",
     ) -> None:
         st = self._warm.get(scope_key)
         if st is None:
@@ -102,6 +104,8 @@ class _WarmMockBackend(LLMBackend):
             st["stickers_sig"] = stickers_sig
         if spacetime_date:
             st["spacetime_date"] = spacetime_date
+        if runtime_sig:
+            st["runtime_sig"] = runtime_sig
 
     def get_session_injected_ids(self, scope_key: str) -> tuple[set[int], set[int]]:
         st = self._warm.get(scope_key)
@@ -117,6 +121,7 @@ class _WarmMockBackend(LLMBackend):
             "life_hash": st["life_hash"],
             "stickers_sig": st["stickers_sig"],
             "spacetime_date": st["spacetime_date"],
+            "runtime_sig": st["runtime_sig"],
         }
 
 
@@ -277,9 +282,18 @@ class MemoryPhase1Tests(unittest.IsolatedAsyncioTestCase):
                 life_hash="lh-1",
                 stickers_sig="normal:a,b",
                 spacetime_date="2026-12-26:0",
+                runtime_sig="rt-1",
             )
             state = backend.get_session_delta_state("private:u1")
-            self.assertEqual(state, {"life_hash": "lh-1", "stickers_sig": "normal:a,b", "spacetime_date": "2026-12-26:0"})
+            self.assertEqual(
+                state,
+                {
+                    "life_hash": "lh-1",
+                    "stickers_sig": "normal:a,b",
+                    "spacetime_date": "2026-12-26:0",
+                    "runtime_sig": "rt-1",
+                },
+            )
 
     async def test_chat_turn_trivial_fast_path_and_delta_dedup(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -186,6 +186,7 @@ class RuntimeHub:
         self._lifecycle_task: asyncio.Task[None] | None = None
         self._compact_pending_tasks: dict[str, asyncio.Task[None]] = {}
         self._reconcile_tasks: dict[str, asyncio.Task[None]] = {}
+        self._pending_reconcile_ids: dict[str, list[int]] = {}
 
     def _build_backend(self, name: str) -> LLMBackend:
         if name == "agy_acp":
@@ -330,6 +331,7 @@ class RuntimeHub:
             if not task.done():
                 task.cancel()
         self._reconcile_tasks.clear()
+        self._pending_reconcile_ids.clear()
         await self.backend.close()
 
     # ---------- 长寿命窗口生命周期、自动压缩与定期记忆整理 ----------
@@ -901,13 +903,18 @@ class RuntimeHub:
             ),
         }
 
-    def schedule_memory_reconcile(self, scope_key: str, memory_id: int, *, delay_sec: float = 4.0) -> bool:
-        """发完回复后在后台防抖调度单条记忆 Mem0 式相似对账，零阻塞主聊天链路。"""
+    def schedule_memory_reconcile(self, scope_key: str, memory_id: int, *, delay_sec: float = 6.0) -> bool:
+        """发完回复后在后台防抖合并队列执行 Mem0 式相似对账，遇主聊锁繁忙延后重试，绝不阻塞回复。"""
         if not self.config.memory_auto_reconcile_enabled or not scope_key or memory_id <= 0:
             return False
+        queue = self._pending_reconcile_ids.setdefault(scope_key, [])
+        if memory_id not in queue:
+            queue.append(int(memory_id))
+            if len(queue) > 8:
+                del queue[:-8]
         existing = self._reconcile_tasks.get(scope_key)
         if existing is not None and not existing.done():
-            return False
+            return True
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -918,17 +925,30 @@ class RuntimeHub:
                 if delay_sec > 0:
                     await asyncio.sleep(delay_sec)
                 if self.limiter.lock.locked() or self._lifecycle_lock.locked():
+                    await asyncio.sleep(10.0)
+                if self.limiter.lock.locked() or self._lifecycle_lock.locked():
                     return
                 async with self._lifecycle_lock:
-                    if self.limiter.lock.locked():
-                        return
-                    await self.reconciler.reconcile_new_memory(self, scope_key, memory_id)
+                    processed = 0
+                    while processed < 3:
+                        if self.limiter.lock.locked():
+                            return
+                        pending = self._pending_reconcile_ids.get(scope_key) or []
+                        if not pending:
+                            break
+                        mid = pending.pop(0)
+                        res = await self.reconciler.reconcile_new_memory(self, scope_key, mid)
+                        processed += 1
+                        if res.get("decision") in ("update", "archive_old"):
+                            self._prompt_scopes.pop(scope_key, None)
             except asyncio.CancelledError:
                 raise
             except Exception as err:
-                logger.debug("后台记忆相似对账跳过 (%s #%s): %s", scope_key, memory_id, type(err).__name__)
+                logger.debug("后台记忆相似对账跳过 (%s): %s", scope_key, type(err).__name__)
             finally:
                 self._reconcile_tasks.pop(scope_key, None)
+                if not self._pending_reconcile_ids.get(scope_key):
+                    self._pending_reconcile_ids.pop(scope_key, None)
 
         self._reconcile_tasks[scope_key] = loop.create_task(_runner())
         return True
@@ -986,6 +1006,8 @@ class RuntimeHub:
     async def trigger_scope_reconcile(self, scope_key: str) -> dict:
         async with self.limiter.lock, self._lifecycle_lock:
             res = await self.reconciler.reconcile_scope_similar(self, scope_key, max_groups=4)
+            if (res.get("expired_archived") or 0) + (res.get("merges") or 0) + (res.get("archives") or 0) > 0:
+                self._prompt_scopes.pop(scope_key, None)
             return {**res, "lifecycle": self.get_memory_lifecycle_status(scope_key)}
 
     async def trigger_scope_compaction(self, scope_key: str) -> dict:
@@ -996,11 +1018,15 @@ class RuntimeHub:
     async def trigger_scope_consolidation(self, scope_key: str) -> dict:
         async with self.limiter.lock, self._lifecycle_lock:
             res = await self.consolidator.consolidate_scope(self, scope_key, force=True)
+            if (res.get("merges") or 0) + (res.get("archives") or 0) > 0:
+                self._prompt_scopes.pop(scope_key, None)
             return {**res, "lifecycle": self.get_memory_lifecycle_status(scope_key)}
 
     async def trigger_scope_dossier_distill(self, scope_key: str) -> dict:
         async with self.limiter.lock, self._lifecycle_lock:
             res = await self.consolidator.distill_entity_dossiers(self, scope_key, force=True, max_groups=3)
+            if (res.get("dossiers") or 0) > 0:
+                self._prompt_scopes.pop(scope_key, None)
             return {**res, "lifecycle": self.get_memory_lifecycle_status(scope_key)}
 
     def trigger_memory_graph_backfill(self, scope_key: str) -> dict:
@@ -1019,6 +1045,7 @@ class RuntimeHub:
     def revert_consolidation(self, scope_key: str, log_id: int) -> dict:
         ok = self.store.revert_consolidation_log(scope_key, int(log_id))
         if ok:
+            self._prompt_scopes.pop(scope_key, None)
             self.schedule_vector_sync(delay_sec=0.5)
         return {"ok": ok, "lifecycle": self.get_memory_lifecycle_status(scope_key)}
 
@@ -2955,7 +2982,17 @@ class RuntimeHub:
                         static_cognition_note,
                         tuple((m.id, m.content) for m in pinned_memories), cross_note, hurt_note,
                     )))
-                    life_hash = content_sha1(dynamic_life_note) if dynamic_life_note else "empty"
+                    # 归一化动态生活指纹：忽略分钟时钟与微幅心情数值抖动，仅在时间段/情绪档位/趣事/跨会话线索实质变化时重发
+                    if dynamic_life_note:
+                        norm_life = re.sub(r"当地\s*\d{1,2}:\d{2}", "当地HH:MM", dynamic_life_note)
+                        norm_life = re.sub(
+                            r"（心情\s*\d+/精力\s*\d+/饱食\s*\d+）",
+                            lambda m: f"（{','.join(str(int(n) // 15) for n in re.findall(r'\\d+', m.group(0)))}）",
+                            norm_life,
+                        )
+                        life_hash = content_sha1(norm_life)
+                    else:
+                        life_hash = "empty"
                     eff_sticker_mode = "blocked" if not allow_sticker else (sticker_mode or "normal")
                     stickers_sig = f"{eff_sticker_mode}:{','.join(valid_aliases)}"
                     # 仅成功的生成可以复用。超时或任务取消后，下一次必须重新发送完整上下文。
@@ -2983,6 +3020,7 @@ class RuntimeHub:
                             primary_model=primary_model,
                             routed_reason=cur_reason,
                         )
+                        runtime_sig = f"{cand_model}|{primary_model}|{cur_reason}"
                         full_bundle = build_turn_prompt(
                             persona_text=persona_text,
                             schema=self.schema,
@@ -3040,6 +3078,7 @@ class RuntimeHub:
                                 if (delta_state.get("spacetime_date") == spacetime_date_sig)
                                 else spacetime_note
                             )
+                            delta_runtime_note = "" if (delta_state.get("runtime_sig") == runtime_sig) else runtime_note
                             delta_bundle = build_delta_turn_prompt(
                                 schema=self.schema,
                                 scope_type=scope_type,
@@ -3058,7 +3097,7 @@ class RuntimeHub:
                                 allow_sticker=allow_sticker,
                                 sticker_mode=sticker_mode,
                                 reuse_stickers=reuse_stickers,
-                                runtime_context_note=runtime_note,
+                                runtime_context_note=delta_runtime_note,
                                 spacetime_note=delta_spacetime,
                                 allow_native_web_search=allow_native_search,
                                 suggest_web_search=suggest_web_search,
@@ -3098,6 +3137,7 @@ class RuntimeHub:
                                 life_hash=life_hash,
                                 stickers_sig=stickers_sig,
                                 spacetime_date=spacetime_date_sig,
+                                runtime_sig=runtime_sig,
                             )
                             if not preview:
                                 self._prompt_scopes[backend_scope] = persona_hash
@@ -3454,7 +3494,7 @@ class RuntimeHub:
                                             dim=len(new_mem_vec),
                                             min_score=self.config.memory_dedup_threshold,
                                         )
-                            if dup_hit is not None and not has_new_detail(dup_hit[0].content, op_content) and not is_refinement_update(dup_hit[0].content, op_content):
+                            if dup_hit is not None and not has_new_detail(dup_hit[0].content, op_content):
                                 memory_op_label = "语义去重跳过"
                             else:
                                 default_subj = self.get_owner_display_name() if is_owner else sender_label
@@ -3468,7 +3508,7 @@ class RuntimeHub:
                                         and not dup_hit[0].pinned
                                         and not dup_hit[0].tier_locked
                                         and dup_hit[0].category != "entity_dossier"
-                                        and (detect_conflict_update(dup_hit[0].content, op_content) or is_refinement_update(dup_hit[0].content, op_content))
+                                        and detect_conflict_update(dup_hit[0].content, op_content)
                                     ):
                                         conflict_rec = dup_hit[0]
                                     elif new_mem_vec is not None:
@@ -3480,10 +3520,7 @@ class RuntimeHub:
                                             subject=op_subj,
                                             min_score=float(getattr(self.config, "memory_conflict_threshold", 0.78)),
                                         )
-                                        if c_hit is not None and (
-                                            detect_conflict_update(c_hit[0].content, op_content)
-                                            or is_refinement_update(c_hit[0].content, op_content)
-                                        ):
+                                        if c_hit is not None and detect_conflict_update(c_hit[0].content, op_content):
                                             conflict_rec = c_hit[0]
                                     if conflict_rec is not None:
                                         merged_tags = clean_tags(
