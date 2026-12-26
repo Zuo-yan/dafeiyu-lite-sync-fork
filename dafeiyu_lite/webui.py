@@ -146,6 +146,8 @@ class WebUIServer:
         app.router.add_get("/api/memory/lifecycle", self._handle_get_memory_lifecycle)
         app.router.add_post("/api/memory/compact", self._handle_compact_memory)
         app.router.add_post("/api/memory/consolidate", self._handle_consolidate_memory)
+        app.router.add_post("/api/memory/dossiers/distill", self._handle_distill_entity_dossiers)
+        app.router.add_post("/api/memory/graph/backfill", self._handle_backfill_memory_graph)
         app.router.add_post("/api/memory/classify-tiers", self._handle_classify_memory_tiers)
         app.router.add_post("/api/memory/consolidation-logs/{log_id}/revert", self._handle_revert_consolidation)
 
@@ -809,6 +811,28 @@ class WebUIServer:
             return web.json_response({"ok": False, "error": "缺少 scope_key"}, status=400)
         try:
             res = await self.hub.trigger_scope_consolidation(scope_key)
+            return web.json_response(res)
+        except Exception as err:
+            return web.json_response({"ok": False, "error": str(err)}, status=500)
+
+    async def _handle_distill_entity_dossiers(self, request: web.Request) -> web.Response:
+        body = await request.json() if request.can_read_body else {}
+        scope_key = str((body or {}).get("scope_key") or "").strip()
+        if not scope_key:
+            return web.json_response({"ok": False, "error": "缺少 scope_key"}, status=400)
+        try:
+            res = await self.hub.trigger_scope_dossier_distill(scope_key)
+            return web.json_response(res)
+        except Exception as err:
+            return web.json_response({"ok": False, "error": str(err)}, status=500)
+
+    async def _handle_backfill_memory_graph(self, request: web.Request) -> web.Response:
+        body = await request.json() if request.can_read_body else {}
+        scope_key = str((body or {}).get("scope_key") or "").strip()
+        if not scope_key:
+            return web.json_response({"ok": False, "error": "缺少 scope_key"}, status=400)
+        try:
+            res = await asyncio.to_thread(self.hub.trigger_memory_graph_backfill, scope_key)
             return web.json_response(res)
         except Exception as err:
             return web.json_response({"ok": False, "error": str(err)}, status=500)

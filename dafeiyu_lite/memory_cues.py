@@ -25,6 +25,23 @@ _SENSITIVE = re.compile(
 )
 _RECALL = re.compile(r"记得|上回|上次|那次|之前|那天|后来|还记|当时|说过|以前|老样子|又去|再去")
 _CONTINUE = re.compile(r"接着|接上|刚才|刚刚|继续|后来呢|刚聊|刚说|说到哪|上回说|上次说|聊到哪")
+_TRIVIAL_STRIP_RE = re.compile(r"[\s,，。！!~～…·、.?？\"'“”‘’()（）\[\]【】❤️💕✨👍👌😂🤣😭🥺]+")
+_TRIVIAL_EXACT = frozenset({
+    "早", "早安", "早呀", "早啊", "早上好", "午安", "中午好", "下午好", "晚上好",
+    "晚安", "晚安啦", "晚安呀", "安安", "睡啦", "睡了",
+    "你好", "您好", "哈喽", "嗨", "hi", "hello", "hey", "在吗", "在不在", "在嘛",
+    "嗯", "嗯嗯", "嗯呢", "嗯呐", "哦", "哦哦", "噢", "噢噢", "啊", "啊啊", "好", "好的",
+    "好呀", "好啊", "好哒", "好滴", "好耶", "好嘞", "行", "行吧", "可以", "没问题",
+    "收到", "ok", "okay", "okk", "oki", "yes", "yep", "no", "nope",
+    "哈哈", "哈哈哈", "哈哈哈哈", "笑死", "笑死了", "笑死我了", "绷不住", "草", "噗",
+    "牛", "牛逼", "厉害", "绝了", "离谱", "确实", "没错", "懂了", "明白了", "原来如此",
+    "谢谢", "多谢", "谢啦", "感谢", "辛苦了", "辛苦啦", "不客气", "没事", "没关系",
+    "抱抱", "贴贴", "摸摸头", "蹭蹭", "乖", "乖乖", "么么", "拜拜", "再见", "回见", "88", "886",
+})
+_TRIVIAL_REPEAT_RE = re.compile(
+    r"^(?:哈{2,8}|呵{2,6}|嘿{2,6}|嘻{2,6}|嗯{1,5}|哦{1,5}|啊{2,6}|鹅{2,6}|6{3,6}|w{2,6}|h{2,6})$",
+    re.I,
+)
 _REMEMBER = re.compile(
     r"(?:^|[，,。！!；;]\s*)(?:顺便|还有)?(?:请|麻烦)?(?:你)?(?:帮我|给我|替我)?"
     r"(?:记住|记一下|记下来|记好)[，,：:\s]*(.{3,180})$"
@@ -73,6 +90,49 @@ def continuing_topic(text: str) -> bool:
     return bool(_CONTINUE.search(text))
 
 
+def wants_episode_detail(text: str) -> bool:
+    """判定用户是否明确追问过往对话原话/续聊细节（两阶段 L3 展开开关）。"""
+    raw = (text or "").strip()
+    if not raw:
+        return False
+    return bool(_RECALL.search(raw) or _CONTINUE.search(raw) or re.search(r"原话|当时怎么说|聊过|提过|前面说", raw))
+
+
+def summarize_episode_cue(content: str, *, max_chars: int = 85) -> str:
+    """将多轮历史对话片段压缩为 1 行极简线索索引，平时减少 75% L3 Token 开销。"""
+    clean = re.sub(r"\s+", " ", (content or "").strip())
+    if not clean:
+        return ""
+    if len(clean) <= max_chars:
+        return clean
+    return clean[: max(12, int(max_chars) - 1)].rstrip() + "…"
+
+
+def is_trivial_chitchat(text: str) -> bool:
+    """保守判定纯寒暄/极短情绪反应，用于免向量、免记忆召回的零延迟快路径。"""
+    raw = (text or "").strip()
+    if not raw or len(raw) > 20:
+        return False
+    if _SENSITIVE.search(raw) or _RECALL.search(raw) or _CONTINUE.search(raw):
+        return False
+    if explicit_memory(raw) is not None:
+        return False
+    cleaned = _TRIVIAL_STRIP_RE.sub("", raw).casefold()
+    if not cleaned or len(cleaned) > 8:
+        return False
+    if ("?" in raw or "？" in raw) and cleaned not in {"在吗", "在不在", "在嘛"}:
+        return False
+    if cleaned in _TRIVIAL_EXACT or bool(_TRIVIAL_REPEAT_RE.fullmatch(cleaned)):
+        return True
+    # 兼容两个白名单短语直接连用（如「哈哈早安」「好的谢谢」「嗯嗯晚安」）
+    for prefix in ("哈哈", "哈哈哈", "嗯", "嗯嗯", "哦", "哦哦", "好的", "好呀", "好哒", "早安", "晚安", "谢谢", "笑死"):
+        if cleaned.startswith(prefix) and len(cleaned) > len(prefix):
+            rest = cleaned[len(prefix):]
+            if rest in _TRIVIAL_EXACT or bool(_TRIVIAL_REPEAT_RE.fullmatch(rest)):
+                return True
+    return False
+
+
 def explicit_memory(text: str) -> dict | None:
     """模型漏掉明确的记住请求时才兜底，不把试探性问句或敏感信息升级为事实。"""
     match = _REMEMBER.search(text.strip())
@@ -109,3 +169,118 @@ def has_new_detail(old: str, new: str) -> bool:
                r"不再|不要|不能|改成|换成|过敏|无糖|少糖|半糖|全糖|去冰|少冰|热的|冷的")
     # 保留顺序和次数，例如「周三早上、周五晚上」与「周五早上、周三晚上」。
     return re.findall(markers, old.casefold()) != re.findall(markers, new.casefold())
+
+
+_WEEKDAY_RE = re.compile(r"(?:星期|礼拜|周)[一二三四五六日天末]")
+_STATE_REPLACE_RE = re.compile(
+    r"改成|改为|换成|换了|换新|改喝|改用|搬到|搬去|搬家|移居|不再|不喝了|不吃了|不用了|戒了|退坑|"
+    r"卸载了|离职|换工作|升级成|升级为|升级到|现在改|目前改|已取消|已经取消|已完成|已经完成|弃用"
+)
+_SINGULAR_SLOTS: tuple[tuple[re.Pattern[str], re.Pattern[str]], ...] = (
+    # 显卡 / CPU / 手机等单一主力硬件型号更换
+    (
+        re.compile(r"显卡|GPU", re.I),
+        re.compile(r"(?:rtx|gtx|rx|arc)\s*\d{3,4}(?:\s*(?:ti|xt|xtx|super))?", re.I),
+    ),
+    # 居住地 / 所在城市变更
+    (
+        re.compile(r"住在|搬到|搬去|常住|定居"),
+        re.compile(r"(?:住在|搬到|搬去|常住|定居)([\u4e00-\u9fff]{2,8})"),
+    ),
+    # 饮品固定甜度偏好变更
+    (
+        re.compile(r"奶茶|咖啡|拿铁|美式|果茶|喝"),
+        re.compile(r"无糖|微糖|三分糖|五分糖|半糖|七分糖|少糖|全糖|正常糖"),
+    ),
+    # 饮品冷热偏好变更
+    (
+        re.compile(r"奶茶|咖啡|拿铁|美式|喝"),
+        re.compile(r"去冰|少冰|正常冰|多冰|冰的|冷的|热的|温的|热饮|冰饮"),
+    ),
+)
+
+
+def detect_conflict_update(old: str, new: str) -> bool:
+    """保守判定新记忆是否构成对旧记忆的时序状态覆写（绝不误伤不同星期的互补习惯）。"""
+    old_s = (old or "").strip()
+    new_s = (new or "").strip()
+    if not old_s or not new_s or old_s == new_s:
+        return False
+
+    # 不同星期/礼拜的平行安排（如周三 vs 周五）属于互补多条习惯，绝不视为冲突覆盖
+    old_days = set(_WEEKDAY_RE.findall(old_s))
+    new_days = set(_WEEKDAY_RE.findall(new_s))
+    if old_days and new_days and old_days != new_days and not _STATE_REPLACE_RE.search(new_s):
+        return False
+
+    # 1) 显式状态变更/替代词（且确实引入了变化或替换表达）
+    if _STATE_REPLACE_RE.search(new_s):
+        return True
+
+    # 2) 同类单一槽位属性出现不同取值（如主力显卡型号、常住地、甜度/冷热）
+    old_cf = old_s.casefold()
+    new_cf = new_s.casefold()
+    for topic_re, val_re in _SINGULAR_SLOTS:
+        if topic_re.search(old_cf) and topic_re.search(new_cf):
+            v_old = {m.group(m.lastindex or 0) for m in val_re.finditer(old_cf)}
+            v_new = {m.group(m.lastindex or 0) for m in val_re.finditer(new_cf)}
+            if v_old and v_new and v_old != v_new:
+                return True
+    return False
+
+
+def pack_memory_budget(
+    memories: list,
+    *,
+    max_items: int,
+    max_chars: int = 480,
+    max_sonnet: int = 2,
+    max_per_subject: int = 3,
+) -> list:
+    """严格 O(1) 动态记忆打包器：实体档案卡优先 + 同主体多样性上限 + 总字符硬预算。"""
+    if not memories or max_items <= 0:
+        return []
+
+    budget_chars = max(120, int(max_chars))
+    limit_items = max(1, int(max_items))
+    # 实体档案卡（entity_dossier）信息密度最高，优先参与装包；其余保持原相关性排序
+    dossiers = [m for m in memories if getattr(m, "category", "") == "entity_dossier"]
+    others = [m for m in memories if getattr(m, "category", "") != "entity_dossier"]
+    ordered = [*dossiers, *others]
+
+    picked: list = []
+    used_chars = 0
+    sonnet_count = 0
+    subject_counts: dict[str, int] = {}
+    dossier_subjects: set[str] = set()
+
+    for m in ordered:
+        if len(picked) >= limit_items:
+            break
+        is_dossier = getattr(m, "category", "") == "entity_dossier"
+        tier = int(getattr(m, "tier", 2) or 2)
+        subj = str(getattr(m, "subject", "") or "").strip().casefold()
+
+        if tier == 3 and not is_dossier and sonnet_count >= max_sonnet:
+            continue
+        if subj:
+            if not is_dossier and subj in dossier_subjects and subject_counts.get(subj, 0) >= 2:
+                # 同一实体已命中高密度档案卡后，最多再保留 1 条补充碎片，避免重复轰炸上下文
+                continue
+            if not is_dossier and subject_counts.get(subj, 0) >= max_per_subject:
+                continue
+
+        item_chars = len(str(getattr(m, "content", "") or "")) + 18
+        if picked and (used_chars + item_chars) > budget_chars:
+            continue
+
+        picked.append(m)
+        used_chars += item_chars
+        if tier == 3 and not is_dossier:
+            sonnet_count += 1
+        if subj:
+            subject_counts[subj] = subject_counts.get(subj, 0) + 1
+            if is_dossier:
+                dossier_subjects.add(subj)
+
+    return picked

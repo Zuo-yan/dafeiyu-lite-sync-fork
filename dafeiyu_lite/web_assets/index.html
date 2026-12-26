@@ -1495,6 +1495,61 @@
           <div class="card-header">
             <div>
               <div class="row" style="gap:8px; flex-wrap:wrap;">
+                <h2 class="card-title">海马体图谱与实体档案卡</h2>
+                <span id="mem-graph-summary-badge" class="badge gemini tabular">待同步</span>
+              </div>
+              <div class="card-desc">零 LLM 消耗 2 跳多跳联想索引 · 后台闲时将同主体碎片蒸馏为高密度实体卡 · 动态记忆恒定 O(1) 预算</div>
+            </div>
+            <div class="row" style="gap:8px; flex-wrap:wrap;">
+              <button id="btn-mem-graph-backfill" class="btn btn-secondary btn-sm" type="button">重建图谱边</button>
+              <button id="btn-mem-distill-dossiers" class="btn btn-primary btn-sm" type="button">一键蒸馏实体卡</button>
+            </div>
+          </div>
+
+          <div class="mem-graph-kpi-grid">
+            <div class="mem-graph-kpi">
+              <div class="mem-graph-kpi-label">图谱关联边</div>
+              <div id="mem-graph-edges" class="mem-graph-kpi-val tabular">0</div>
+            </div>
+            <div class="mem-graph-kpi">
+              <div class="mem-graph-kpi-label">活跃实体节点</div>
+              <div id="mem-graph-entities" class="mem-graph-kpi-val tabular">0</div>
+            </div>
+            <div class="mem-graph-kpi">
+              <div class="mem-graph-kpi-label">已蒸馏实体卡</div>
+              <div id="mem-graph-dossiers" class="mem-graph-kpi-val tabular">0</div>
+            </div>
+            <div class="mem-graph-kpi">
+              <div class="mem-graph-kpi-label">待蒸馏主题组</div>
+              <div id="mem-graph-ready" class="mem-graph-kpi-val tabular">0</div>
+            </div>
+          </div>
+
+          <div class="mem-graph-section">
+            <div class="mem-graph-sec-head">
+              <strong>核心关联实体（点击直接混合检索）</strong>
+              <span id="mem-graph-indexed-meta" class="muted tabular">已入图 0 条活跃记忆</span>
+            </div>
+            <div id="mem-graph-top-entities" class="mem-graph-chips">
+              <span class="muted">暂无图谱实体节点</span>
+            </div>
+          </div>
+
+          <div class="mem-graph-section">
+            <div class="mem-graph-sec-head">
+              <strong>实体档案卡与待蒸馏主题组</strong>
+              <span id="mem-graph-budget-meta" class="muted tabular">O(1) 动态预算 ≤ 480 字</span>
+            </div>
+            <div id="mem-dossiers-list" class="backup-list">
+              <div class="empty-state">暂无已蒸馏实体档案卡，达到碎片阈值后将闲时自动生成或点击上方一键蒸馏</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="row" style="gap:8px; flex-wrap:wrap;">
                 <h2 class="card-title">记忆导出、导入与服务端备份</h2>
                 <span id="mem-bak-summary-badge" class="badge ok tabular">每日自动备份 · 保留 2 份</span>
               </div>

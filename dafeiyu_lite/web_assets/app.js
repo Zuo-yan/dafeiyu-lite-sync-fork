@@ -2351,6 +2351,88 @@ function renderMemoryLifecycle(data) {
       </div>
     `;
   }).join('');
+
+  renderMemoryGraphAndDossiers(data.graph_and_dossiers || {});
+}
+
+function renderMemoryGraphAndDossiers(gd) {
+  const edgesCnt = Number(gd.edges_count || 0);
+  const indexedCnt = Number(gd.indexed_memories || 0);
+  const entitiesCnt = Number(gd.unique_entities || 0);
+  const dossiers = Array.isArray(gd.dossiers) ? gd.dossiers : [];
+  const readyGroups = Array.isArray(gd.ready_groups) ? gd.ready_groups : [];
+  const topEntities = Array.isArray(gd.top_entities) ? gd.top_entities : [];
+  const budgetChars = Number(gd.budget_chars || 480);
+
+  if ($('mem-graph-edges')) $('mem-graph-edges').textContent = String(edgesCnt);
+  if ($('mem-graph-entities')) $('mem-graph-entities').textContent = String(entitiesCnt);
+  if ($('mem-graph-dossiers')) $('mem-graph-dossiers').textContent = String(dossiers.length);
+  if ($('mem-graph-ready')) $('mem-graph-ready').textContent = String(readyGroups.length);
+  if ($('mem-graph-indexed-meta')) $('mem-graph-indexed-meta').textContent = `已入图 ${indexedCnt} 条活跃记忆`;
+  if ($('mem-graph-budget-meta')) $('mem-graph-budget-meta').textContent = `O(1) 动态预算 ≤ ${budgetChars} 字`;
+  if ($('mem-graph-summary-badge')) {
+    $('mem-graph-summary-badge').textContent = `${edgesCnt} 边 · ${entitiesCnt} 实体 · ${dossiers.length} 张实体卡`;
+    $('mem-graph-summary-badge').className = `badge tabular ${edgesCnt > 0 ? 'ok' : 'gemini'}`;
+  }
+  const distillBtn = $('btn-mem-distill-dossiers');
+  if (distillBtn && !distillBtn.disabled) {
+    distillBtn.textContent = readyGroups.length > 0 ? `一键蒸馏实体卡（${readyGroups.length} 组就绪）` : '一键蒸馏实体卡';
+  }
+
+  const chipsEl = $('mem-graph-top-entities');
+  if (chipsEl) {
+    if (!topEntities.length) {
+      chipsEl.innerHTML = '<span class="muted">当前作用域暂无图谱实体节点，可点击「重建图谱边」或新增记忆自动建图</span>';
+    } else {
+      chipsEl.innerHTML = topEntities.map((item) => `
+        <button type="button" class="mem-graph-chip" data-graph-entity="${esc(item.entity)}" title="点击按此实体检索关联记忆">
+          <span>${esc(item.entity)}</span>
+          <span class="mem-graph-chip-cnt tabular">${item.count}</span>
+        </button>
+      `).join('');
+    }
+  }
+
+  const listEl = $('mem-dossiers-list');
+  if (!listEl) return;
+  const blocks = [];
+  if (readyGroups.length) {
+    blocks.push(
+      ...readyGroups.map((g) => `
+        <div class="backup-item">
+          <div>
+            <div class="row" style="gap:6px; flex-wrap:wrap;">
+              <span class="badge warn">待蒸馏主题</span>
+              <strong>${esc(g.subject)}</strong>
+            </div>
+            <div class="backup-meta tabular">已积累 ${g.count} 条碎片（共 ${g.chars} 字），可蒸馏浓缩为 1 张高密度实体档案卡</div>
+          </div>
+        </div>
+      `)
+    );
+  }
+  if (dossiers.length) {
+    blocks.push(
+      ...dossiers.map((d) => `
+        <div class="mem-dossier-item">
+          <div class="row-between" style="gap:8px; flex-wrap:wrap;">
+            <div class="row" style="gap:6px; flex-wrap:wrap;">
+              <span class="badge dossier-badge">实体卡${d.subject ? `·${esc(d.subject)}` : ''}</span>
+              <span class="badge tabular">#${d.id}</span>
+            </div>
+            <span class="muted tabular" style="font-size:11.5px;">${esc(formatEpoch(d.updated_at))}</span>
+          </div>
+          <div class="mem-dossier-content">${esc(d.content)}</div>
+          ${d.trigger_tags ? `<div class="muted" style="font-size:11.5px;">锚点词：${esc(d.trigger_tags)}</div>` : ''}
+        </div>
+      `)
+    );
+  }
+  if (!blocks.length) {
+    listEl.innerHTML = '<div class="empty-state">暂无实体档案卡或待蒸馏主题组（同一主体积累 4 条及以上碎片后将自动进入待蒸馏队列）</div>';
+  } else {
+    listEl.innerHTML = blocks.join('');
+  }
 }
 
 function formatCompactBytes(bytes) {
@@ -2610,6 +2692,55 @@ async function triggerCompactScope() {
   }
 }
 
+async function triggerDistillDossiers() {
+  const scope = state.selectedScope;
+  const btn = $('btn-mem-distill-dossiers');
+  if (!scope || !btn) return;
+  btn.disabled = true;
+  btn.textContent = '正在蒸馏实体卡…';
+  try {
+    const res = await api('/api/memory/dossiers/distill', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scope_key: scope }),
+    });
+    if (res.lifecycle) renderMemoryLifecycle(res.lifecycle);
+    if (res.skipped || !res.dossiers) {
+      showToast(res.reason || '当前暂无达到阈值的可蒸馏实体分组', 'ok');
+    } else {
+      showToast(`蒸馏完成：生成 ${res.dossiers} 张实体档案卡（浓缩 ${res.absorbed || 0} 条碎片，可在整理留痕中一键撤销）`, 'ok');
+      await loadMemories();
+    }
+  } catch (e) {
+    showToast(`蒸馏失败：${e.message}`, 'err');
+  } finally {
+    btn.disabled = false;
+    await loadMemoryLifecycle();
+  }
+}
+
+async function triggerBackfillMemoryGraph() {
+  const scope = state.selectedScope;
+  const btn = $('btn-mem-graph-backfill');
+  if (!scope || !btn) return;
+  btn.disabled = true;
+  btn.textContent = '正在重建…';
+  try {
+    const res = await api('/api/memory/graph/backfill', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scope_key: scope }),
+    });
+    if (res.lifecycle) renderMemoryLifecycle(res.lifecycle);
+    showToast(res.rebuilt > 0 ? `图谱重建完成：补齐 ${res.rebuilt} 条记忆的实体边` : '图谱边已是最新状态', 'ok');
+  } catch (e) {
+    showToast(`图谱重建失败：${e.message}`, 'err');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '重建图谱边';
+  }
+}
+
 async function triggerConsolidateScope() {
   const scope = state.selectedScope;
   const btn = $('btn-mem-consolidate');
@@ -2752,6 +2883,7 @@ async function loadMemories() {
             <div class="row" style="gap:6px; flex-wrap:wrap;">
               <span class="badge gemini tabular">#${m.id}</span>
               <span class="badge ${tMeta.badgeCls} tabular">${tMeta.label} ★${imp}</span>
+              ${m.category === 'entity_dossier' ? '<span class="badge dossier-badge" title="离线蒸馏生成的高密度实体档案卡">实体卡</span>' : ''}
               ${tierLocked ? '<span class="badge lock-badge" title="已手动调整并锁定，72小时自动巡检不会覆盖此条">手动锁定</span>' : ''}
               ${pendingMythos ? '<span class="badge warn">候补 Mythos</span>' : ''}
               ${subject ? `<span class="badge subject-badge">${esc(subject)}</span>` : ''}
@@ -4242,6 +4374,15 @@ function bindEvents() {
   $('btn-mem-classify')?.addEventListener('click', triggerClassifyScopeTiers);
   $('btn-mem-compact')?.addEventListener('click', triggerCompactScope);
   $('btn-mem-consolidate')?.addEventListener('click', triggerConsolidateScope);
+  $('btn-mem-distill-dossiers')?.addEventListener('click', triggerDistillDossiers);
+  $('btn-mem-graph-backfill')?.addEventListener('click', triggerBackfillMemoryGraph);
+  $('mem-graph-top-entities')?.addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-graph-entity]');
+    if (!chip) return;
+    const inp = $('mem-search');
+    if (inp) inp.value = chip.dataset.graphEntity || '';
+    loadMemories();
+  });
   $('btn-mem-export-json')?.addEventListener('click', () => triggerMemoryExport('json'));
   $('btn-mem-export-md')?.addEventListener('click', () => triggerMemoryExport('md'));
   $('btn-mem-export-sqlite')?.addEventListener('click', () => triggerMemoryExport('sqlite'));

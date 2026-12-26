@@ -148,6 +148,9 @@ _SETTING_BOUNDS = {
     "web_search_threshold": (0.1, 0.99),
     "episode_min_score": (0.1, 0.99),
     "memory_dedup_threshold": (0.1, 0.99),
+    "memory_conflict_threshold": (0.55, 0.98),
+    "memory_prompt_char_budget": (180, 1600),
+    "entity_dossier_min_items": (3, 20),
 }
 
 
@@ -342,6 +345,9 @@ class AppConfig:
     episode_recall_enabled: bool = True
     episode_min_score: float = DEFAULT_EPISODE_MIN_SCORE
     memory_dedup_threshold: float = DEFAULT_MEMORY_DEDUP_THRESHOLD
+    memory_conflict_threshold: float = 0.78
+    memory_prompt_char_budget: int = 480
+    entity_dossier_min_items: int = 4
     sticker_vector_enabled: bool = True
     api_failover_enabled: bool = True
 

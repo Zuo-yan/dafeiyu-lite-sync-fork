@@ -177,3 +177,36 @@ def build_spacetime_note(
             assistant_turns_today=assistant_turns_today,
         )["note"]
     )
+
+
+def build_compact_spacetime_note(
+    *,
+    bot_location: str,
+    bot_tz: str,
+    user_location: str,
+    user_tz: str,
+    now_utc: datetime.datetime | None = None,
+    custom_special_days: Sequence[SpecialDayRecord] = (),
+    scope_key: str = "",
+    greeted_today: bool = False,
+    assistant_turns_today: int = 0,
+) -> str:
+    """生成热窗增量轮次使用的极简 1 行时空时钟（避免每轮重贴完整时空规则说明）。"""
+    snap = get_spacetime_snapshot(
+        bot_location=bot_location,
+        bot_tz=bot_tz,
+        user_location=user_location,
+        user_tz=user_tz,
+        now_utc=now_utc,
+        custom_special_days=custom_special_days,
+        scope_key=scope_key,
+        greeted_today=greeted_today,
+        assistant_turns_today=assistant_turns_today,
+    )
+    line = f"时间：{snap['user_time_label']} {snap['user_time']} | 驻地 {snap['bot_time']}"
+    specials = snap.get("today_special_days") or []
+    if specials and not greeted_today and assistant_turns_today < 4:
+        names = "、".join(str(sd.get("name") or "") for sd in specials if sd.get("name"))
+        if names:
+            line += f" | 今日特别日子【{names}】（未送祝福，合适时顺口祝福一次）"
+    return line

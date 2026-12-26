@@ -8,7 +8,7 @@ import time
 from typing import TYPE_CHECKING, Mapping, Sequence
 
 from .embedding_client import content_sha1, cosine_dot
-from .memory_cues import clean_tags, has_new_detail, memory_document, safe_detail
+from .memory_cues import clean_tags, detect_conflict_update, has_new_detail, memory_document, safe_detail
 from .persona import _extract_json_object
 from .storage import (
     MAX_MYTHOS_PER_SCOPE,
@@ -207,6 +207,39 @@ class ContextCompactor:
             if dup_hit is not None and not has_new_detail(dup_hit[0].content, content):
                 mem_deduped += 1
                 continue
+            raw_subject = str(op.get("subject") or "").strip()[:40]
+            # 后台压缩写入同样执行时序冲突检测：新状态直接覆写旧状态（绝不覆盖置顶/锁定条目）
+            if act == "add" and vec is not None:
+                conflict_cand = None
+                if (
+                    dup_hit is not None
+                    and not dup_hit[0].pinned
+                    and not dup_hit[0].tier_locked
+                    and dup_hit[0].category != "entity_dossier"
+                    and detect_conflict_update(dup_hit[0].content, content)
+                ):
+                    conflict_cand = dup_hit[0]
+                else:
+                    hit = hub.store.find_conflict_candidate_memory(
+                        scope_key,
+                        vec,
+                        model=emb_model,
+                        dim=len(vec),
+                        subject=raw_subject,
+                        min_score=float(getattr(hub.config, "memory_conflict_threshold", 0.78)),
+                    )
+                    if hit is not None and detect_conflict_update(hit[0].content, content):
+                        conflict_cand = hit[0]
+                if conflict_cand is not None:
+                    act = "update"
+                    op = dict(
+                        op,
+                        action="update",
+                        target_id=conflict_cand.id,
+                        trigger_tags=clean_tags(",".join(p for p in (op.get("trigger_tags", ""), conflict_cand.trigger_tags) if p)),
+                    )
+                    editable_ids.add(conflict_cand.id)
+                    doc = memory_document(content, op.get("trigger_tags") or conflict_cand.trigger_tags)
             raw_tier = normalize_tier(op.get("tier"), default=TIER_OPUS)
             raw_imp = op.get("importance")
             imp_val = default_importance_for_tier(raw_tier) if raw_imp is None else max(1, min(10, int(raw_imp)))
@@ -220,7 +253,6 @@ class ContextCompactor:
                     raw_tier = TIER_OPUS
                     imp_val = max(8, imp_val)
                     pending_mythos = True
-            raw_subject = str(op.get("subject") or "").strip()[:40]
             if act == "add":
                 mid = hub.store.add_memory(
                     scope_key,
@@ -348,19 +380,25 @@ class MemoryConsolidator:
 
     @staticmethod
     def build_consolidation_prompt(cluster: Sequence[MemoryRecord], *, now_label: str) -> str:
+        def _fmt_date(ts: float) -> str:
+            if not ts or ts <= 0:
+                return "未知日期"
+            return time.strftime("%Y-%m-%d", time.localtime(ts))
+
         lines = "\n".join(
-            f"- [#{m.id} | {m.tier_name}★{m.importance} | 回忆{m.recall_count}次 | {m.source}] {m.content}"
+            f"- [#{m.id} | {m.tier_name}★{m.importance} | 更新:{_fmt_date(m.updated_at or m.created_at)} | 回忆{m.recall_count}次 | {m.source}] {m.content}"
             for m in cluster
         )
         return (
-            f"你是长期记忆整理助手（当前参考时间：{now_label}）。请审阅下面这组非置顶记忆，仅做高把握度的精炼归纳：\n"
+            f"你是长期记忆整理与时序冲突消解助手（当前参考时间：{now_label}）。请审阅下面这组非置顶记忆，仅做高把握度的精炼归纳：\n"
             "严格只输出一个合法 JSON 对象：\n"
             '{"merges": [{"source_ids": [1, 2], "content": "合并后完整陈述", "reason": "简短原因"}], '
             '"archives": [{"id": 3, "reason": "过期一次性事件"}]}\n\n'
             "安全守则：\n"
             "1. 仅合并明显表述同一件事或互补碎片的条目（保留全部关键事实与人名/设备/数值，不丢信息）。\n"
-            "2. 仅归档确定早已过期、无长期参考价值的一次性临时事件；拿不准的一律保留不操作。\n"
-            "3. 若本组都清晰有用，返回空列表 {\"merges\": [], \"archives\": []}。\n\n"
+            "2. 时序冲突消解：若同组内存在更新日期更晚的新事实覆盖了旧状态（如更换设备、搬家、改口味、计划已取消/完成），必须合并为最新有效事实（或归档已过时旧状态），消除新旧矛盾。\n"
+            "3. 仅归档确定早已过期、无长期参考价值的一次性临时事件；拿不准的一律保留不操作。\n"
+            "4. 若本组都清晰有用，返回空列表 {\"merges\": [], \"archives\": []}。\n\n"
             f"## 待整理记忆组\n{lines}"
         )
 
@@ -493,6 +531,130 @@ class MemoryConsolidator:
             "merges": merges_done,
             "archives": archives_done,
             "logs_created": logs_created,
+            "model": used_model,
+            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+        }
+
+    @staticmethod
+    def build_entity_dossier_prompt(subject: str, memories: Sequence[MemoryRecord], *, now_label: str) -> str:
+        def _fmt_date(ts: float) -> str:
+            return time.strftime("%Y-%m-%d", time.localtime(ts)) if ts and ts > 0 else "未知日期"
+
+        lines = "\n".join(
+            f"- [#{m.id} | {m.category} | 更新:{_fmt_date(m.updated_at or m.created_at)}] {m.content}"
+            for m in memories
+        )
+        return (
+            f"你是离线实体记忆蒸馏助手（当前参考时间：{now_label}），请把关于「{subject}」的多条零散长期记忆浓缩为 1 张高密度实体档案卡。\n"
+            "严格只输出一个合法 JSON 对象（无 markdown 围栏）：\n"
+            '{"source_ids": [1, 2, 3, 4], "content": "60~150字高密度实体档案卡", "trigger_tags": "核心词1,核心词2,核心词3", "reason": "蒸馏实体档案卡"}\n\n'
+            "严格要求：\n"
+            "1. content 严控在 60~150 字以内，用紧凑分号归类（如：设备…；偏好…；长期项目/习惯…），保留关键型号/数值/人名，绝不编造未提及信息。\n"
+            "2. 若同一属性存在新旧冲突，一律以更新日期更晚的最新状态为准，直接淘汰过时旧值。\n"
+            "3. source_ids 只列已被本档案卡完整吸收的条目 id（至少 3 条；若有完全独立不适合合并的条目可不放入 source_ids）。\n"
+            "4. 若当前条目彼此无关、不适合压成实体卡，返回 {\"source_ids\": [], \"content\": \"\"}。\n\n"
+            f"## 「{subject}」待蒸馏记忆清单\n{lines}"
+        )
+
+    @staticmethod
+    def parse_entity_dossier_output(raw_text: str) -> dict | None:
+        data = _extract_json_object(raw_text)
+        raw_ids = data.get("source_ids")
+        if not isinstance(raw_ids, list):
+            return None
+        sids = list(dict.fromkeys(x for x in raw_ids if isinstance(x, int) and not isinstance(x, bool)))
+        content = str(data.get("content") or "").strip()
+        if len(sids) < 3 or not (16 <= len(content) <= 220) or not safe_detail(content):
+            return None
+        tags = clean_tags(data.get("trigger_tags"))
+        reason = str(data.get("reason") or "离线蒸馏实体档案卡").strip()[:120]
+        return {"source_ids": sids, "content": content, "trigger_tags": tags, "reason": reason}
+
+    async def distill_entity_dossiers(
+        self,
+        hub: RuntimeHub,
+        scope_key: str,
+        *,
+        force: bool = False,
+        max_groups: int = 2,
+    ) -> dict:
+        """离线睡眠计算：将同 subject 下积累的多条碎片记忆蒸馏为高密度 entity_dossier 实体档案卡（支持日志撤销）。"""
+        t0 = time.perf_counter()
+        min_items = 3 if force else int(getattr(hub.config, "entity_dossier_min_items", 4))
+        groups = hub.store.list_subject_groups_for_dossier(
+            scope_key,
+            min_items=min_items,
+            min_chars=80 if force else 160,
+            max_per_group=12,
+        )[: max(1, int(max_groups))]
+        if not groups:
+            return {"ok": True, "skipped": True, "reason": "暂无达到实体档案卡蒸馏阈值的主题分组", "dossiers": 0}
+
+        primary = hub.config.agy_model if hub.config.backend == "agy_acp" else hub.current_model_label()
+        target_model = (
+            (hub.config.consolidation_model or "").strip()
+            or (pick_compaction_model(primary, hub.agy_model_catalog) if hub.config.backend == "agy_acp" else "")
+        )
+        now_label = time.strftime("%Y-%m-%d %H:%M")
+        emb_model = hub.embedding_client.model
+        dossiers_created = 0
+        absorbed_count = 0
+        used_model = target_model or primary
+
+        for subject, items in groups:
+            allowed_ids = {m.id for m in items}
+            prompt = self.build_entity_dossier_prompt(subject, items, now_label=now_label)
+            raw_text, ret_model, _lat, _usage = await hub.backend.complete_text(
+                scope_key=f"dossier:{scope_key}",
+                prompt_text=prompt,
+                model_override=target_model,
+                reset_scope=True,
+                timeout_sec=40.0,
+            )
+            if ret_model:
+                used_model = ret_model
+            parsed = self.parse_entity_dossier_output(raw_text)
+            if not parsed:
+                continue
+            valid_src = [sid for sid in parsed["source_ids"] if sid in allowed_ids]
+            if len(valid_src) < 3:
+                continue
+            merged_res = hub.store.apply_consolidation_merge(
+                scope_key,
+                valid_src,
+                parsed["content"],
+                reason=parsed["reason"] or f"蒸馏「{subject}」实体档案卡",
+                category="entity_dossier",
+                subject=subject,
+                trigger_tags=parsed["trigger_tags"],
+                importance=max(6, max((m.importance for m in items if m.id in valid_src), default=6)),
+            )
+            if merged_res is None:
+                continue
+            new_mid, _log_id = merged_res
+            dossiers_created += 1
+            absorbed_count += len(valid_src)
+            if hub.embedding_client.is_available():
+                doc = memory_document(parsed["content"], parsed["trigger_tags"])
+                emb = await hub.embedding_client.embed_content(
+                    text=doc,
+                    task_type="RETRIEVAL_DOCUMENT",
+                    timeout_sec=5.0,
+                )
+                if emb.used and emb.vector is not None:
+                    hub.store.upsert_memory_vector(
+                        new_mid,
+                        model=emb_model,
+                        dim=len(emb.vector),
+                        content_hash=content_sha1(doc),
+                        vec=emb.vector,
+                    )
+
+        return {
+            "ok": True,
+            "skipped": False,
+            "dossiers": dossiers_created,
+            "absorbed": absorbed_count,
             "model": used_model,
             "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
         }

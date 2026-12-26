@@ -99,8 +99,8 @@ class CoreTests(unittest.TestCase):
                 "gemini-4-neon-low",
                 "gemini-4-neon-high",
                 "gemini-4-carbon-low",
-                "claude-sonnet-5-5-low",
                 "claude-opus-5-5-high",
+                "claude-sonnet-5-5-low",
             ],
         )
 

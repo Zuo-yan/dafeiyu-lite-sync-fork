@@ -289,6 +289,9 @@ class _SessionMeta:
     persona_hash: str = ""
     injected_memory_ids: set[int] = field(default_factory=set)
     injected_episode_ids: set[int] = field(default_factory=set)
+    last_life_hash: str = ""
+    last_stickers_sig: str = ""
+    last_spacetime_date: str = ""
 
 
 class AgyAcpBackend(LLMBackend):
@@ -613,6 +616,9 @@ class AgyAcpBackend(LLMBackend):
         memory_ids: Iterable[int] = (),
         episode_ids: Iterable[int] = (),
         has_images: bool = False,
+        life_hash: str = "",
+        stickers_sig: str = "",
+        spacetime_date: str = "",
     ) -> None:
         meta = self._session_meta.get(scope_key)
         if meta is None:
@@ -621,6 +627,12 @@ class AgyAcpBackend(LLMBackend):
             meta.persona_hash = persona_hash
         meta.injected_memory_ids.update(int(mid) for mid in memory_ids)
         meta.injected_episode_ids.update(int(eid) for eid in episode_ids)
+        if life_hash:
+            meta.last_life_hash = life_hash
+        if stickers_sig:
+            meta.last_stickers_sig = stickers_sig
+        if spacetime_date:
+            meta.last_spacetime_date = spacetime_date
         if has_images:
             meta.last_image_at = time.time()
 
@@ -629,6 +641,16 @@ class AgyAcpBackend(LLMBackend):
         if meta is None:
             return set(), set()
         return set(meta.injected_memory_ids), set(meta.injected_episode_ids)
+
+    def get_session_delta_state(self, scope_key: str) -> dict[str, str]:
+        meta = self._session_meta.get(scope_key)
+        if meta is None:
+            return {}
+        return {
+            "life_hash": meta.last_life_hash,
+            "stickers_sig": meta.last_stickers_sig,
+            "spacetime_date": meta.last_spacetime_date,
+        }
 
     async def _get_or_create_session(
         self,
