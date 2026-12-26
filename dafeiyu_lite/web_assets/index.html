@@ -312,7 +312,7 @@
               <h2 class="card-title">最近推理记录</h2>
               <span class="badge gemini">实时更新</span>
             </div>
-            <span class="card-desc">仅保留最近 30 条非敏感运行观测指标</span>
+            <span class="card-desc">最近 50 次推理和 QQ 送达情况</span>
           </div>
           <div class="table-wrap">
             <table>
@@ -563,7 +563,7 @@
 
                 <div class="routing-health-panel" aria-label="链路执勤脉搏">
                   <div class="routing-health-head">
-                    <span class="routing-health-title">链路执勤脉搏（最近 30 轮）</span>
+                    <span class="routing-health-title">链路执勤脉搏（最近 50 轮）</span>
                     <div class="health-legend" aria-hidden="true">
                       <span class="hl-item"><i class="hl-dot ok"></i>直出</span>
                       <span class="hl-item"><i class="hl-dot routed"></i>接管</span>
@@ -572,7 +572,7 @@
                   </div>
                   <div class="routing-health-stats">
                     <div class="rh-stat">
-                      <span class="rh-k">近 30 轮成功率</span>
+                      <span class="rh-k">近 50 轮成功率</span>
                       <strong id="rt-health-rate" class="rh-v tabular">待采样</strong>
                     </div>
                     <div class="rh-stat">
@@ -1048,7 +1048,7 @@
                   <span id="life-proactive-badge" class="badge">默认关闭</span>
                 </summary>
                 <div class="advanced-fold-body cognition-form-stack">
-                  <p id="life-qq-limit" class="bond-caption">QQ 通用机器人不支持主动推送。大肥鱼可以在回复主人私聊时自然聊起近况。</p>
+                  <p id="life-qq-limit" class="bond-caption">当前部署未开启主动消息。大肥鱼可以在回复主人私聊时自然聊起近况。</p>
                   <div id="life-push-options" class="cognition-form-stack" hidden>
                   <label class="mem-pin-check">
                     <input id="life-proactive-enabled" type="checkbox" />
@@ -1696,6 +1696,48 @@
             </p>
           </div>
 
+          <section class="guardrail-group qq-panel" aria-labelledby="qq-panel-title">
+            <div class="row-between">
+              <h3 id="qq-panel-title">QQ 私聊与消息收发</h3>
+              <span class="badge tabular" id="qq-loop-badge">等待采样</span>
+            </div>
+            <div class="qq-pulse">
+              <div><span>私聊收到</span><strong class="tabular" id="qq-incoming">—</strong></div>
+              <div><span>连发合并</span><strong class="tabular" id="qq-merged">—</strong></div>
+              <div><span>完整送达</span><strong class="tabular" id="qq-delivered">—</strong></div>
+              <div><span>循环延迟峰值</span><strong class="tabular" id="qq-peak">—</strong></div>
+            </div>
+            <div class="muted" id="qq-health-detail">统计当前进程的收发情况</div>
+            <div class="spacetime-form-grid">
+              <div>
+                <label class="field-label" for="gr-qq-private-ms">私聊连发等待（毫秒）</label>
+                <input class="input tabular" id="gr-qq-private-ms" type="number" min="0" max="2500" required aria-describedby="qq-wait-hint" />
+              </div>
+              <div>
+                <label class="field-label" for="gr-qq-group-ms">群聊连续 @ 等待（毫秒）</label>
+                <input class="input tabular" id="gr-qq-group-ms" type="number" min="0" max="2500" required aria-describedby="qq-wait-hint" />
+              </div>
+            </div>
+            <div id="qq-wait-hint" class="muted">填 0 关闭文字合并，最长可设 2500 毫秒。只合并同一个人连发的内容，整批最多等 8 秒。引用和快捷互动单独处理。</div>
+            <div class="spacetime-form-grid">
+              <label class="feature-toggle-card">
+                <span class="ftc-head"><input type="checkbox" id="gr-qq-play" /><strong>私聊戳一戳</strong></span>
+                <span class="ftc-desc">戳戳大肥鱼，按心情回应。支持摸头、投喂、看陪伴日历和捞回忆，和控制台共享状态。</span>
+              </label>
+              <label class="feature-toggle-card">
+                <span class="ftc-head"><input type="checkbox" id="gr-qq-typing" /><strong>显示正在输入</strong></span>
+                <span class="ftc-desc">私聊处理超过 2.5 秒时尝试提示一次，为此预留一条回复。权限不足时自动暂停尝试。</span>
+              </label>
+            </div>
+            <details class="qq-guide">
+              <summary>QQ 里怎么和大肥鱼互动？</summary>
+              <p>私聊戳一戳，或发「戳戳大肥鱼」。如果客户端没显示建议，可以直接发「摸摸鱼头」「投喂小鱼干」「投喂大白饭」「给鱼盖被子」「看看鱼在干嘛」「看看陪伴日历」。</p>
+              <p>发「捞一条回忆」可以轮流翻看这段私聊中置顶的短记忆。会跳过含敏感信息的内容，不读取群聊。</p>
+              <p>发「看看未读动态」一次可翻看最多 3 条已收到的盯梢动态，收到 QQ 回执后才标记为已转达。</p>
+              <p>语音依赖 QQ 附带的参考转写，转写和分享卡片不会直接写入长期记忆或执行插件动作。</p>
+            </details>
+          </section>
+
           <div class="grid-2">
             <div class="guardrail-group">
               <h3>流量与并发控制</h3>
@@ -1704,7 +1746,7 @@
                 <input id="gr-max-hour" class="input tabular" type="number" min="1" max="300" />
               </div>
               <div>
-                <label class="field-label" for="gr-media-win">同群同人图文聚合窗口（秒，5 ~ 120）</label>
+                <label class="field-label" for="gr-media-win">同会话同人看图追问窗口（秒，5 ~ 120）</label>
                 <input id="gr-media-win" class="input tabular" type="number" min="5" max="120" />
               </div>
               <div>

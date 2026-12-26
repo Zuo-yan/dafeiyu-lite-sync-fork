@@ -66,10 +66,12 @@ sudo systemctl restart dafeiyu-lite.service
 
 ## 3. 首次如何获取 OpenID
 
+只用私聊时，填好机器人凭据和主人的私聊标识即可，群聊标识留空。主动推送默认关闭，不能通过本地配置获得平台权限。
+
 `dafeiyu_lite/bot.py` 的实际行为说明：
 - 当 `strict_tos_mode=true`（默认开启）时：
   - 私聊消息仅当发送者 `message.author.user_openid == QQ_OWNER_PRIVATE_OPENID` 时才放行，否则打印 `QQ private ignored: ...` 并忽略。
-  - 群 `@` 消息若设置了 `QQ_GROUP_OPENID` 则仅允许该群；且在 `strict_tos_mode=true` 下仅当发送者 `message.author.member_openid == QQ_OWNER_GROUP_OPENID` 时放行，否则打印 `QQ group @ ignored by ToS guardrail: ...`。
+  - 群 `@` 仅响应 `QQ_GROUP_OPENID` 指定的群。此项留空时忽略全部群消息。在 `strict_tos_mode=true` 下仅当发送者 `message.author.member_openid == QQ_OWNER_GROUP_OPENID` 时放行，否则打印 `QQ group @ ignored by ToS guardrail: ...`。
 - **出于隐私安全保护，`bot.py` 默认不会将任何 OpenID 明文写入运行日志**（相关识别逻辑以 `dafeiyu_lite/bot.py` 与 `dafeiyu_lite/runtime_hub.py` 为准）。
 
 首次获取自身与群 OpenID 的安全做法：

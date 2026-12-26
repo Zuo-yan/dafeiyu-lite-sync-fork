@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Iterable
 from zoneinfo import ZoneInfo
 
+from .context_budget import head_tail
 from .memory_cues import clean_tags, safe_detail, summarize_episode_cue
 from .storage import EpisodeRecord, MemoryRecord, RefEntry, StickerRecord, TurnRecord
 
@@ -271,13 +272,15 @@ def build_turn_prompt(
     if recent_turns:
         turn_lines: list[str] = []
         prev_ts: float | None = None
-        for t in recent_turns:
+        history = list(recent_turns)
+        per_turn = min(1200, 7200 // max(1, len(history)))
+        for t in history:
             if prev_ts is not None and (t.created_at - prev_ts) >= topic_gap_sec:
                 turn_lines.append("---（距上一轮超过15分钟，可能是新话题）---")
             who = "大肥鱼" if t.role == "assistant" else (t.sender_label or "群友")
             extra = f" [图注: {t.image_note}]" if t.image_note else ""
             stk = f" [表情包: {t.sticker}]" if t.sticker else ""
-            turn_lines.append(f"{who}: {t.content}{extra}{stk}")
+            turn_lines.append(f"{who}: {head_tail(t.content, per_turn)}{extra}{stk}")
             prev_ts = t.created_at
         sections.append("## 最近几轮对话\n" + "\n".join(turn_lines))
     else:
@@ -320,9 +323,9 @@ def build_turn_prompt(
     ref_parts: list[str] = []
     if quoted_ref is not None:
         q_img = f" [图注: {quoted_ref.image_note}]" if quoted_ref.image_note else ""
-        ref_parts.append(f"引用原消息（来自 {quoted_ref.sender_label}）：{quoted_ref.content}{q_img}")
+        ref_parts.append(f"引用原消息（来自 {quoted_ref.sender_label}）：{head_tail(quoted_ref.content, 1200)}{q_img}")
     elif quoted_raw_text:
-        ref_parts.append(f"引用消息原文：{quoted_raw_text}")
+        ref_parts.append(f"引用消息原文：{head_tail(quoted_raw_text, 1200)}")
     if image_status.startswith("available:"):
         ref_parts.append(f"图片输入：{image_status}（已附原图，请按画面回答）。")
     elif image_status == "unavailable":
@@ -462,9 +465,9 @@ def build_delta_turn_prompt(
     ref_bits: list[str] = []
     if quoted_ref is not None:
         q_img = f" [图注: {quoted_ref.image_note}]" if quoted_ref.image_note else ""
-        ref_bits.append(f"引用（{quoted_ref.sender_label}）：{quoted_ref.content}{q_img}")
+        ref_bits.append(f"引用（{quoted_ref.sender_label}）：{head_tail(quoted_ref.content, 1200)}{q_img}")
     elif quoted_raw_text:
-        ref_bits.append(f"引用：{quoted_raw_text}")
+        ref_bits.append(f"引用：{head_tail(quoted_raw_text, 1200)}")
     if image_status.startswith("available:"):
         ref_bits.append(f"新附原图 {image_status}，按画面回答。")
     elif image_status == "unavailable":

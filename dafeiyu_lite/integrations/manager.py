@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ..context_budget import condense_tool
 from .base import (
     ActionResult,
     ActionSpec,
@@ -116,7 +117,7 @@ def _summarize_action_params(params: dict[str, Any] | None) -> str:
 
 
 def sanitize_qq_outbound_urls(text: str) -> str:
-    """当 QQ 官方接口因包含未加白外链（40034005）拒发时，自动脱敏 URL 协议头并保留可读短提示。"""
+    """当 QQ 接口明确提示链接不合规时，将链接改为可读的纯文字摘要。"""
     def _repl(match: re.Match[str]) -> str:
         body = match.group(1).rstrip(".,;:!?)")
         # 避免残留域名被腾讯正则再次拦截，将点号替换为中间点
@@ -577,7 +578,7 @@ class IntegrationManager:
             if self._can_read_ambient(svc, cfg, ctx):
                 cached = svc.get_cached_ambient(cfg)
                 if cached:
-                    ambient_lines.append(f"- [{svc.display_name}] {cached}")
+                    ambient_lines.append(f"- [{svc.display_name}] {condense_tool(cached, user_text)}")
                     trace.append(
                         {
                             "service": sid,
@@ -597,7 +598,7 @@ class IntegrationManager:
             try:
                 enriched = await svc.enrich_message(user_text, ctx, cfg, secrets)
                 if enriched:
-                    enriched_lines.append(f"- [{svc.display_name}预解析] {enriched}")
+                    enriched_lines.append(f"- [{svc.display_name}预解析] {condense_tool(enriched, user_text)}")
                     trace.append(
                         {
                             "service": sid,
@@ -640,7 +641,7 @@ class IntegrationManager:
                 '"integration_op": {"service": "...", "action": "...", "params": {...}}\n'
                 "当前可用动作：\n" + "\n".join(action_lines)
             )
-        return "\n\n".join(context_parts), actions_guide, trace
+        return condense_tool("\n\n".join(context_parts), user_text), actions_guide, trace
 
     async def execute_op(self, op: dict[str, Any] | None, ctx: IntegrationContext) -> ActionResult | None:
         """严格校验三级隐私与主人写权限后执行模型请求的第三方动作。"""

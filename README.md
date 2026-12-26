@@ -1,6 +1,6 @@
 # 大肥鱼轻量单服务版 (`dafeiyu-lite`)
 
-- **当前版本**：`0.42.0`
+- **当前版本**：`0.43.0`
 - **默认主后端与模型**：`agy_acp` / `gemini-4-neon-low`（支持在 WebUI 运行时热切换 `Google AI Plan` 与 `OpenAI GPT Plan`）
 - **内置控制台**：`http://127.0.0.1:18080/`（默认仅监听本机回环，通过 SSH 隧道或可选 Caddy Unix Socket 鉴权代理访问）
 
@@ -8,7 +8,7 @@
 
 ---
 
-## 1. 核心能力 (`v0.42.0`)
+## 1. 核心能力 (`v0.43.0`)
 
 1. **双官方协议后端运行时热切换（Google AI Plan / OpenAI GPT Plan）**：
    - `agy_acp`（Google AI Plan · 官方 `agy acp --stdio`）：动态发现并按家族分组展示 Gemini 4（Neon / Carbon / Hydrogen）与 Claude 5.5（Sonnet / Opus）模型，自动过滤 Orchestrator 调度模型，支持三级容灾模型路由保护（按池配额跳过 + 熔断冷却 + 控制面超时进程自愈重启 + 推理超时即时 cancel 交棒），同屏展示 Gemini 与 Claude & GPT 双池订阅配额及重置倒计时；
@@ -39,7 +39,13 @@
 - **记忆和心情有各自的方向开关**。默认允许已绑定群聊影响主人私聊，反向两项都关闭。只有显式允许反向记忆、且主人本人在绑定群中提问时，才可能引用相关私聊细节。群内所有人都能看到回复，开启前请留意隐私。更换主人或绑定群后，新绑定不会继承原来的反向分享权限。
 - **群里受委屈后**，鱼可以在主人下次私聊、话题合适时提一次，优先照顾主人当下的情绪。仅处理 QQ 实际下发的事件，默认严格模式只接收已绑定主人的互动，无法读取整个群的聊天历史。
 
-[QQ 官方消息文档](https://github.com/tencent-connect/bot-docs/blob/main/docs/develop/api-v2/server-inter/message/send-receive/send.md)说明，普通机器人主动推送能力已于 2025 年 4 月 21 日停止提供。主动倾诉默认关闭。只有平台另行授权的部署才可设置 `QQ_PROACTIVE_AUTHORIZED=true` 并在控制台启用相应功能，本地开关无法授予平台权限。
+### QQ 私聊怎么用
+
+- 私聊戳一戳大肥鱼，或发「戳戳大肥鱼」。如果 QQ 客户端没有显示快捷建议，也能直接发「摸摸鱼头」「投喂小鱼干」「投喂大白饭」「给鱼盖被子」「看看鱼在干嘛」。
+- 发「看看陪伴日历」查看相识天数和鱼龄。「捞一条回忆」会轮换当前私聊里通过隐私检查的置顶短记忆。「看看未读动态」会展示最多三条本地已收到的动态。快捷互动不调用聊天模型。
+- 在「合规与护栏 → QQ 私聊与消息收发」里调整等待时间。私聊默认 1200 毫秒，群聊连续 @ 默认关闭合并。填 0 关闭文字合并。只合并同一个人、同一会话的消息，每批最多 8 秒、12 条、6000 字。引用和快捷互动会单独处理。
+- 私聊处理超过 2.5 秒时尝试显示正在输入。语音仅使用 QQ 提供的参考转写，转写和分享卡片不直接执行插件指令或写入长期记忆。QQ 接收确认不代表用户已读。
+- [单聊事件](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/c2c_message_create.html)和[发送单聊消息](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_messages.post.html)的实际可用性取决于平台和客户端。[主动推送](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/overview.html)默认关闭，需要平台权限和用户允许。确认具备权限后才能设置 `QQ_PROACTIVE_AUTHORIZED=true`。
 
 详见 [v0.27.0 检查记录和模型联调方法](docs/review-v0.27.0.md)。
 

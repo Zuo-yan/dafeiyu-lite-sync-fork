@@ -268,7 +268,7 @@ def calendar_note(cal: dict, *, private_owner: bool) -> str:
 
 
 def qq_push_authorized() -> bool:
-    """通用 QQ 机器人不具备主动推送能力。只有平台另行明确授权的部署才能显式声明。"""
+    """仅在管理员确认平台权限和接收方设置后显式开启，默认只用被动回复。"""
     return os.getenv("QQ_PROACTIVE_AUTHORIZED", "").strip().lower() in {"1", "true"}
 
 

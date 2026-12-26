@@ -1638,6 +1638,7 @@ async function refreshAll({ silent = false } = {}) {
     $('sync-time').textContent = new Date().toLocaleTimeString('zh-CN', {hour12: false}) + ' 更新';
     renderRoutingHealth(s.recent_metrics || []);
     renderMetrics(s.recent_metrics || []);
+    renderQQHealth(s.guardrails.qq_health);
     const oldScope = state.selectedScope;
     renderScopes(s.scopes || []);
     renderSandboxSelectors(s);
@@ -1757,7 +1758,7 @@ function renderRoutingHealth(metrics) {
   const list = Array.isArray(metrics) ? metrics : [];
   const total = list.length;
   const okCount = list.filter((m) => !!m.ok).length;
-  const routedCount = list.filter((m) => !!m.ok && typeof m.note === 'string' && m.note.startsWith('已路由')).length;
+  const routedCount = list.filter((m) => !!m.ok && m.trace?.routed).length;
   const validLatencies = list
     .filter((m) => !!m.ok && Number(m.latency_ms) > 0)
     .map((m) => Number(m.latency_ms));
@@ -1792,7 +1793,7 @@ function renderRoutingHealth(metrics) {
     parts.push('<span class="hb-slot empty" role="listitem" title="暂无历史样本"></span>');
   }
   for (const m of recentChrono) {
-    const isRouted = !!m.ok && typeof m.note === 'string' && m.note.startsWith('已路由');
+    const isRouted = !!m.ok && m.trace?.routed;
     const cls = !m.ok ? 'err' : isRouted ? 'routed' : 'ok';
     const stateText = !m.ok ? `异常（${m.note || '失败'}）` : isRouted ? `接管（${m.note}）` : '直出成功';
     const msText = Number(m.latency_ms) > 0 ? `${Math.round(Number(m.latency_ms))}ms` : '-';
@@ -1835,6 +1836,47 @@ function renderPluginTraceBadges(trace, { showUnused = true } = {}) {
   return badges.join('');
 }
 
+function renderQQHealth(health) {
+  if (!health) return;
+  const badge = $('qq-loop-badge');
+  const slow = health.lag_ms >= 500;
+  badge.className = `badge tabular ${!health.running || slow ? 'warn' : 'ok'}`;
+  badge.textContent = health.running ? `事件循环延迟 ${health.lag_ms} ms` : '等待采样';
+  $('qq-incoming').textContent = `${health.private_events} 条`;
+  $('qq-merged').textContent = `${health.merged_extra} 条`;
+  $('qq-delivered').textContent = `${health.delivered} 轮`;
+  $('qq-peak').textContent = `${health.peak_ms} ms`;
+  const summary = [
+    `本次启动以来，群聊 @ ${health.group_events} 条`,
+    `快捷互动 ${health.interactions} 次`,
+    `重复拦截 ${health.duplicates} 条`,
+    `卡顿 ≥ 500 ms 共 ${health.stalls} 次`,
+  ];
+  for (const [key, label] of Object.entries({
+    partial: '部分送达', unconfirmed: '未确认送达', expired: '过期或无标识',
+    busy: '队列已满', typing_errors: '输入提示失败',
+  })) {
+    if (health[key]) summary.push(`${label} ${health[key]} 次`);
+  }
+  $('qq-health-detail').textContent = summary.join(' · ');
+}
+
+function metricTraceHtml(t) {
+  if (!t) return '';
+  const tags = [];
+  if (t.messages > 1) tags.push(`${t.messages} 条合并`);
+  if (t.delivery) tags.push(({ pending: '发送中', ok: '已送达', partial: '部分送达',
+    unconfirmed: '未确认送达', fallback: '已发兜底提示' })[t.delivery]);
+  if (t.window) {
+    tags.push(({ casual: '闲聊', standard: '常规', deep: '深度' })[t.route] || '固定');
+    tags.push(t.window === 'delta' ? `增量少发 ${t.saved_chars} 字符` : '完整上下文');
+    tags.push(t.fast_path ? '闲聊快速回复' : `记忆 ${t.memories} 条 · 片段 ${t.episodes} 个 · 检索 ${t.recall_ms} ms`);
+    if (t.plugin_ms > 0) tags.push(`拓展 ${t.plugin_ms} ms`);
+  }
+  const warn = ['partial', 'unconfirmed'].includes(t.delivery);
+  return tags.length ? `<div class="metric-note qq-trace ${warn ? 'qq-incomplete' : ''}">${esc(tags.join(' · '))}</div>` : '';
+}
+
 function renderMetrics(list) {
   const tbody = $('metrics-body');
   if (!list.length) {
@@ -1842,7 +1884,7 @@ function renderMetrics(list) {
     return;
   }
   tbody.innerHTML = list.map((m) => {
-    const isRouted = m.ok && m.note && m.note.startsWith('已路由');
+    const isRouted = m.ok && m.trace?.routed;
     const memTag = m.memory_op ? `<span class="badge learned">${esc(m.memory_op)}</span>` : '';
     const revStr = m.review_status || '';
     const revCls = (revStr.startsWith('自修') || revStr.startsWith('重答'))
@@ -1889,7 +1931,7 @@ function renderMetrics(list) {
         </td>
         <td>${m.sticker ? `<span class="badge gemini">${esc(m.sticker)}</span>` : '<span class="muted">-</span>'}</td>
         <td><div class="metric-plugins-cell">${pluginsHtml}</div></td>
-        <td>${statusHtml}</td>
+        <td>${statusHtml}${metricTraceHtml(m.trace)}</td>
       </tr>
     `;
   }).join('');
@@ -3605,6 +3647,11 @@ function applyGuardrailFields(g) {
   $('gr-max-turns').value = g.max_turns;
   $('gr-top-k').value = g.top_k_memories;
   $('gr-media-win').value = g.media_link_window_sec;
+  $('gr-qq-private-ms').value = g.qq_private_merge_ms;
+  $('gr-qq-group-ms').value = g.qq_group_merge_ms;
+  $('gr-qq-play').checked = g.qq_private_play;
+  $('gr-qq-typing').checked = g.qq_private_typing;
+  renderQQHealth(g.qq_health);
   $('gr-model-cooldown').value = g.model_cooldown_sec ?? 120;
   $('gr-max-stk').value = g.max_sticker_candidates;
   $('gr-stk-gap').value = g.sticker_min_gap_turns ?? 2;
@@ -3627,8 +3674,8 @@ function applyGuardrailFields(g) {
   $('gr-proactive-festival-hour').disabled = !allowPush;
   $('gr-proactive-festival-enabled').checked = allowPush && !!g.proactive_festival_enabled;
   $('gr-festival-desc').textContent = allowPush
-    ? '仅限已获额外授权的部署。未送达时改在当天聊天中祝福。'
-    : 'QQ 通用机器人已停止主动推送，会在当天聊天时自然送上祝福。';
+    ? '请确认 QQ 平台权限和接收方设置。未送达时改在当天聊天中祝福。'
+    : '当前部署未开启主动消息，会在当天聊天时自然送上祝福。';
   if ($('gr-proactive-festival-hour')) $('gr-proactive-festival-hour').value = g.proactive_festival_hour ?? 9;
   if (state.status?.spacetime?.note) {
     $('gr-spacetime-preview').textContent = state.status.spacetime.note;
@@ -4129,6 +4176,7 @@ async function saveReviewConfig() {
 }
 
 async function saveGuardrails() {
+  if (!$('gr-qq-private-ms').reportValidity() || !$('gr-qq-group-ms').reportValidity()) return;
   try {
     await api('/api/guardrails', {
       method: 'POST',
@@ -4139,6 +4187,10 @@ async function saveGuardrails() {
         max_turns: Number($('gr-max-turns').value),
         top_k_memories: Number($('gr-top-k').value),
         media_link_window_sec: Number($('gr-media-win').value),
+        qq_private_merge_ms: Number($('gr-qq-private-ms').value),
+        qq_group_merge_ms: Number($('gr-qq-group-ms').value),
+        qq_private_play: $('gr-qq-play').checked,
+        qq_private_typing: $('gr-qq-typing').checked,
         model_cooldown_sec: Number($('gr-model-cooldown').value),
         max_sticker_candidates: Number($('gr-max-stk').value),
         sticker_min_gap_turns: Number($('gr-stk-gap').value),
@@ -7077,8 +7129,8 @@ function renderLifePanel(life) {
   const authorized = !!life.qq_push_authorized;
   $('life-push-options').hidden = !authorized;
   $('life-qq-limit').textContent = authorized
-    ? '当前部署声明有额外的 QQ 主动消息权限，实际能否发送以平台返回为准。'
-    : 'QQ 通用机器人已停止主动推送。大肥鱼会在回复私聊时分享近况，不会借用群消息给你发私信。';
+    ? '当前部署已开启 QQ 主动消息，能否送达取决于平台权限和接收方设置。'
+    : '当前部署未开启主动消息。大肥鱼会在回复私聊时分享近况。';
   const canVent = life.group_bound && !life.strict_tos_mode
     && life.sharing?.group_memory_to_private && life.sharing?.group_mood_to_private;
   $('life-proactive-hurt').disabled = !canVent;

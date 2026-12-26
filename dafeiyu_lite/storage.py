@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Sequence
 
+from .context_budget import MAX_INPUT_CHARS, excerpt
 from .embedding_client import content_sha1, cosine_dot, pack_vector, unpack_vector
 from .memory_cues import clean_tags, has_new_detail, meaningful_terms, memory_document, safe_detail, scene_terms, strong_match
 from .memory_graph import expand_graph_ppr, extract_entity_nodes, extract_query_entities
@@ -341,6 +342,7 @@ class LiteStore:
                     content TEXT NOT NULL,
                     image_note TEXT NOT NULL DEFAULT '',
                     created_at REAL NOT NULL,
+                    turn_id INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (scope_key, msg_id)
                 );
 
@@ -531,6 +533,9 @@ class LiteStore:
                 "CREATE INDEX IF NOT EXISTS idx_memories_scope_tier "
                 "ON memories(scope_key, status, tier ASC, importance DESC, updated_at DESC, id DESC)"
             )
+            if not any(row["name"] == "turn_id" for row in db.execute("PRAGMA table_info(ref_index)")):
+                db.execute("ALTER TABLE ref_index ADD COLUMN turn_id INTEGER NOT NULL DEFAULT 0")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_refs_turn ON ref_index(turn_id) WHERE turn_id > 0")
             turn_cols = {row["name"] for row in db.execute("PRAGMA table_info(turns)").fetchall()}
             if "media_files" not in turn_cols:
                 db.execute("ALTER TABLE turns ADD COLUMN media_files TEXT NOT NULL DEFAULT ''")
@@ -565,7 +570,7 @@ class LiteStore:
         # 只有本人私聊的文字可进入本地细节索引；原文仍只有 turns 一份。
         if (role != "user" or not scope_key.startswith("private:") or image_note
                 or not sender_id or sender_id == "webui_owner" or scope_key != f"private:{sender_id}"
-                or not 3 <= len(content) <= 500 or not safe_detail(content)):
+                or not 3 <= len(content) <= MAX_INPUT_CHARS or not safe_detail(content)):
             return
         tokens = _tokenize_zh(content)
         if tokens:
@@ -580,9 +585,9 @@ class LiteStore:
             before = int(row[0]) if row else 2**63 - 1
             rows = db.execute(
                 "SELECT id,scope_key,role,content,image_note,sender_id FROM turns "
-                "WHERE id < ? AND role='user' AND scope_key LIKE 'private:%' AND length(content) <= 500 "
+                "WHERE id < ? AND role='user' AND scope_key LIKE 'private:%' AND length(content) <= ? "
                 "AND media_files IN ('','[]') AND reply_to_msg_id='' AND exclude_recall=0 "
-                "ORDER BY id DESC LIMIT ?", (before, batch)
+                "ORDER BY id DESC LIMIT ?", (before, MAX_INPUT_CHARS, batch)
             ).fetchall()
             for r in rows:
                 self.index_turn_detail(db, *r)
@@ -618,7 +623,7 @@ class LiteStore:
                 continue
             seen.add(body)
             hits.append(EpisodeRecord(-r["id"], scope_key, r["id"], r["id"], r["created_at"],
-                                      r["created_at"], 1, "主人当时说：" + body, 0.0))
+                                      r["created_at"], 1, "主人当时说：" + excerpt(body, terms, 300), 0.0))
             if len(hits) == limit:
                 break
         return hits
@@ -638,6 +643,7 @@ class LiteStore:
         exclude_recall: bool = False,
         sticker: str = "",
         created_at: float | None = None,
+        message_refs: Sequence[tuple[str, str, str]] = (),
     ) -> None:
         ts = time.time() if created_at is None else float(created_at)
         clean_media = [
@@ -673,15 +679,15 @@ class LiteStore:
             )
             if not exclude_recall and not clean_media and not reply_to_msg_id:
                 self.index_turn_detail(db, inserted.lastrowid, scope_key, role, content, image_note, sender_id)
-            if msg_id:
-                db.execute(
-                    """
-                    INSERT OR REPLACE INTO ref_index (
-                        scope_key, msg_id, sender_label, content, image_note, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    (scope_key, msg_id, sender_label or role, "" if exclude_recall else content,
-                     "" if exclude_recall else image_note, ts),
+            # 连发按一轮记忆，但 QQ 可逐句引用。原始 id 和 REFIDX 必须共用同一条隐私规则。
+            refs = message_refs or ([(msg_id, content, image_note)] if msg_id else [])
+            if refs:
+                db.executemany(
+                    """INSERT OR IGNORE INTO ref_index
+                       (scope_key, msg_id, sender_label, content, image_note, created_at, turn_id)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                    [(scope_key, key, sender_label or role, "" if exclude_recall else body,
+                      "" if exclude_recall else note, ts, inserted.lastrowid) for key, body, note in refs if key],
                 )
 
     def recent_turns(self, scope_key: str, limit: int = 12) -> list[TurnRecord]:
@@ -1125,6 +1131,9 @@ class LiteStore:
 
     # ---------- 30 秒同群同人图文聚合 ----------
 
+    def discard_pending_media(self, scope_key: str, sender_id: str) -> None:
+        self._pending_media.pop((scope_key, sender_id), None)
+
     def link_pending_media(
         self,
         scope_key: str,
@@ -1182,7 +1191,9 @@ class LiteStore:
 
         # 情况 4：本条是纯文字提问且有看图请求信号（例如“帮我看看刚才发的图”）但当前无图：
         # 不盲目拿别人的图，仅返回文本；若后续 30 秒内同人补发纯图，可接续。
-        if clean_text and any(k in clean_text for k in ("看图", "看看图", "这张图", "刚才那张图", "上面的图", "我发的图")):
+        if clean_text:
+            self._pending_media.pop(key, None)
+        if clean_text and safe_detail(clean_text) and any(k in clean_text for k in ("看图", "看看图", "这张图", "刚才那张图", "上面的图", "我发的图")):
             self._pending_media[key] = PendingMediaEntry(
                 kind="question", urls=(), text=clean_text, created_at=ts
             )
@@ -2262,18 +2273,18 @@ class LiteStore:
         )
 
     def recent_stickers(self, scope_key: str, *, limit: int = 3) -> list[str]:
-        """返回指定作用域最近使用过的表情包别名，用于防复读冷却。"""
+        """按最近的回复轮数计算冷却，期间没有发表情也应让旧图恢复可选。"""
         with closing(self._connect()) as db:
             rows = db.execute(
                 """
                 SELECT sticker FROM turns
-                WHERE scope_key = ? AND role = 'assistant' AND sticker != ''
+                WHERE scope_key = ? AND role = 'assistant'
                 ORDER BY id DESC
                 LIMIT ?
                 """,
-                (scope_key, limit),
+                (scope_key, max(0, limit)),
             ).fetchall()
-        return [str(r["sticker"]) for r in rows]
+        return [str(r["sticker"]) for r in rows if r["sticker"]]
 
     # ---------- 表情包库（FTS5 语境检索 + 启停 + 防复读） ----------
 
@@ -2298,9 +2309,12 @@ class LiteStore:
         toks = _tokenize_zh(f"{clean_alias} {tags} {scene} {description}")
         ts = time.time()
         with closing(self._connect()) as db, db:
-            existing = db.execute("SELECT id FROM stickers WHERE alias = ?", (clean_alias,)).fetchone()
+            existing = db.execute("SELECT id,file_name,tags,scene,description FROM stickers WHERE alias = ?",
+                                  (clean_alias,)).fetchone()
             if existing:
                 sid = int(existing["id"])
+                if tuple(existing)[1:] != (file_name, tags, scene, description):
+                    db.execute("DELETE FROM sticker_vectors WHERE sticker_id = ?", (sid,))
                 db.execute(
                     """
                     UPDATE stickers
@@ -2400,6 +2414,9 @@ class LiteStore:
             )
             db.execute("DELETE FROM stickers_fts WHERE sticker_id = ?", (sid,))
             db.execute("INSERT INTO stickers_fts (sticker_id, tokens) VALUES (?, ?)", (sid, toks))
+            if (new_alias, new_tags, new_scene, new_desc) != (
+                    cur_rec.alias, cur_rec.tags, cur_rec.scene, cur_rec.description):
+                db.execute("DELETE FROM sticker_vectors WHERE sticker_id = ?", (sid,))
         return self.get_sticker_by_id(sid)
 
     def delete_sticker(self, sid: int) -> StickerRecord | None:
@@ -2481,25 +2498,24 @@ class LiteStore:
         raw = name_or_hint.strip()
         if not raw:
             return None
-        exact = self.get_sticker_by_alias(raw, only_enabled=True)
-        if exact:
-            return exact
-
-        # 去掉模型偶尔误带的“（...）”附加说明后再匹配一次
         short = raw.split("（", 1)[0].split("(", 1)[0].strip()
-        if short and short != raw:
-            exact2 = self.get_sticker_by_alias(short, only_enabled=True)
-            if exact2:
-                return exact2
+        for alias in dict.fromkeys((raw, short)):
+            exact = self.get_sticker_by_alias(alias)
+            if exact:
+                return exact if exact.enabled else None
 
-        candidates = self.select_candidate_stickers(raw, recent_aliases=recent_aliases, limit=4)
-        terms = _extract_query_terms(raw)
-        if candidates and terms:
-            recent_set = set(recent_aliases)
-            for c in candidates:
-                if c.alias not in recent_set:
-                    return c
-            return candidates[0]
+        # 候选列表含热门保底图。近似名称至少要匹配真实标签或场景，
+        # 否则「没有这个表情」也会被替换成库里最常用的第一张。
+        terms = set(_extract_query_terms(raw)) - {"大肥", "肥鱼", "表情", "情包"}
+        if not terms:
+            return None
+        recent = set(recent_aliases)
+        for c in self.select_candidate_stickers(raw, recent_aliases=recent, limit=10):
+            if c.alias in recent:
+                continue
+            words = _extract_query_terms(f"{c.alias} {c.tags} {c.scene}")
+            if terms.intersection(words):
+                return c
         return None
 
     # ---------- 向量索引：L2 长期记忆 / L3 历史情景 / 多模态表情包 ----------
@@ -4248,6 +4264,16 @@ class LiteStore:
                 args,
             ).fetchall()
         return [self._row_to_watch_event(r) for r in rows]
+
+    def get_unread_watch_events(self, event_ids: set[int]) -> list[dict]:
+        if not event_ids:
+            return []
+        ids = sorted(event_ids, reverse=True)[:24]
+        marks = ",".join("?" for _ in ids)
+        with closing(self._connect()) as db:
+            return [dict(row) for row in db.execute(
+                f"SELECT id,author,summary FROM watch_events WHERE delivered_via='' AND id IN ({marks})", ids
+            )]
 
     def mark_watch_events_delivered(
         self,

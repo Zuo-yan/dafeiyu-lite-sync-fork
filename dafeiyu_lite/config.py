@@ -72,6 +72,10 @@ PERSISTED_FIELDS = (
     "max_turns",
     "top_k_memories",
     "media_link_window_sec",
+    "qq_private_merge_ms",
+    "qq_group_merge_ms",
+    "qq_private_typing",
+    "qq_private_play",
     "max_requests_per_hour",
     "max_sticker_candidates",
     "sticker_cooldown_turns",
@@ -128,6 +132,8 @@ _SETTING_BOUNDS = {
     "max_turns": (1, 30),
     "top_k_memories": (1, 25),
     "media_link_window_sec": (5, 120),
+    "qq_private_merge_ms": (0, 2500),
+    "qq_group_merge_ms": (0, 2500),
     "max_sticker_candidates": (3, 30),
     "sticker_min_gap_turns": (0, 10),
     "model_cooldown_sec": (0, 600),
@@ -291,6 +297,10 @@ class AppConfig:
     turn_topic_gap_sec: int = 900
     top_k_memories: int = 8
     media_link_window_sec: int = 30
+    qq_private_merge_ms: int = 1200
+    qq_group_merge_ms: int = 0
+    qq_private_typing: bool = True
+    qq_private_play: bool = True
     request_timeout_sec: float = 55.0
 
     quota_cache_ttl_sec: int = 900

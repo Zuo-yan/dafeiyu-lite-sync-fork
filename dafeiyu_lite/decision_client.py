@@ -9,6 +9,7 @@ from typing import Iterable
 
 import aiohttp
 
+from .context_budget import head_tail
 from .api_resilience import (
     ApiCircuitBreaker,
     gemini_error,
@@ -155,7 +156,7 @@ def _format_recent_turns_brief(recent_turns: Iterable[TurnRecord], *, limit: int
         who = "大肥鱼" if t.role == "assistant" else (t.sender_label or "群友")
         snippet = (t.content or "").strip().replace("\n", " ")
         if len(snippet) > max_chars:
-            snippet = snippet[: max_chars - 1].rstrip() + "…"
+            snippet = head_tail(snippet, max_chars)
         lines.append(f"- {who}: {snippet}")
     return "\n".join(lines)
 
@@ -393,7 +394,7 @@ class GeminiDecisionClient:
             f"{_format_recent_turns_brief(recent_turns)}\n\n"
             "## 候选长期记忆\n"
             f"{mem_lines}\n\n"
-            f"## 当前用户消息\n{user_text}"
+            f"## 当前用户消息\n{head_tail(user_text, 2400)}"
         )
         res = await self.evaluate(input_text=input_text, questions=questions, timeout_sec=5.0)
         if res is None:
@@ -518,7 +519,7 @@ class GeminiDecisionClient:
             f"{_format_recent_turns_brief(recent_turns)}\n\n"
             "## 本作用域长期记忆清单\n"
             f"{mem_block}\n\n"
-            f"## 用户本轮消息（可能含语音同音错别字）\n{user_text}\n\n"
+            f"## 用户本轮消息（可能含语音同音错别字）\n{head_tail(user_text, 2400)}\n\n"
             f"## 大肥鱼草稿回复\n{draft_reply}"
         )
         res = await self.evaluate(input_text=input_text, questions=questions, timeout_sec=6.0)

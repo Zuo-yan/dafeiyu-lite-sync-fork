@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Sequence
 
 import aiohttp
 
+from .context_budget import head_tail
 from .api_resilience import (
     ApiCircuitBreaker,
     gemini_error,
@@ -178,7 +179,7 @@ class GeminiEmbeddingClient:
                     continue
         clean_text = (text or "").strip()
         if clean_text:
-            parts.append({"text": clean_text[:4000]})
+            parts.append({"text": head_tail(clean_text, 4000)})
         return parts, has_image
 
     def _build_single_payload(
@@ -353,7 +354,7 @@ class GeminiEmbeddingClient:
                             "requests": [
                                 self._build_single_payload(
                                     creds=creds,
-                                    parts=[{"text": (t or "").strip()[:4000] or " "}],
+                                    parts=[{"text": head_tail((t or "").strip(), 4000) or " "}],
                                     task_type=task_type, include_task_type=True,
                                 )
                                 for t in chunk

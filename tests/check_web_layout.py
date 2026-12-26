@@ -45,7 +45,7 @@ def check_cognition(browser, touch):
         assert not issues, (width, touch, issues)
     # Exercise long calendar labels, backup actions and the model review subpanel separately.
     for tab, target in (("cognition", "#life-bond"), ("memories", ".mem-bak-toolbar"),
-                        ("models", "#models-sub-review")):
+                        ("models", "#models-sub-review"), ("guardrails", ".qq-panel")):
         page.evaluate("""tab => {
             document.querySelector('.tab-panel.active').classList.remove('active');
             const panel = document.querySelector('#tab-' + tab);

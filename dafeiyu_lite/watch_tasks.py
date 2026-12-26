@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
+from contextvars import ContextVar
 import logging
 import re
 import time
@@ -40,6 +42,7 @@ class WatchTaskHub:
     def __init__(self, store: LiteStore) -> None:
         self.store = store
         self._poll_lock = asyncio.Lock()
+        self._deferred: ContextVar[set[int] | None] = ContextVar("watch_chat_reads", default=None)
 
     # -------------------- 任务 CRUD --------------------
 
@@ -140,7 +143,21 @@ class WatchTaskHub:
             limit=limit,
         )
 
+    @contextmanager
+    def defer_chat_reads(self, *, enabled: bool):
+        """把当前插件调用的转达意图留给 QQ 回执处理，不影响同时进行的后台巡检或控制台已读。"""
+        ids: set[int] = set()
+        token = self._deferred.set(ids if enabled else None)
+        try:
+            yield ids
+        finally:
+            self._deferred.reset(token)
+
     def mark_delivered(self, event_ids: list[int], *, via: str = "chat_mention") -> int:
+        pending = self._deferred.get()
+        if pending is not None and via in ("chat_query", "chat_mention"):
+            pending.update(event_ids)
+            return 0
         return self.store.mark_watch_events_delivered(event_ids, via=via)
 
     def count_unread(self, *, plugin_id: str = "") -> int:
@@ -168,7 +185,8 @@ class WatchTaskHub:
             age = _format_relative_age(ev.get("created_at") or ts, ts)
             clean_summary = _clean_mention_text(ev.get("summary") or "")[:220]
             lines.append(f"- [{label} · {age}] {clean_summary}")
-            enriched = dict(ev)
+            # 回执阶段只需要匹配摘要与作者，不把抓取原文和来源链接传出这一层。
+            enriched = {"id": ev["id"], "author": ev.get("author"), "summary": clean_summary}
             enriched["_target_label"] = label
             enriched["_target_key"] = str((task or {}).get("target_key") or "").strip().lower()
             enriched_events.append(enriched)
@@ -189,32 +207,34 @@ class WatchTaskHub:
         if not reply_text or not candidate_events:
             return []
         low_reply = str(reply_text).lower()
-        generic_watch_cue = any(
-            kw in low_reply for kw in ("盯着", "盯梢", "刚发", "新推文", "新动态", "发推", "推特", "发消息了")
-        )
-        matched_ids: list[int] = []
-        for ev in candidate_events:
-            eid = int(ev.get("id") or 0)
-            if eid <= 0:
-                continue
-            anchors: set[str] = set()
-            for raw in (ev.get("author"), ev.get("_target_label"), ev.get("_target_key")):
-                txt = str(raw or "").strip().lstrip("@").lower()
-                if len(txt) >= 2:
-                    anchors.add(txt)
-            # 若命中作者/账号名，直接判定本条动态已在回复中顺带提及
-            if any(a in low_reply for a in anchors):
+        generic_cue = any(kw in low_reply for kw in (
+            "盯着", "盯梢", "刚发", "刚刚发", "新推文", "新动态", "发推", "推特", "发消息了", "发布",
+        )) and not re.search(r"(?:没|暂无|未|还没).{0,7}(?:发|更新|动态|推文)", low_reply)
+
+        def features(ev: dict) -> tuple[set[str], set[str]]:
+            authors = {str(ev.get(k) or "").strip().lstrip("@").lower()
+                       for k in ("author", "_target_label", "_target_key")}
+            words = _WORD_TOKEN_RE.findall(_clean_mention_text(ev.get("summary") or "").lower()[:500])
+            tokens = set()
+            for word in words:
+                if word.isascii() or len(word) <= 4:
+                    if len(word) >= 3:
+                        tokens.add(word)
+                else:
+                    tokens.update(word[i:i+4] for i in range(len(word) - 3))
+            return {a for a in authors if len(a) >= 2}, tokens - authors
+
+        features_by_id = {int(ev["id"]): features(ev) for ev in candidate_events if ev.get("id")}
+        matched_ids = []
+        for eid, (authors, tokens) in features_by_id.items():
+            author = any(a in low_reply for a in authors)
+            # 同一作者可能连发，不能仅凭作者名把其它未读也一并标记。只比较可区分的摘要片段。
+            others = [v for key, v in features_by_id.items() if eid != key and v[0] & authors]
+            unique = tokens.difference(*(other[1] for other in others))
+            hits = sum(t in low_reply for t in unique)
+            if ((not others and author and generic_cue) or (author and hits)
+                    or (generic_cue and hits >= 2)):
                 matched_ids.append(eid)
-                continue
-            # 只有一条未读且回复出现明确“帮你盯着的/新推文”措辞时，也视为已提及
-            if len(candidate_events) == 1 and generic_watch_cue:
-                matched_ids.append(eid)
-                continue
-            # 或者摘要里命中至少 2 个较长特征词
-            if generic_watch_cue:
-                toks = [t.lower() for t in _WORD_TOKEN_RE.findall(_clean_mention_text(ev.get("summary") or "")) if len(t) >= 3]
-                if len(toks) >= 2 and sum(1 for t in set(toks) if t in low_reply) >= 2:
-                    matched_ids.append(eid)
         if matched_ids:
             self.mark_delivered(matched_ids, via="chat_mention")
         return matched_ids

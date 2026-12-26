@@ -20,7 +20,7 @@ _SENSITIVE = re.compile(
     r"别记|不要记|不许记|不用记|不能记|不想让你记|忘掉|忘了这件事|别告诉|保密|不要外传|只告诉你|别外传|别在群里|"
     r"(?:别|不用|不要|不许|不能)(?:再|帮我|把.{0,16})?(?:记下|记住|记录|保存|存进|告诉|分享|转发)|"
     r"我家在|我住在|收货地址|单元.{0,6}室|(?:经度|纬度)\s*[:：]?\s*\d|"
-    r"(?:街道|小区|公寓|弄|巷|路)\s*[0-9一二三四五六七八九十]+号|\d{7,}|[\w.+-]+@[\w.-]+\.|https?://|(?:api[_ -]?key|token|password|secret|openid)\b",
+    r"(?:街道|小区|公寓|弄|巷|路)\s*[0-9一二三四五六七八九十]+号|\d{7,}|(?<![\w.+-])[\w.+-]+@[\w.-]+\.|https?://|(?:api[_ -]?key|token|password|secret|openid)\b",
     re.I,
 )
 _RECALL = re.compile(r"记得|上回|上次|那次|之前|那天|后来|还记|当时|说过|以前|老样子|又去|再去")
@@ -43,7 +43,7 @@ _TRIVIAL_REPEAT_RE = re.compile(
     re.I,
 )
 _REMEMBER = re.compile(
-    r"(?:^|[，,。！!；;]\s*)(?:顺便|还有)?(?:请|麻烦)?(?:你)?(?:帮我|给我|替我)?"
+    r"(?:^|[，,。！!；;\n]\s*)(?:顺便|还有)?(?:请|麻烦)?(?:你)?(?:帮我|给我|替我)?"
     r"(?:记住|记一下|记下来|记好)[，,：:\s]*(.{3,180})$"
 )
 # 只做小范围的同义补充。个性化的关联由记忆自带触发词和向量负责。
@@ -64,7 +64,10 @@ _SCENES = (
 
 
 def safe_detail(text: str) -> bool:
-    return bool(text.strip()) and not _SENSITIVE.search(text)
+    # 连发分行不能拆散「别记」等隐私信号。邮箱只在词首尝试匹配，长中文段落保持线性扫描。
+    return bool(text.strip()) and not _SENSITIVE.search(text) and (
+        "\n" not in text or not _SENSITIVE.search(text.replace("\n", ""))
+    )
 
 
 def scene_terms(text: str) -> str:

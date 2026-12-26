@@ -7,6 +7,7 @@ import logging
 import time
 from typing import TYPE_CHECKING, Mapping, Sequence
 
+from .context_budget import head_tail
 from .embedding_client import content_sha1, cosine_dot
 from .memory_cues import clean_tags, detect_conflict_update, has_new_detail, memory_document, safe_detail
 from .persona import _extract_json_object
@@ -49,7 +50,7 @@ def _format_turns_for_compaction(turns: Sequence[tuple[int, TurnRecord]]) -> str
         who = "大肥鱼" if t.role == "assistant" else (t.sender_label or "群友")
         body = (t.content or "").strip().replace("\n", " ")
         if len(body) > 220:
-            body = body[:219].rstrip() + "…"
+            body = head_tail(body, 220)
         extra = f" [{t.image_note}]" if t.image_note else ""
         lines.append(f"({tid}) {who}: {body}{extra}")
     return "\n".join(lines)

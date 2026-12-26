@@ -6608,7 +6608,7 @@ input[type=checkbox],input[type=radio],input[type=range] { accent-color: var(--a
   overflow-wrap: anywhere;
 }
 @media (max-width: 900px) {
-  body:has(#tab-sandbox.active, #tab-cognition.active #life-bond[open], #model-picker-modal.open, #models-sub-dispatch.active #dispatch-save-bar.has-changes, #models-sub-dispatch.active #dispatch-advanced-fold[open], .tab-panel.active :is(input,textarea,select):focus)
+  body:has(#tab-sandbox.active, #tab-guardrails.active, #tab-cognition.active #life-bond[open], #model-picker-modal.open, #models-sub-dispatch.active #dispatch-save-bar.has-changes, #models-sub-dispatch.active #dispatch-advanced-fold[open], .tab-panel.active :is(input,textarea,select):focus)
     :is(#dock-stool,#pet-actor,#pet-bubble) {
     visibility: hidden;
     pointer-events: none;
@@ -9058,3 +9058,33 @@ html[data-theme="dark"] #quick-nav {
   color: var(--md-sys-color-on-surface);
   overflow-wrap: anywhere;
 }
+
+/* QQ 私聊与收发状态 */
+.qq-panel {
+  margin-bottom: 16px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.qq-panel .row-between { flex-wrap: wrap; gap: 8px; }
+.qq-panel h3 { border: 0; padding: 0; }
+.qq-pulse {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 125px), 1fr));
+  gap: 8px;
+}
+.qq-pulse > div {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  border-radius: var(--md-sys-shape-corner-medium);
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+  padding: 12px;
+  font-size: 12px;
+}
+.qq-pulse strong { font-size: 18px; }
+.qq-panel .muted, .qq-guide { font-size: 12px; line-height: 1.65; }
+.qq-guide summary { cursor: pointer; color: var(--md-sys-color-primary); }
+.qq-guide p { margin: 6px 0; }
+.qq-trace { margin-top: 6px; min-width: 168px; max-width: 300px; }
+.qq-incomplete { color: var(--md-sys-color-error); }

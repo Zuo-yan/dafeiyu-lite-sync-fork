@@ -14,23 +14,45 @@ AUTH_CDN = "multimedia.nt.qq.com.cn"
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 
 
+def scene_indexes(data: dict) -> dict[str, str]:
+    """ext 中还含有鉴权数据。只取两个引用索引，保留值末尾的等号。"""
+    scene = data.get("message_scene")
+    indexes = {}
+    for entry in (scene.get("ext") or ()) if isinstance(scene, dict) else ():
+        if isinstance(entry, str):
+            key, _, value = entry.partition("=")
+            if key in ("msg_idx", "ref_msg_idx") and 0 < len(value) <= 256:
+                indexes[key] = value
+    return indexes
+
+
 def extract_media_and_ref(data: dict) -> tuple[tuple[str, ...], bool, str, str]:
     """解析入站事件中的图片 URL、引用标记、被引用 msg_id 与事件附带引用原文。"""
     reference = data.get("message_reference") or {}
-    quoted = data.get("message_type") in (103, "103") or bool(reference)
-    ref_msg_id = str(reference.get("message_id") or "").strip() if isinstance(reference, dict) else ""
-    ref_raw_text = str(reference.get("content") or "").strip() if isinstance(reference, dict) else ""
+    ref_msg_id = scene_indexes(data).get("ref_msg_idx", "")
+    quoted = data.get("message_type") in (103, "103") or bool(reference or ref_msg_id)
+    reference = reference if isinstance(reference, dict) else {}
+    ref_msg_id = ref_msg_id or str(reference.get("message_id") or "").strip()
+    ref_raw_text = str(reference.get("content") or "").strip()
 
     attachments = list(data.get("attachments") or ())
     if quoted:
-        for element in data.get("msg_elements") or ():
-            if isinstance(element, dict):
-                attachments.extend(element.get("attachments") or ())
-        if isinstance(reference, dict):
-            attachments.extend(reference.get("attachments") or ())
+        # 103 事件可能含多个元素。只解析指向的原消息，不展开转发或嵌套记录。
+        elements = [e for e in data.get("msg_elements") or () if isinstance(e, dict)]
+        matched = next((e for e in elements if ref_msg_id and e.get("msg_idx") == ref_msg_id), None)
+        if not matched and len(elements) == 1 and (not ref_msg_id or not elements[0].get("msg_idx")):
+            matched = elements[0]
+        if matched:
+            ref_msg_id = ref_msg_id or str(matched.get("msg_idx") or "").strip()
+            ref_raw_text = ref_raw_text or str(matched.get("content") or "").strip()
+            attachments.extend(matched.get("attachments") or ())
+        attachments.extend(reference.get("attachments") or ())
 
+    return attachment_urls(attachments), quoted, ref_msg_id[:256], ref_raw_text[:6000]
+
+
+def attachment_urls(attachments: list) -> tuple[str, ...]:
     urls: dict[str, None] = {}
-    skipped_meta: list[str] = []
     for attachment in attachments:
         if not isinstance(attachment, dict):
             continue
@@ -45,13 +67,11 @@ def extract_media_and_ref(data: dict) -> tuple[tuple[str, ...], bool, str, str]:
             or ext in IMAGE_EXTS
             or ((not kind or kind == "application/octet-stream") and has_dims)
         )
-        if isinstance(url, str) and url.strip() and is_image:
+        if isinstance(url, str) and url.strip() and len(url) <= 8192 and is_image:
             urls[url.strip()] = None
-        else:
-            skipped_meta.append(f"ct={kind or 'none'},ext={ext or 'none'}")
-    if attachments and not urls:
-        print(f"QQ attachments skipped (no image detected): {', '.join(skipped_meta[:5])}", flush=True)
-    return tuple(urls)[:MAX_IMAGES], quoted, ref_msg_id, ref_raw_text
+            if len(urls) >= MAX_IMAGES:
+                break
+    return tuple(urls)
 
 
 def image_extension(data: bytes | bytearray) -> str | None:
@@ -136,6 +156,7 @@ async def download_images(token: object, urls: tuple[str, ...], directory: Path)
             *(download_image(session, token, url, directory, index) for index, url in enumerate(unique_urls)),
             return_exceptions=True,
         )
+    # 某个附件令牌刷新失败时，保留同一条消息的文字和其它正常图片。
     paths: list[Path] = []
     for item in results:
         if isinstance(item, asyncio.CancelledError):
@@ -143,6 +164,6 @@ async def download_images(token: object, urls: tuple[str, ...], directory: Path)
         if isinstance(item, BaseException):
             print(f"Image download unexpected error: err={type(item).__name__}", flush=True)
             continue
-        if item is not None:
+        if isinstance(item, Path):
             paths.append(item)
     return paths

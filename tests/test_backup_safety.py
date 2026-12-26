@@ -74,6 +74,32 @@ class BackupSafety(unittest.TestCase):
         with self.assertRaises(ValueError):
             create_sqlite_hot_backup(self.root / "src.db", self.root / "src.db")
 
+    def test_qq_indices_round_trip_only_with_history_and_never_unhide_private_content(self):
+        sk = "private:self"
+        self.store.append_turn(sk, role="user", sender_id="self", msg_id="b", content="第一句\\n第二句",
+                               message_refs=(("a", "第一句", ""), ("a==", "第一句", ""),
+                                             ("b", "第二句", ""), ("b==", "第二句", "")))
+        self.store.append_turn(sk, role="assistant", sender_id="bot", content="私密内容", exclude_recall=True,
+                               message_refs=(("x", "私密内容", "图片"), ("x==", "私密内容", "图片")))
+        self.assertFalse(export_memory_bundle(self.store)["turns"])
+        bundle = export_memory_bundle(self.store, include_turns=True)
+        self.assertNotIn("第一句", bundle["turns"][0]["qq_refs"])
+        data = parse_backup_bytes(json.dumps(bundle).encode())
+        dst = LiteStore(self.root / "refs.db")
+        dst.append_turn("group:test", role="user", sender_id="other", content="群内消息", msg_id="a")
+        for mode in ("replace", "merge"):
+            restore_memory_bundle(dst, data, mode=mode, restore_turns=True)
+            self.assertEqual(dst.lookup_ref(sk, "a==").content, "第一句")
+            self.assertEqual(dst.lookup_ref(sk, "b").content, "第二句")
+            self.assertEqual(dst.lookup_ref(sk, "x==").content, "")
+            self.assertEqual(dst.lookup_ref(sk, "x").image_note, "")
+            self.assertEqual(dst.lookup_ref("group:test", "a").content, "群内消息")
+        data.pop("sha256")
+        data["turns"][0]["qq_refs"] = '[["a",0,9999,""]]'
+        with self.assertRaises(ValueError):
+            restore_memory_bundle(dst, data, mode="replace", restore_turns=True)
+        self.assertEqual(dst.lookup_ref(sk, "a").content, "第一句")
+
     def test_backup_includes_dates_only_in_all_and_turn_ids_remap(self):
         private = "private:self"
         now = dt.datetime(2025, 1, 1, tzinfo=dt.timezone.utc)

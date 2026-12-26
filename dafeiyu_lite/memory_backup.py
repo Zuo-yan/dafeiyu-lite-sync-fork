@@ -14,6 +14,7 @@ import re
 import sqlite3
 import time
 import zlib
+from itertools import groupby
 from tempfile import NamedTemporaryFile
 from threading import RLock
 from typing import Any, Callable
@@ -72,6 +73,67 @@ def _compute_checksum(payload: dict[str, Any]) -> str:
             raise ValueError(_SIZE_ERROR)
         digest.update(piece)
     return digest.hexdigest()
+
+
+def _export_turn_refs(db: sqlite3.Connection, turns: list[dict], scope: str) -> None:
+    """只随聊天记录导出逐句索引。用偏移量指回该轮原文，避免额外复制正文。"""
+    by_id = {t["id"]: t for t in turns}
+    rows = db.execute(
+        "SELECT turn_id, scope_key, msg_id, content, image_note FROM ref_index WHERE turn_id > 0 "
+        + ("AND scope_key=? " if scope else "") + "ORDER BY turn_id, rowid",
+        (scope,) if scope else (),
+    )
+    for turn_id, records in groupby(rows, key=lambda row: row["turn_id"]):
+        t = by_id.get(turn_id)
+        if not t:
+            continue
+        refs = []
+        for r in records:
+            if (r["scope_key"] != t["scope_key"] or not 0 < len(r["msg_id"]) <= 256
+                    or len(refs) >= 24):
+                continue
+            start = t["content"].find(r["content"])
+            hidden = t["exclude_recall"] or start < 0
+            refs.append([r["msg_id"], 0 if hidden else start, 0 if hidden else len(r["content"]),
+                         "" if hidden else r["image_note"][:96]])
+        if refs and (len(refs) > 1 or refs[0][0] != t["msg_id"]):
+            # 与 media_files 一样保留 v1 格式的扁平字段，旧备份没有此字段也能还原。
+            t["qq_refs"] = json.dumps(refs, ensure_ascii=False, separators=(",", ":"))
+
+
+def _read_turn_refs(t: dict) -> list:
+    raw = t.get("qq_refs", "")
+    if raw == "":
+        return []
+    if isinstance(raw, str) and len(raw) <= 16384:
+        try:
+            refs = json.loads(raw)
+            if (isinstance(refs, list) and len(refs) <= 24
+                    and all(isinstance(r, list) and len(r) == 4
+                            and isinstance(r[0], str) and 0 < len(r[0]) <= 256
+                            and type(r[1]) is int and type(r[2]) is int
+                            and 0 <= r[2] <= 6000 and 0 <= r[1] <= len(t["content"]) - r[2]
+                            and isinstance(r[3], str) and len(r[3]) <= 96 for r in refs)):
+                return refs
+        except (ValueError, RecursionError):
+            pass
+    raise ValueError("对话的 QQ 引用索引无效")
+
+
+def _restore_turn_refs(db: sqlite3.Connection, t: dict, turn_id: int, exclude: bool) -> None:
+    refs = _read_turn_refs(t)
+    msg_id = str(t.get("msg_id") or "")
+    if msg_id and not any(r[0] == msg_id for r in refs):
+        refs.append([msg_id, 0, len(t["content"]), str(t.get("image_note") or "")])
+    for key, start, length, note in refs:
+        body = t["content"][start:start + length]
+        hidden = exclude or (body and not safe_detail(body)) or (note and not safe_detail(note))
+        db.execute(
+            "INSERT OR IGNORE INTO ref_index(scope_key,msg_id,sender_label,content,image_note,created_at,turn_id) "
+            "VALUES(?,?,?,?,?,?,?)", (t["scope_key"].strip(), key, str(t.get("sender_label") or t["role"]),
+                                      "" if hidden else body, "" if hidden else note,
+                                      float(t.get("created_at") or 0), turn_id),
+        )
 
 
 def export_memory_bundle(
@@ -231,6 +293,7 @@ def export_memory_bundle(
                 }
                 for r in t_rows
             ]
+            _export_turn_refs(db, turns, clean_scope)
 
     now_dt = dt.datetime.now(tz=_safe_zone(tz_name))
     active_count = sum(1 for m in memories if m["status"] == "active")
@@ -397,6 +460,8 @@ def _validate_bundle(obj: dict) -> None:
             if key == "turns" and (item.get("role") not in ("user", "assistant")
                                    or not isinstance(item.get("content"), str)):
                 raise ValueError("备份中的对话格式错误")
+            if key == "turns":
+                _read_turn_refs(item)
             if key == "session_summaries" and (not isinstance(item.get("summary"), str)
                                                or not item["summary"].strip()):
                 raise ValueError("备份中的会话摘要无效")
@@ -656,10 +721,11 @@ def restore_memory_bundle(
                 exclude = bool(t.get("exclude_recall") or (content and not safe_detail(content)))
                 if clean_mode == "merge":
                     existing = db.execute(
-                        "SELECT id FROM turns WHERE scope_key=? AND created_at=? AND role=? AND content=? "
+                        "SELECT id,exclude_recall FROM turns WHERE scope_key=? AND created_at=? AND role=? AND content=? "
                         "AND sender_id=? AND msg_id=? LIMIT 1", (sk, c_at, role, content, sender_id, msg_id)
                     ).fetchone()
                     if existing:
+                        _restore_turn_refs(db, t, existing[0], exclude or bool(existing[1]))
                         if t.get("id"):
                             remapped[(sk, t["id"])] = existing[0]
                         continue
@@ -688,11 +754,7 @@ def restore_memory_bundle(
                 if not exclude and not t.get("reply_to_msg_id") and (t.get("media_files") or "") in ("", "[]"):
                     store.index_turn_detail(db, cur_turn.lastrowid, sk, role, content,
                                             str(t.get("image_note") or ""), sender_id)
-                if msg_id:
-                    db.execute("INSERT OR IGNORE INTO ref_index(scope_key,msg_id,sender_label,content,image_note,created_at) "
-                               "VALUES(?,?,?,?,?,?)", (sk, msg_id, str(t.get("sender_label") or role),
-                                                       "" if exclude else content,
-                                                       "" if exclude else str(t.get("image_note") or ""), c_at))
+                _restore_turn_refs(db, t, cur_turn.lastrowid, exclude)
                 turns_imported += 1
 
         for sm in raw_summaries:

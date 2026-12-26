@@ -12,7 +12,7 @@ import secrets
 import statistics
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Sequence
 from zoneinfo import ZoneInfo
@@ -50,6 +50,7 @@ from .memory_backup import (
     restore_memory_bundle,
 )
 from .config import AppConfig, PACKAGE_ROOT, clamp_setting
+from .context_budget import condense_tool, head_tail
 from .decision_client import GeminiDecisionClient, PreflightDecision
 from .dynamic_router import (
     DynamicRoutePlan,
@@ -65,6 +66,7 @@ from .integrations import IntegrationContext, IntegrationHost, IntegrationManage
 from .memory_lifecycle import ContextCompactor, MemoryConsolidator, MemoryReconciler, pick_compaction_model
 from .persona import _extract_json_object, build_delta_turn_prompt, build_turn_prompt, extract_mood_op, load_persona_text, load_reply_schema
 from .post_review import PostReviewGateway, VALID_REVIEW_MODES
+from .qq_health import QQHealth
 from .qq_media import image_extension
 from .self_updater import SelfUpdater, UpdateSettings
 from .spacetime import build_compact_spacetime_note, build_spacetime_note, get_spacetime_snapshot, validate_timezone
@@ -103,6 +105,7 @@ class TurnMetric:
     memory_op: str = ""
     review_status: str = ""
     integrations_trace: tuple[dict, ...] = ()
+    trace: dict = field(default_factory=dict)
 
 
 class RuntimeHub:
@@ -134,7 +137,8 @@ class RuntimeHub:
         self._model_cooldowns: dict[str, tuple[float, str]] = {}
         self.qq_ready: bool = False
         self.last_quota: QuotaSnapshot | None = None
-        self.metrics: deque[TurnMetric] = deque(maxlen=30)
+        self.metrics: deque[TurnMetric] = deque(maxlen=50)
+        self.qq_health = QQHealth()
         self._started = False
         self._startup_quota_retry_task: asyncio.Task[None] | None = None
         self._vector_sync_task: asyncio.Task[None] | None = None
@@ -277,6 +281,7 @@ class RuntimeHub:
         if self._started:
             return
         self._started = True
+        self.qq_health.start()
         try:
             self.store.sync_special_days_from_memories()
         except Exception as err:
@@ -319,6 +324,7 @@ class RuntimeHub:
 
     async def close(self) -> None:
         self._started = False
+        self.qq_health.stop()
         self._cancel_startup_quota_retry()
         if self._vector_sync_task is not None and not self._vector_sync_task.done():
             self._vector_sync_task.cancel()
@@ -1355,6 +1361,17 @@ class RuntimeHub:
         if (decision_model and decision_model != self.config.decision_model
                 and not re.fullmatch(r"gemini-decision-[a-zA-Z0-9.-]{1,60}", decision_model)):
             raise ValueError("请填写决策模型名称，例如 gemini-decision-1")
+        qq_settings = {}
+        for key in ("qq_private_merge_ms", "qq_group_merge_ms"):
+            if key in payload:
+                if type(payload[key]) is not int:
+                    raise ValueError("连发等待时间须为整数毫秒")
+                qq_settings[key] = clamp_setting(key, payload[key])
+        for key in ("qq_private_typing", "qq_private_play"):
+            if key in payload:
+                if type(payload[key]) is not bool:
+                    raise ValueError("无效的私聊开关")
+                qq_settings[key] = payload[key]
         if "strict_tos_mode" in payload:
             self.config.strict_tos_mode = bool(payload["strict_tos_mode"])
             if self.config.strict_tos_mode:
@@ -1454,6 +1471,8 @@ class RuntimeHub:
             self.config.proactive_festival_enabled = bool(payload["proactive_festival_enabled"])
         if "proactive_festival_hour" in payload:
             self.config.proactive_festival_hour = clamp_setting("proactive_festival_hour", int(payload["proactive_festival_hour"]))
+        for key, value in qq_settings.items():
+            setattr(self.config, key, value)
         self.config.save_persisted_settings()
         self.cognition.sync_from_config(
             user_location=self.config.user_location_label,
@@ -2120,6 +2139,11 @@ class RuntimeHub:
             "max_turns": self.config.max_turns,
             "top_k_memories": self.config.top_k_memories,
             "media_link_window_sec": self.config.media_link_window_sec,
+            "qq_private_merge_ms": self.config.qq_private_merge_ms,
+            "qq_group_merge_ms": self.config.qq_group_merge_ms,
+            "qq_private_play": self.config.qq_private_play,
+            "qq_health": self.qq_health.snapshot(),
+            "qq_private_typing": self.config.qq_private_typing,
             "max_sticker_candidates": self.config.max_sticker_candidates,
             "sticker_cooldown_turns": self.config.sticker_cooldown_turns,
             "sticker_min_gap_turns": self.config.sticker_min_gap_turns,
@@ -2476,7 +2500,7 @@ class RuntimeHub:
             recent_aliases=recent_aliases,
             limit=self.config.max_sticker_candidates,
         )
-        if recs:
+        if recs or self.store.list_stickers():
             return list(recs), recent_aliases
         return list(STICKERS.keys()), recent_aliases
 
@@ -2599,6 +2623,26 @@ class RuntimeHub:
                 self.life.clear_group_hurt()
         return after
 
+    def record_qq_delivery(self, scope_key: str, *, content: str, sticker: str,
+                           refs: tuple[tuple[str, str, str], ...], exclude_recall: bool,
+                           reset_window: bool, greeting: tuple | None = None,
+                           watch_events: list[dict] | None = None) -> None:
+        """仅将确认送达的消息写入历史。截短或降级时下一轮重建热窗口。"""
+        if reset_window:
+            self._prompt_scopes.pop(scope_key, None)
+        self.store.append_turn(
+            scope_key, role="assistant", sender_id="dafeiyu", sender_label="大肥鱼",
+            content=content or (f"[表情包:{sticker}]" if sticker else "[QQ 未确认送达]"),
+            sticker=sticker, msg_id=refs[0][0] if refs else "", message_refs=refs,
+            exclude_recall=exclude_recall or not (content or sticker),
+        )
+        if sticker:
+            self.store.mark_sticker_used(sticker)
+        if watch_events and content:
+            self.watch_hub.mark_mentioned_in_reply(content, watch_events)
+        if greeting and content and reply_mentions_special_day_greeting(content, greeting[1]):
+            self.store.set_kv(greeting[0], "1")
+
     async def chat_turn(
         self,
         *,
@@ -2615,10 +2659,18 @@ class RuntimeHub:
         msg_id: str = "",
         ref_msg_id: str = "",
         ref_raw_text: str = "",
+        qq_refs: tuple[tuple[str, str, str], ...] = (),
+        indirect_input: bool = False,
+        turn_trace: dict | None = None,
         allow_memory: bool = True,
         persist_turns: bool = True,
     ) -> dict:
         """执行单轮合规检查、上下文组装、后端推理、表情包解析与记忆写入。"""
+        trace = turn_trace if turn_trace is not None else {}
+        # QQ 客户端带入逐句引用键，在收到真实回执后才记录助手回复。网页试聊仍同步落库。
+        await_delivery = bool(qq_refs and channel in ("qq_private", "qq_group") and persist_turns)
+        if indirect_input:
+            allow_memory = False
         # 网页可借用真实会话作预览，但不能把模拟消息写回 QQ 的历史及记忆。
         if channel == "webui_sandbox" and scope_key not in {"sandbox:group", "private:sandbox"}:
             allow_memory = persist_turns = False
@@ -2628,7 +2680,7 @@ class RuntimeHub:
                     detail = f"{type(err).__name__}: {err}" if str(err) else type(err).__name__
                     self.metrics.append(
                         TurnMetric(
-                            ts=datetime.datetime.now().strftime("%H:%M:%S"),
+                            ts=self.get_user_now()[0].strftime("%H:%M:%S"),
                             channel=channel,
                             scope_key=scope_key,
                             backend=self.config.backend,
@@ -2636,7 +2688,8 @@ class RuntimeHub:
                             latency_ms=0.0,
                             sticker="",
                             ok=False,
-                            note=detail[:400],
+                            note=type(err).__name__ if await_delivery else detail[:400],
+                            trace=trace,
                         )
                     )
                     if persist_turns:
@@ -2649,15 +2702,18 @@ class RuntimeHub:
                             msg_id=msg_id,
                             reply_to_msg_id=ref_msg_id,
                             content=text,
+                            message_refs=qq_refs,
+                            exclude_recall=indirect_input,
                             image_note=image_note,
                         )
-                        self.store.append_turn(
-                            scope_key,
-                            role="assistant",
-                            sender_id="dafeiyu",
-                            sender_label="大肥鱼",
-                            content="[本轮回复超时或失败，未成功回答]",
-                        )
+                        if not await_delivery:
+                            self.store.append_turn(
+                                scope_key,
+                                role="assistant",
+                                sender_id="dafeiyu",
+                                sender_label="大肥鱼",
+                                content="[本轮回复超时或失败，未成功回答]",
+                            )
 
                 try:
                     if not self.limiter.try_acquire():
@@ -2681,6 +2737,7 @@ class RuntimeHub:
                                       is_owner=is_owner, persist=persist_turns)
                     pair = group_pair(self.config)
                     backend_scope = "sandbox:preview" if preview else scope_key
+                    memory_started = time.perf_counter()
                     quoted_ref = self.store.lookup_ref(scope_key, ref_msg_id) if ref_msg_id else None
                     # 被要求不记的消息仅保留空引用以拦截重复投递。QQ 附带的引用原文也不能重新带回它。
                     if quoted_ref and (not quoted_ref.content and not quoted_ref.image_note
@@ -2691,7 +2748,8 @@ class RuntimeHub:
                         ref_raw_text = ""
                     recent_turns = [t for t in self.store.recent_turns(scope_key, limit=self.config.max_turns)
                                     if not t.exclude_recall]
-                    search_query = text + (" " + quoted_ref.content if quoted_ref else "")
+                    quote = quoted_ref.content if quoted_ref else ref_raw_text
+                    search_query = head_tail(text, 3000) + (" " + head_tail(quote, 900) if quote else "")
                     pinned_memories = self.store.list_pinned_memories(scope_key, limit=12)
                     pinned_ids = {m.id for m in pinned_memories}
 
@@ -2746,6 +2804,7 @@ class RuntimeHub:
                             oldest_recent_id=recent_turns[0].id if recent_turns else None,
                         )
 
+                    trace["recall_ms"] = round((time.perf_counter() - memory_started) * 1000, 1)
                     primary_model = self.config.agy_model if self.config.backend == "agy_acp" else self.current_model_label()
                     user_dt_now, day_start_ts = self.get_user_now()
                     today_str = user_dt_now.date().isoformat()
@@ -2775,7 +2834,8 @@ class RuntimeHub:
                     spacetime_date_sig = f"{today_str}:{'1' if (today_special_days and not greeted_today and assistant_turns_today < 4) else '0'}"
 
                     # 前置专用决策（Gemini Decision 2）：单次 ~150ms 并行完成「记忆语义重排 + 原生 search_web 触发建议 + 任务复杂度分级」
-                    allow_native_search = bool(self.config.web_search_enabled and self.config.backend == "agy_acp")
+                    allow_native_search = bool(not indirect_input and self.config.web_search_enabled
+                                               and self.config.backend == "agy_acp")
                     want_dynamic_d2 = bool(
                         self.config.backend == "agy_acp"
                         and (
@@ -2926,7 +2986,12 @@ class RuntimeHub:
                             sticker_vector_used = True
                         else:
                             candidates, recent_aliases = self._select_stickers_for_turn(scope_key, search_query)
+                        # 主人私聊让同一张图真正休息几轮，群聊保留原来的软冷却。
+                        if scope_type == "private" and recent_aliases:
+                            candidates = [c for c in candidates
+                                          if (c.alias if isinstance(c, StickerRecord) else str(c)) not in recent_aliases]
                         valid_aliases = tuple(c.alias if isinstance(c, StickerRecord) else str(c) for c in candidates)
+                        allow_sticker = bool(valid_aliases)
                     else:
                         candidates, recent_aliases, valid_aliases = [], [], ()
 
@@ -2940,16 +3005,22 @@ class RuntimeHub:
                         is_owner=is_owner,
                         sender_label=sender_label,
                     )
-                    int_ctx_text, int_actions_guide, int_trace = await self.integrations.build_prompt_context_with_trace(
-                        int_ctx, text
-                    )
+                    plugin_started = time.perf_counter()
+                    if indirect_input:
+                        # 参考转写或分享卡片不代表主人明确授权，不能自动执行任何插件动作。
+                        int_ctx_text, int_actions_guide, int_trace = "", "", []
+                    else:
+                        int_ctx_text, int_actions_guide, int_trace = await self.integrations.build_prompt_context_with_trace(
+                            int_ctx, text
+                        )
                     unread_watch_events: list[dict] = []
-                    if scope_type == "private" and verified_owner and not preview:
+                    if scope_type == "private" and verified_owner and not preview and not indirect_input:
                         watch_prompt_note, unread_watch_events = self.watch_hub.build_unread_prompt_block()
                         if watch_prompt_note:
                             int_ctx_text = (
                                 f"{int_ctx_text}\n\n{watch_prompt_note}" if int_ctx_text else watch_prompt_note
                             )
+                            int_ctx_text = condense_tool(int_ctx_text, text)
                             int_trace.append(
                                 {
                                     "service": "watch_tasks",
@@ -2967,6 +3038,7 @@ class RuntimeHub:
                                     "error": "",
                                 }
                             )
+                    plugin_ms = (time.perf_counter() - plugin_started) * 1000
                     now = datetime.datetime.now(datetime.timezone.utc)
                     if not preview:
                         self.life.tick(now_utc=now, **self._life_context_kwargs())
@@ -2977,7 +3049,7 @@ class RuntimeHub:
                     )
                     hurt_note = ""
                     cross_note = ""
-                    if peer.memory_scope and verified_owner and not explicit_memory(text):
+                    if peer.memory_scope and verified_owner and not indirect_input and not explicit_memory(text):
                         if scope_type == "private" and self.cognition.get_profile()["tuning"].get("life_influence") != "off":
                             hurt_note = self.life.private_hurt_note(pair, text, now_ts=now.timestamp())
                         if not hurt_note and not memory_fast_path:
@@ -2991,7 +3063,7 @@ class RuntimeHub:
                     # 跨会话线索仅当轮可见，不允许模型把对端信息重新存进本地长期库。
                     allow_memory = bool(allow_memory and not images and image_status == "none"
                                         and not (cross_note or hurt_note) and safe_detail(text))
-                    private_maps_guide = self.cognition.build_private_maps_actions_guide(
+                    private_maps_guide = "" if indirect_input else self.cognition.build_private_maps_actions_guide(
                         scope_type=scope_type,
                         is_owner=is_owner,
                     )
@@ -3215,7 +3287,8 @@ class RuntimeHub:
                 # 第三方连接受控读写动作执行（含权限校验 + 最多 1 次查询汇总 Followup 闭环）
                 integration_action_info: dict | None = None
                 integration_media_info: dict | None = None
-                if res.integration_op:
+                if res.integration_op and not indirect_input:
+                    plugin_started = time.perf_counter()
                     op_svc = str(res.integration_op.get("service") or "").strip()
                     if op_svc == "owner_maps":
                         act_res = await self.cognition.execute_private_map_op(
@@ -3224,8 +3297,16 @@ class RuntimeHub:
                             is_owner=is_owner,
                         )
                     else:
-                        act_res = await self.integrations.execute_op(res.integration_op, int_ctx)
+                        # 未实际发出的动态不能算已读。兼容已经安装、会直接调用 mark_delivered 的拓展。
+                        with self.watch_hub.defer_chat_reads(enabled=await_delivery or preview) as reads:
+                            act_res = await self.integrations.execute_op(res.integration_op, int_ctx)
+                        if reads and await_delivery and verified_owner and scope_type == "private":
+                            known = {ev["id"] for ev in unread_watch_events}
+                            unread_watch_events.extend(self.store.get_unread_watch_events(reads - known))
+                    plugin_ms += (time.perf_counter() - plugin_started) * 1000
                     if act_res is not None:
+                        # 同一份摘录用于追问、回退和控制台结果，不让原始长结果滞留在热窗口。
+                        act_res = replace(act_res, summary=condense_tool(act_res.summary, text))
                         integration_action_info = {
                             "service": str(res.integration_op.get("service") or ""),
                             "action": str(res.integration_op.get("action") or ""),
@@ -3421,7 +3502,7 @@ class RuntimeHub:
 
                 final_reply = review_res.final_reply
                 # 本轮的临时引用或不应记忆的内容也不能通过模型热窗口留到下一轮。
-                exclude_reply = bool(cross_note or hurt_note or not safe_detail(text)
+                exclude_reply = bool(indirect_input or cross_note or hurt_note or not safe_detail(text)
                                      or (final_reply and not safe_detail(final_reply)))
                 if exclude_reply:
                     self._prompt_scopes.pop(backend_scope, None)
@@ -3435,12 +3516,14 @@ class RuntimeHub:
                 chosen_file = ""
                 if allow_sticker and res.sticker:
                     chosen_sticker = self.store.resolve_sticker(res.sticker, recent_aliases=recent_aliases)
-                    if chosen_sticker is not None:
+                    if chosen_sticker is not None and not (
+                            scope_type == "private" and chosen_sticker.alias in recent_aliases):
                         chosen_alias = chosen_sticker.alias
                         chosen_file = chosen_sticker.file_name
-                        if persist_turns:
+                        if persist_turns and not await_delivery:
                             self.store.mark_sticker_used(chosen_alias)
-                    elif res.sticker in STICKERS:
+                    elif (res.sticker in STICKERS and res.sticker in valid_aliases
+                          and self.store.get_sticker_by_alias(res.sticker) is None):
                         chosen_alias = res.sticker
                         chosen_file = STICKERS[res.sticker]
 
@@ -3457,20 +3540,23 @@ class RuntimeHub:
                         content=text,
                         image_note=image_note,
                         media_files=archived_media,
+                        message_refs=qq_refs,
+                        exclude_recall=indirect_input,
                     )
-                    self.store.append_turn(
-                        scope_key,
-                        role="assistant",
-                        sender_id="dafeiyu",
-                        sender_label="大肥鱼",
-                        content=final_reply or f"[表情包:{chosen_alias}]",
-                        sticker=chosen_alias,
-                        exclude_recall=exclude_reply,
-                    )
-                    if today_special_days and not greeted_today and reply_mentions_special_day_greeting(final_reply, today_special_days):
-                        self.store.set_kv(greet_kv_key, "1")
-                    if unread_watch_events and final_reply:
-                        self.watch_hub.mark_mentioned_in_reply(final_reply, unread_watch_events)
+                    if not await_delivery:
+                        self.store.append_turn(
+                            scope_key,
+                            role="assistant",
+                            sender_id="dafeiyu",
+                            sender_label="大肥鱼",
+                            content=final_reply or f"[表情包:{chosen_alias}]",
+                            sticker=chosen_alias,
+                            exclude_recall=exclude_reply,
+                        )
+                        if today_special_days and not greeted_today and reply_mentions_special_day_greeting(final_reply, today_special_days):
+                            self.store.set_kv(greet_kv_key, "1")
+                        if unread_watch_events and final_reply:
+                            self.watch_hub.mark_mentioned_in_reply(final_reply, unread_watch_events)
                     if recalled:
                         self.store.record_memory_recalls(scope_key, [m.id for m in recalled])
                     memory_op_label = ""
@@ -3651,9 +3737,19 @@ class RuntimeHub:
                 if routed_reason:
                     note_parts.append(f"已路由({primary_model} -> {res.model_name}: {routed_reason})")
                 metric_note = " · ".join(note_parts)[:240]
+                trace.update(
+                    route=dyn_plan.task_level if dyn_plan.used else "fixed",
+                    routed=bool(routed_reason),
+                    window="delta" if used_delta_window else "full",
+                    saved_chars=max(0, len(full_bundle.prompt_text) - sent_prompt_chars),
+                    memories=len(pinned_memories) + len(recalled),
+                    episodes=len(recalled_episodes),
+                    fast_path=memory_fast_path,
+                    plugin_ms=round(plugin_ms, 1),
+                )
                 self.metrics.append(
                     TurnMetric(
-                        ts=datetime.datetime.now().strftime("%H:%M:%S"),
+                        ts=self.get_user_now()[0].strftime("%H:%M:%S"),
                         channel=channel,
                         scope_key=scope_key,
                         backend=res.backend_name,
@@ -3664,12 +3760,17 @@ class RuntimeHub:
                         note=metric_note,
                         memory_op=memory_op_label,
                         review_status=review_badge,
-                        integrations_trace=tuple(int_trace),
+                        integrations_trace=tuple({k: v for k, v in entry.items() if k not in ("detail", "error")}
+                                                 for entry in int_trace),
+                        trace=trace,
                     )
                 )
                 return {
                     "reply": final_reply,
                     "reply_bubbles": final_bubbles,
+                    **({"_qq_watch": unread_watch_events} if await_delivery and unread_watch_events else {}),
+                    **({"_qq_greeting": (greet_kv_key, today_special_days)}
+                       if await_delivery and today_special_days and not greeted_today else {}),
                     "exclude_recall": exclude_reply,
                     "sticker": chosen_alias,
                     "sticker_file": chosen_file,
@@ -3802,7 +3903,8 @@ class RuntimeHub:
                 {
                     "ts": m.ts,
                     "channel": m.channel,
-                    "scope_key": m.scope_key,
+                    "scope_key": {"qq_private": "主人私聊", "qq_group": "绑定群聊"}.get(m.channel, m.scope_key),
+                    "trace": dict(m.trace),
                     "backend": m.backend,
                     "model": m.model,
                     "latency_ms": m.latency_ms,
