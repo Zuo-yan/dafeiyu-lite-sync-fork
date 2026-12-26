@@ -458,6 +458,46 @@ class LiteStore:
                 );
                 CREATE UNIQUE INDEX IF NOT EXISTS idx_special_days_unique
                     ON special_days(scope_key, calendar, month, day, name);
+
+                CREATE TABLE IF NOT EXISTS watch_tasks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    plugin_id TEXT NOT NULL,
+                    task_type TEXT NOT NULL DEFAULT 'generic',
+                    target_key TEXT NOT NULL,
+                    target_label TEXT NOT NULL,
+                    params_json TEXT NOT NULL DEFAULT '{}',
+                    cursor_json TEXT NOT NULL DEFAULT '{}',
+                    status TEXT NOT NULL DEFAULT 'active',
+                    poll_interval_sec INTEGER NOT NULL DEFAULT 600,
+                    last_checked_at REAL NOT NULL DEFAULT 0,
+                    last_event_at REAL NOT NULL DEFAULT 0,
+                    last_error TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_watch_tasks_unique
+                    ON watch_tasks(plugin_id, task_type, target_key);
+                CREATE INDEX IF NOT EXISTS idx_watch_tasks_status
+                    ON watch_tasks(status, plugin_id);
+
+                CREATE TABLE IF NOT EXISTS watch_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id INTEGER NOT NULL,
+                    plugin_id TEXT NOT NULL,
+                    event_uid TEXT NOT NULL,
+                    author TEXT NOT NULL DEFAULT '',
+                    summary TEXT NOT NULL,
+                    raw_text TEXT NOT NULL DEFAULT '',
+                    source_url TEXT NOT NULL DEFAULT '',
+                    published_at TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL,
+                    delivered_via TEXT NOT NULL DEFAULT '',
+                    delivered_at REAL NOT NULL DEFAULT 0
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_watch_events_uid
+                    ON watch_events(plugin_id, event_uid);
+                CREATE INDEX IF NOT EXISTS idx_watch_events_unread
+                    ON watch_events(delivered_via, created_at DESC);
                 """
             )
             cols = {row["name"] for row in db.execute("PRAGMA table_info(memories)").fetchall()}
@@ -3925,6 +3965,320 @@ class LiteStore:
 
             db.execute("UPDATE consolidation_logs SET reverted = 1 WHERE id = ?", (int(log_id),))
             return True
+
+    # ==================== 通用聊天派任务（盯梢/订阅/提醒）持久化 ====================
+
+    @staticmethod
+    def _row_to_watch_task(row: sqlite3.Row) -> dict[str, Any]:
+        try:
+            params = json.loads(row["params_json"] or "{}")
+            if not isinstance(params, dict):
+                params = {}
+        except json.JSONDecodeError:
+            params = {}
+        try:
+            cursor = json.loads(row["cursor_json"] or "{}")
+            if not isinstance(cursor, dict):
+                cursor = {}
+        except json.JSONDecodeError:
+            cursor = {}
+        return {
+            "id": int(row["id"]),
+            "plugin_id": str(row["plugin_id"] or ""),
+            "task_type": str(row["task_type"] or "generic"),
+            "target_key": str(row["target_key"] or ""),
+            "target_label": str(row["target_label"] or ""),
+            "params": params,
+            "cursor": cursor,
+            "status": str(row["status"] or "active"),
+            "poll_interval_sec": int(row["poll_interval_sec"] or 600),
+            "last_checked_at": float(row["last_checked_at"] or 0.0),
+            "last_event_at": float(row["last_event_at"] or 0.0),
+            "last_error": str(row["last_error"] or ""),
+            "created_at": float(row["created_at"] or 0.0),
+            "updated_at": float(row["updated_at"] or 0.0),
+        }
+
+    @staticmethod
+    def _row_to_watch_event(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": int(row["id"]),
+            "task_id": int(row["task_id"]),
+            "plugin_id": str(row["plugin_id"] or ""),
+            "event_uid": str(row["event_uid"] or ""),
+            "author": str(row["author"] or ""),
+            "summary": str(row["summary"] or ""),
+            "raw_text": str(row["raw_text"] or ""),
+            "source_url": str(row["source_url"] or ""),
+            "published_at": str(row["published_at"] or ""),
+            "created_at": float(row["created_at"] or 0.0),
+            "delivered_via": str(row["delivered_via"] or ""),
+            "delivered_at": float(row["delivered_at"] or 0.0),
+        }
+
+    def upsert_watch_task(
+        self,
+        *,
+        plugin_id: str,
+        task_type: str,
+        target_key: str,
+        target_label: str,
+        params: dict[str, Any] | None = None,
+        cursor: dict[str, Any] | None = None,
+        status: str = "active",
+        poll_interval_sec: int = 600,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        ts = time.time() if now is None else float(now)
+        pid = str(plugin_id or "").strip()
+        ttype = str(task_type or "generic").strip() or "generic"
+        tkey = str(target_key or "").strip().lower()
+        tlabel = str(target_label or tkey).strip()
+        if not pid or not tkey:
+            raise ValueError("plugin_id 与 target_key 不能为空")
+        st = status if status in ("active", "paused", "error") else "active"
+        interval = max(60, min(86400, int(poll_interval_sec or 600)))
+        params_str = json.dumps(params or {}, ensure_ascii=False)
+        cursor_str = json.dumps(cursor or {}, ensure_ascii=False)
+        with self._connect() as db:
+            existing = db.execute(
+                "SELECT * FROM watch_tasks WHERE plugin_id = ? AND task_type = ? AND target_key = ?",
+                (pid, ttype, tkey),
+            ).fetchone()
+            if existing is not None:
+                merged_cursor = cursor_str if cursor is not None else str(existing["cursor_json"] or "{}")
+                db.execute(
+                    """
+                    UPDATE watch_tasks
+                    SET target_label = ?, params_json = ?, cursor_json = ?, status = ?,
+                        poll_interval_sec = ?, last_error = '', updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (tlabel, params_str, merged_cursor, st, interval, ts, int(existing["id"])),
+                )
+                row = db.execute("SELECT * FROM watch_tasks WHERE id = ?", (int(existing["id"]),)).fetchone()
+            else:
+                cur = db.execute(
+                    """
+                    INSERT INTO watch_tasks (
+                        plugin_id, task_type, target_key, target_label, params_json, cursor_json,
+                        status, poll_interval_sec, last_checked_at, last_event_at, last_error,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, '', ?, ?)
+                    """,
+                    (pid, ttype, tkey, tlabel, params_str, cursor_str, st, interval, ts, ts),
+                )
+                row = db.execute("SELECT * FROM watch_tasks WHERE id = ?", (int(cur.lastrowid),)).fetchone()
+        return self._row_to_watch_task(row)
+
+    def get_watch_task(self, task_id: int) -> dict[str, Any] | None:
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM watch_tasks WHERE id = ?", (int(task_id),)).fetchone()
+        return self._row_to_watch_task(row) if row is not None else None
+
+    def get_watch_task_by_target(self, plugin_id: str, task_type: str, target_key: str) -> dict[str, Any] | None:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT * FROM watch_tasks WHERE plugin_id = ? AND task_type = ? AND target_key = ?",
+                (str(plugin_id or "").strip(), str(task_type or "generic").strip(), str(target_key or "").strip().lower()),
+            ).fetchone()
+        return self._row_to_watch_task(row) if row is not None else None
+
+    def list_watch_tasks(self, *, plugin_id: str = "", status: str = "") -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        args: list[Any] = []
+        if plugin_id:
+            clauses.append("plugin_id = ?")
+            args.append(str(plugin_id).strip())
+        if status:
+            clauses.append("status = ?")
+            args.append(str(status).strip())
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._connect() as db:
+            rows = db.execute(
+                f"SELECT * FROM watch_tasks {where} ORDER BY created_at ASC, id ASC",
+                args,
+            ).fetchall()
+        return [self._row_to_watch_task(r) for r in rows]
+
+    def update_watch_task_state(
+        self,
+        task_id: int,
+        *,
+        status: str | None = None,
+        cursor: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
+        poll_interval_sec: int | None = None,
+        last_checked_at: float | None = None,
+        last_event_at: float | None = None,
+        last_error: str | None = None,
+        now: float | None = None,
+    ) -> dict[str, Any] | None:
+        ts = time.time() if now is None else float(now)
+        sets: list[str] = ["updated_at = ?"]
+        args: list[Any] = [ts]
+        if status is not None and status in ("active", "paused", "error"):
+            sets.append("status = ?")
+            args.append(status)
+        if cursor is not None:
+            sets.append("cursor_json = ?")
+            args.append(json.dumps(cursor, ensure_ascii=False))
+        if params is not None:
+            sets.append("params_json = ?")
+            args.append(json.dumps(params, ensure_ascii=False))
+        if poll_interval_sec is not None:
+            sets.append("poll_interval_sec = ?")
+            args.append(max(60, min(86400, int(poll_interval_sec))))
+        if last_checked_at is not None:
+            sets.append("last_checked_at = ?")
+            args.append(float(last_checked_at))
+        if last_event_at is not None:
+            sets.append("last_event_at = ?")
+            args.append(float(last_event_at))
+        if last_error is not None:
+            sets.append("last_error = ?")
+            args.append(str(last_error)[:240])
+        args.append(int(task_id))
+        with self._connect() as db:
+            cur = db.execute(f"UPDATE watch_tasks SET {', '.join(sets)} WHERE id = ?", args)
+            if cur.rowcount == 0:
+                return None
+            row = db.execute("SELECT * FROM watch_tasks WHERE id = ?", (int(task_id),)).fetchone()
+        return self._row_to_watch_task(row) if row is not None else None
+
+    def delete_watch_task(self, task_id: int) -> bool:
+        with self._connect() as db:
+            db.execute("DELETE FROM watch_events WHERE task_id = ?", (int(task_id),))
+            cur = db.execute("DELETE FROM watch_tasks WHERE id = ?", (int(task_id),))
+            return cur.rowcount > 0
+
+    def insert_watch_events(
+        self,
+        *,
+        task_id: int,
+        plugin_id: str,
+        events: list[dict[str, Any]],
+        max_keep: int = 200,
+        now: float | None = None,
+    ) -> list[dict[str, Any]]:
+        if not events:
+            return []
+        ts = time.time() if now is None else float(now)
+        pid = str(plugin_id or "").strip()
+        inserted_ids: list[int] = []
+        with self._connect() as db:
+            for ev in events:
+                uid = str(ev.get("event_uid") or "").strip()
+                summary = str(ev.get("summary") or "").strip()
+                if not uid or not summary:
+                    continue
+                cur = db.execute(
+                    """
+                    INSERT OR IGNORE INTO watch_events (
+                        task_id, plugin_id, event_uid, author, summary, raw_text,
+                        source_url, published_at, created_at, delivered_via, delivered_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0)
+                    """,
+                    (
+                        int(task_id),
+                        pid,
+                        uid[:120],
+                        str(ev.get("author") or "")[:80],
+                        summary[:600],
+                        str(ev.get("raw_text") or summary)[:1600],
+                        str(ev.get("source_url") or "")[:300],
+                        str(ev.get("published_at") or "")[:64],
+                        float(ev.get("created_at") or ts),
+                    ),
+                )
+                if cur.rowcount > 0 and cur.lastrowid:
+                    inserted_ids.append(int(cur.lastrowid))
+            if inserted_ids:
+                db.execute(
+                    "UPDATE watch_tasks SET last_event_at = ?, updated_at = ? WHERE id = ?",
+                    (ts, ts, int(task_id)),
+                )
+                keep = max(20, int(max_keep or 200))
+                db.execute(
+                    """
+                    DELETE FROM watch_events
+                    WHERE id NOT IN (
+                        SELECT id FROM watch_events ORDER BY created_at DESC, id DESC LIMIT ?
+                    )
+                    """,
+                    (keep,),
+                )
+            if not inserted_ids:
+                return []
+            marks = ",".join("?" for _ in inserted_ids)
+            rows = db.execute(
+                f"SELECT * FROM watch_events WHERE id IN ({marks}) ORDER BY created_at ASC, id ASC",
+                inserted_ids,
+            ).fetchall()
+        return [self._row_to_watch_event(r) for r in rows]
+
+    def list_watch_events(
+        self,
+        *,
+        plugin_id: str = "",
+        task_id: int | None = None,
+        unread_only: bool = False,
+        since_ts: float = 0.0,
+        limit: int = 20,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        args: list[Any] = []
+        if plugin_id:
+            clauses.append("plugin_id = ?")
+            args.append(str(plugin_id).strip())
+        if task_id is not None:
+            clauses.append("task_id = ?")
+            args.append(int(task_id))
+        if unread_only:
+            clauses.append("delivered_via = ''")
+        if since_ts > 0:
+            clauses.append("created_at >= ?")
+            args.append(float(since_ts))
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        lim = max(1, min(100, int(limit or 20)))
+        args.append(lim)
+        with self._connect() as db:
+            rows = db.execute(
+                f"SELECT * FROM watch_events {where} ORDER BY created_at DESC, id DESC LIMIT ?",
+                args,
+            ).fetchall()
+        return [self._row_to_watch_event(r) for r in rows]
+
+    def mark_watch_events_delivered(
+        self,
+        event_ids: list[int],
+        *,
+        via: str = "chat_mention",
+        now: float | None = None,
+    ) -> int:
+        clean_ids = [int(i) for i in event_ids if int(i) > 0]
+        if not clean_ids:
+            return 0
+        ts = time.time() if now is None else float(now)
+        via_clean = str(via or "chat_mention").strip()[:32]
+        marks = ",".join("?" for _ in clean_ids)
+        with self._connect() as db:
+            cur = db.execute(
+                f"UPDATE watch_events SET delivered_via = ?, delivered_at = ? WHERE id IN ({marks}) AND delivered_via = ''",
+                [via_clean, ts, *clean_ids],
+            )
+            return int(cur.rowcount)
+
+    def count_unread_watch_events(self, *, plugin_id: str = "") -> int:
+        with self._connect() as db:
+            if plugin_id:
+                row = db.execute(
+                    "SELECT COUNT(*) AS c FROM watch_events WHERE delivered_via = '' AND plugin_id = ?",
+                    (str(plugin_id).strip(),),
+                ).fetchone()
+            else:
+                row = db.execute("SELECT COUNT(*) AS c FROM watch_events WHERE delivered_via = ''").fetchone()
+        return int(row["c"]) if row is not None else 0
 
     @staticmethod
     def _row_to_sticker(row: sqlite3.Row) -> StickerRecord:

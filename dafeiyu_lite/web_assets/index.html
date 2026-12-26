@@ -1960,6 +1960,31 @@
             <button id="btn-int-refresh" class="btn btn-secondary btn-sm" type="button" hidden>刷新状态</button>
           </div>
         </div>
+        <details id="int-watch-tasks-card" class="card advanced-fold watch-tasks-card" hidden>
+          <summary class="advanced-fold-summary">
+            <span>聊天派发的盯梢任务与待转达动态</span>
+            <span class="row" style="gap:6px;">
+              <span id="watch-tasks-count-badge" class="badge">0 个任务</span>
+              <span id="watch-events-unread-badge" class="badge">0 条未汇报</span>
+            </span>
+          </summary>
+          <div class="advanced-fold-body">
+            <div class="row-between" style="gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+              <p class="card-desc" style="margin:0;">主人可在 QQ 私聊中直接派任务（例如「帮我盯着 @OpenAI」），后台增量巡检到新动态后会在聊天合适时顺带提一嘴，或随时被问起时汇报。</p>
+              <div class="row" style="gap:8px; flex-wrap:wrap;">
+                <button id="btn-watch-refresh" class="btn btn-secondary btn-sm" type="button">刷新列表</button>
+                <button id="btn-watch-mark-read" class="btn btn-secondary btn-sm" type="button" hidden>全部标为已汇报</button>
+              </div>
+            </div>
+            <div id="watch-tasks-list" class="watch-tasks-list">
+              <div class="empty-state">暂无盯梢任务，安装并配置「X 账号盯梢」后可在私聊直接吩咐大肥鱼。</div>
+            </div>
+            <div id="watch-events-section" class="watch-events-section" hidden>
+              <div class="watch-section-title">最近抓到的动态</div>
+              <div id="watch-events-list" class="watch-events-list"></div>
+            </div>
+          </div>
+        </details>
         <div id="integrations-list" class="integrations-grid" hidden></div>
         <div id="integrations-catalog-grid" class="integrations-catalog-grid">
           <div class="empty-state">正在读取拓展功能清单…</div>

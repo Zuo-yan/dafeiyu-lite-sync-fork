@@ -39,6 +39,7 @@ _SHORT_SERVICE_NAMES: dict[str, str] = {
     "now_playing": "正在播放",
     "owner_maps": "地图",
     "repo_auto_updater": "仓库自更新",
+    "x_watcher": "X 盯梢",
 }
 
 _ACTION_LABELS: dict[str, str] = {
@@ -71,6 +72,13 @@ _ACTION_LABELS: dict[str, str] = {
     "check_updates": "查仓库更新",
     "sync_and_deploy": "合并并部署",
     "rollback_last": "回滚备份",
+    "watch_account": "新增盯梢",
+    "unwatch_account": "取消盯梢",
+    "pause_watch": "暂停/恢复盯梢",
+    "list_watch_tasks": "查盯梢清单",
+    "check_account_now": "立即刷动态",
+    "recent_watch_updates": "回顾盯梢动态",
+    "read_tweet": "读推文",
 }
 
 
@@ -95,7 +103,7 @@ def _format_action_label(action: str) -> str:
 def _summarize_action_params(params: dict[str, Any] | None) -> str:
     if not isinstance(params, dict):
         return ""
-    for key in ("query", "keyword", "destination", "city", "bvid", "appid", "url", "title", "name"):
+    for key in ("query", "keyword", "handle", "destination", "city", "bvid", "appid", "url", "title", "name"):
         val = params.get(key)
         if val is None:
             continue
@@ -320,6 +328,12 @@ class IntegrationManager:
 
     def get_config(self, service_id: str) -> dict[str, Any]:
         return dict(self._configs.get(service_id, {}))
+
+    def get_service_entry(self, service_id: str) -> tuple[BaseIntegration, dict[str, Any], dict[str, str]] | None:
+        svc = self._services.get(service_id)
+        if svc is None:
+            return None
+        return svc, self.get_config(service_id), self.secret_store.get_service(service_id)
 
     def update_service(
         self,
@@ -622,7 +636,7 @@ class IntegrationManager:
         if action_lines:
             actions_guide = (
                 "可选第三方连接动作（integration_op，平时不需要调用时省略或填 null）：\n"
-                "当用户问到可借助已启用拓展插件解答的内容（如查别处天气、查萌娘百科/维基词条或配图、查 B站视频/热门/历史、查 Steam 游戏/折扣/在玩与成就）或主人明确要求执行遥控操作时，优先返回可选字段调用对应插件：\n"
+                "当用户问到可借助已启用拓展插件解答的内容（如查别处天气、查萌娘百科/维基词条或配图、查 B站视频/热门/历史、查 Steam 游戏/折扣/在玩与成就、查 X 推文或回顾盯梢动态）或主人明确要求执行遥控/派发或管理盯梢任务时，优先返回可选字段调用对应插件：\n"
                 '"integration_op": {"service": "...", "action": "...", "params": {...}}\n'
                 "当前可用动作：\n" + "\n".join(action_lines)
             )

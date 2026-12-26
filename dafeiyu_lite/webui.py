@@ -184,6 +184,11 @@ class WebUIServer:
         app.router.add_post("/api/integrations/{service_id}/qr/poll", self._handle_integration_qr_poll)
         app.router.add_post("/api/integrations/{service_id}/test", self._handle_test_integration)
         app.router.add_delete("/api/integrations/{service_id}/secrets", self._handle_clear_integration_secrets)
+        app.router.add_get("/api/watch-tasks", self._handle_list_watch_tasks)
+        app.router.add_post("/api/watch-tasks/{task_id}/toggle", self._handle_toggle_watch_task)
+        app.router.add_post("/api/watch-tasks/{task_id}/poll", self._handle_poll_watch_task)
+        app.router.add_delete("/api/watch-tasks/{task_id}", self._handle_delete_watch_task)
+        app.router.add_post("/api/watch-tasks/events/mark-read", self._handle_mark_watch_events_read)
         app.router.add_get("/api/self-updater/status", self._handle_self_updater_status)
         app.router.add_post("/api/self-updater/check", self._handle_self_updater_check)
         app.router.add_post("/api/self-updater/run", self._handle_self_updater_run)
@@ -1286,6 +1291,51 @@ class WebUIServer:
             return web.json_response({"ok": True, "item": item, "summary": self.hub.integrations.list_summary()})
         except ValueError as err:
             return web.json_response({"ok": False, "error": str(err)}, status=404)
+
+    async def _handle_list_watch_tasks(self, _request: web.Request) -> web.Response:
+        return web.json_response({"ok": True, **self.hub.watch_hub.snapshot(limit_events=24)})
+
+    async def _handle_toggle_watch_task(self, request: web.Request) -> web.Response:
+        try:
+            tid = int(request.match_info["task_id"])
+        except ValueError:
+            return web.json_response({"ok": False, "error": "无效的任务 ID"}, status=400)
+        task = self.hub.watch_hub.get_task(tid)
+        if task is None:
+            return web.json_response({"ok": False, "error": "任务不存在"}, status=404)
+        next_status = "paused" if task.get("status") == "active" else "active"
+        updated = self.hub.watch_hub.set_task_status(tid, next_status)
+        return web.json_response({"ok": True, "task": updated, **self.hub.watch_hub.snapshot(limit_events=24)})
+
+    async def _handle_poll_watch_task(self, request: web.Request) -> web.Response:
+        try:
+            tid = int(request.match_info["task_id"])
+        except ValueError:
+            return web.json_response({"ok": False, "error": "无效的任务 ID"}, status=400)
+        task = self.hub.watch_hub.get_task(tid)
+        if task is None:
+            return web.json_response({"ok": False, "error": "任务不存在"}, status=404)
+        res = await self.hub.watch_hub.poll_due_tasks(self.hub.integrations, force_task_id=tid)
+        return web.json_response({"ok": True, "poll": res, **self.hub.watch_hub.snapshot(limit_events=24)})
+
+    async def _handle_delete_watch_task(self, request: web.Request) -> web.Response:
+        try:
+            tid = int(request.match_info["task_id"])
+        except ValueError:
+            return web.json_response({"ok": False, "error": "无效的任务 ID"}, status=400)
+        if not self.hub.watch_hub.delete_task(tid):
+            return web.json_response({"ok": False, "error": "任务不存在"}, status=404)
+        return web.json_response({"ok": True, **self.hub.watch_hub.snapshot(limit_events=24)})
+
+    async def _handle_mark_watch_events_read(self, request: web.Request) -> web.Response:
+        body = await request.json() if request.can_read_body else {}
+        ids = body.get("event_ids") if isinstance(body, dict) else None
+        if isinstance(ids, list) and ids:
+            clean_ids = [int(x) for x in ids if str(x).isdigit()]
+        else:
+            clean_ids = [int(ev["id"]) for ev in self.hub.watch_hub.list_events(unread_only=True, limit=100)]
+        marked = self.hub.watch_hub.mark_delivered(clean_ids, via="dismissed")
+        return web.json_response({"ok": True, "marked": marked, **self.hub.watch_hub.snapshot(limit_events=24)})
 
     async def _handle_self_updater_status(self, _request: web.Request) -> web.Response:
         return web.json_response(self.hub.get_self_updater_status())

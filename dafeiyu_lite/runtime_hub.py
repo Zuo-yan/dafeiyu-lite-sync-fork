@@ -79,6 +79,7 @@ from .special_days import (
 from .sticker_seed import seed_stickers_from_manifest
 from .stickers import STICKERS
 from .storage import EpisodeRecord, LiteStore, MAX_MYTHOS_PER_SCOPE, StickerRecord, detail_query
+from .watch_tasks import WatchTaskHub
 
 logger = logging.getLogger(__name__)
 
@@ -163,6 +164,7 @@ class RuntimeHub:
             webui_port=self.config.webui_port,
             llm_complete=self._run_self_update_llm,
         )
+        self.watch_hub = WatchTaskHub(self.store)
         self.integrations = IntegrationManager(
             self.config.integrations_config_path,
             self.config.integrations_secrets_path,
@@ -178,6 +180,7 @@ class RuntimeHub:
                 get_bot_coords=lambda: self.cognition.get_bot_coords_for_weather(),
                 is_bot_weather_enabled=lambda: self.cognition.is_bot_weather_enabled(),
                 get_self_updater=lambda: self.self_updater,
+                get_watch_hub=lambda: self.watch_hub,
             ),
         )
         self._last_integration_refresh: float = 0.0
@@ -371,6 +374,10 @@ class RuntimeHub:
                 await self.integrations.refresh_ambient_caches()
             except Exception as err:
                 logger.warning("后台刷新第三方集成缓存跳过: %s", err)
+        try:
+            await self.watch_hub.poll_due_tasks(self.integrations, now=ts)
+        except Exception as err:
+            logger.warning("后台巡检聊天派发盯梢任务跳过: %s", err)
         if (ts - self._last_catalog_refresh) >= 21600.0 and isinstance(self.backend, AgyAcpBackend):
             if self._started and not self.limiter.lock.locked():
                 self._last_catalog_refresh = ts
@@ -2936,6 +2943,30 @@ class RuntimeHub:
                     int_ctx_text, int_actions_guide, int_trace = await self.integrations.build_prompt_context_with_trace(
                         int_ctx, text
                     )
+                    unread_watch_events: list[dict] = []
+                    if scope_type == "private" and verified_owner and not preview:
+                        watch_prompt_note, unread_watch_events = self.watch_hub.build_unread_prompt_block()
+                        if watch_prompt_note:
+                            int_ctx_text = (
+                                f"{int_ctx_text}\n\n{watch_prompt_note}" if int_ctx_text else watch_prompt_note
+                            )
+                            int_trace.append(
+                                {
+                                    "service": "watch_tasks",
+                                    "display_name": "盯梢任务动态",
+                                    "short_name": "盯梢",
+                                    "kind": "ambient",
+                                    "action": "",
+                                    "label": f"待转达 {len(unread_watch_events)} 条",
+                                    "detail": "，".join(
+                                        str(e.get("_target_label") or e.get("author") or "")
+                                        for e in unread_watch_events[:3]
+                                    )[:60],
+                                    "ok": True,
+                                    "has_media": False,
+                                    "error": "",
+                                }
+                            )
                     now = datetime.datetime.now(datetime.timezone.utc)
                     if not preview:
                         self.life.tick(now_utc=now, **self._life_context_kwargs())
@@ -3438,6 +3469,8 @@ class RuntimeHub:
                     )
                     if today_special_days and not greeted_today and reply_mentions_special_day_greeting(final_reply, today_special_days):
                         self.store.set_kv(greet_kv_key, "1")
+                    if unread_watch_events and final_reply:
+                        self.watch_hub.mark_mentioned_in_reply(final_reply, unread_watch_events)
                     if recalled:
                         self.store.record_memory_recalls(scope_key, [m.id for m in recalled])
                     memory_op_label = ""

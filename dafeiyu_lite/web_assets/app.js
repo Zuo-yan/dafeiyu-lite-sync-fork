@@ -4730,6 +4730,16 @@ function bindEvents() {
   $('btn-cred-clear-vertex')?.addEventListener('click', () => clearGeminiCredentials('vertex_ai'));
   $('btn-changelog-refresh')?.addEventListener('click', () => loadChangelog(true));
   $('btn-int-refresh')?.addEventListener('click', () => loadIntegrations());
+  $('btn-watch-refresh')?.addEventListener('click', () => loadWatchTasks(true));
+  $('btn-watch-mark-read')?.addEventListener('click', () => markAllWatchEventsRead());
+  $('watch-tasks-list')?.addEventListener('click', (e) => {
+    const toggleBtn = e.target.closest('[data-watch-toggle]');
+    if (toggleBtn) { toggleWatchTask(Number(toggleBtn.dataset.watchToggle)); return; }
+    const pollBtn = e.target.closest('[data-watch-poll]');
+    if (pollBtn) { pollWatchTaskNow(Number(pollBtn.dataset.watchPoll), pollBtn); return; }
+    const delBtn = e.target.closest('[data-watch-del]');
+    if (delBtn) { deleteWatchTask(Number(delBtn.dataset.watchDel), delBtn.dataset.watchLabel || ''); }
+  });
   $('btn-int-catalog-refresh')?.addEventListener('click', () => loadIntegrationCatalog(true));
   $('btn-int-plugin-upload')?.addEventListener('click', uploadPluginZip);
   $('btn-int-plugin-install-url')?.addEventListener('click', installPluginFromUrl);
@@ -5904,6 +5914,7 @@ function catalogIcon(id) {
     bilibili: 'M7 3l4 4m6-4-4 4M5 7h14q3 0 3 3v8q0 3-3 3H5q-3 0-3-3v-8q0-3 3-3M8 12v3m8-3v3',
     spotify: 'M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4',
     repo_auto_updater: 'M6 3v12m0 0a3 3 0 1 0 3 3 3 3 0 0 0-3-3m12-9a3 3 0 1 0-3-3 3 3 0 0 0 3 3m0 0v3a4 4 0 0 1-4 4H9',
+    x_watcher: 'M4 4l16 16M20 4L4 20',
   };
   return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[id] || 'M4 4h16v13H9l-5 4Z'}"/></svg>`;
 }
@@ -5915,6 +5926,7 @@ const pluginNotes = {
   weather: '同步两地的天气与空气质量，出门前提醒带伞，也能查全球城市。',
   wiki_moegirl: '从动漫角色到日常冷知识，一次查询萌娘百科和维基百科。',
   repo_auto_updater: '绑定 GitHub 开源仓库，发现新功能自动三路合并、模型解冲突、跑通门禁测试并热部署重启。',
+  x_watcher: '免 Key 读懂聊天中的 X 推文链接；配官方 Token 后可在私聊直接派任务盯着 1~5 个账号，有新帖聊天顺口提一嘴。',
 };
 
 let selfUpdaterPollTimer = null;
@@ -6159,6 +6171,8 @@ function renderIntegrationCatalog(cat) {
   const grid = $('integrations-catalog-grid');
   grid.hidden = installed || tools;
   $('integrations-list').hidden = !installed;
+  const watchCard = $('int-watch-tasks-card');
+  if (watchCard) watchCard.hidden = !installed;
   $('integration-tools').hidden = !tools;
   $('btn-int-refresh').hidden = !installed;
   $('catalog-group').hidden = tools;
@@ -6204,8 +6218,141 @@ async function loadIntegrations() {
   try {
     const data = await api('/api/integrations');
     renderIntegrations(data);
+    loadWatchTasks(false);
   } catch (e) {
     showToast(`加载已安装插件失败：${e.message}`, 'err');
+  }
+}
+
+function renderWatchTasks(data) {
+  const tasks = Array.isArray(data?.tasks) ? data.tasks : [];
+  const events = Array.isArray(data?.events) ? data.events : [];
+  const unread = Number(data?.unread_count || 0);
+  const countBadge = $('watch-tasks-count-badge');
+  const unreadBadge = $('watch-events-unread-badge');
+  const markBtn = $('btn-watch-mark-read');
+  const listEl = $('watch-tasks-list');
+  const evSec = $('watch-events-section');
+  const evList = $('watch-events-list');
+  const card = $('int-watch-tasks-card');
+  if (countBadge) countBadge.textContent = `${tasks.length} 个任务`;
+  if (unreadBadge) {
+    unreadBadge.textContent = `${unread} 条未汇报`;
+    unreadBadge.className = unread > 0 ? 'badge badge-ok' : 'badge';
+  }
+  if (markBtn) markBtn.hidden = unread <= 0;
+  if (card && unread > 0 && !card.open) card.open = true;
+
+  if (listEl) {
+    if (!tasks.length) {
+      listEl.innerHTML = '<div class="empty-state">暂无盯梢任务，安装并配置「X 账号盯梢」后可在主人私聊直接吩咐大肥鱼（例如「帮我盯着 @OpenAI」）。</div>';
+    } else {
+      listEl.innerHTML = tasks.map((t) => {
+        const active = t.status === 'active';
+        const statusText = active ? '巡检中' : (t.status === 'paused' ? '已暂停' : '异常');
+        const statusCls = active ? 'badge badge-ok' : 'badge';
+        const filterStr = t.params?.topic_filter ? ` · 关键词：${t.params.topic_filter}` : '';
+        const mins = Math.max(1, Math.round(Number(t.poll_interval_sec || 600) / 60));
+        const lastChk = t.last_checked_at ? `上次巡检 ${formatUpdaterTs(t.last_checked_at)}` : '尚未巡检';
+        const errHtml = t.last_error ? `<div class="watch-task-err">${esc(t.last_error)}</div>` : '';
+        return `<div class="watch-task-row">
+          <div class="watch-task-main">
+            <div class="watch-task-head">
+              <strong>${esc(t.target_label || t.target_key)}</strong>
+              <span class="${statusCls}">${statusText}</span>
+              ${t.unread_count > 0 ? `<span class="badge expiry-badge">${t.unread_count} 条未汇报</span>` : ''}
+            </div>
+            <div class="watch-task-meta">${esc(t.plugin_id)} · 每 ${mins} 分钟增量检查${esc(filterStr)} · ${esc(lastChk)}</div>
+            ${errHtml}
+          </div>
+          <div class="watch-task-actions">
+            <button class="btn btn-secondary btn-sm" type="button" data-watch-poll="${t.id}">立即刷</button>
+            <button class="btn btn-secondary btn-sm" type="button" data-watch-toggle="${t.id}">${active ? '暂停' : '恢复'}</button>
+            <button class="btn btn-ghost btn-sm" type="button" data-watch-del="${t.id}" data-watch-label="${esc(t.target_label || t.target_key)}">移除</button>
+          </div>
+        </div>`;
+      }).join('');
+    }
+  }
+
+  if (evSec && evList) {
+    evSec.hidden = events.length === 0;
+    if (events.length) {
+      evList.innerHTML = events.slice(0, 12).map((ev) => {
+        const isUnread = !ev.delivered_via;
+        const viaMap = { '': '未汇报', chat_mention: '已在聊天提过', chat_query: '已查收', qq_proactive: '已主动推送', dismissed: '已标记已读' };
+        const viaText = viaMap[ev.delivered_via || ''] || ev.delivered_via;
+        const timeStr = ev.created_at ? formatUpdaterTs(ev.created_at) : '';
+        return `<div class="watch-event-item${isUnread ? ' is-unread' : ''}">
+          <div class="watch-event-head">
+            <span class="watch-event-author">${esc(ev.author || ev.plugin_id)}</span>
+            <span class="badge">${esc(viaText)}</span>
+            <span class="watch-event-time">${esc(timeStr)}</span>
+          </div>
+          <div class="watch-event-body">${esc(ev.summary || '')}</div>
+        </div>`;
+      }).join('');
+    }
+  }
+}
+
+async function loadWatchTasks(notify = false) {
+  try {
+    const data = await api('/api/watch-tasks');
+    renderWatchTasks(data);
+    if (notify) showToast('已刷新盯梢任务与动态列表', 'ok');
+  } catch (e) {
+    if (notify) showToast(`加载盯梢任务失败：${e.message}`, 'err');
+  }
+}
+
+async function toggleWatchTask(taskId) {
+  try {
+    const res = await api(`/api/watch-tasks/${taskId}/toggle`, { method: 'POST' });
+    renderWatchTasks(res);
+    showToast(res.task?.status === 'active' ? '已恢复盯梢任务' : '已暂停盯梢任务', 'ok');
+  } catch (e) {
+    showToast(`切换状态失败：${e.message}`, 'err');
+  }
+}
+
+async function pollWatchTaskNow(taskId, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api(`/api/watch-tasks/${taskId}/poll`, { method: 'POST' });
+    renderWatchTasks(res);
+    const n = Number(res.poll?.new_events || 0);
+    const errs = Array.isArray(res.poll?.errors) ? res.poll.errors : [];
+    if (errs.length) {
+      showToast(`巡检提示：${errs[0]}`, 'info');
+    } else {
+      showToast(n > 0 ? `刚抓到 ${n} 条新动态，将在聊天合适时顺口提一嘴` : '已完成增量检查，暂无新动态', 'ok');
+    }
+  } catch (e) {
+    showToast(`立即巡检失败：${e.message}`, 'err');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function deleteWatchTask(taskId, label) {
+  if (!confirm(`确认移除盯梢任务「${label || taskId}」及其缓存动态吗？`)) return;
+  try {
+    const res = await api(`/api/watch-tasks/${taskId}`, { method: 'DELETE' });
+    renderWatchTasks(res);
+    showToast(`已移除盯梢任务「${label || taskId}」`, 'ok');
+  } catch (e) {
+    showToast(`移除失败：${e.message}`, 'err');
+  }
+}
+
+async function markAllWatchEventsRead() {
+  try {
+    const res = await api('/api/watch-tasks/events/mark-read', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    renderWatchTasks(res);
+    showToast(`已将 ${res.marked || 0} 条动态标为已汇报`, 'ok');
+  } catch (e) {
+    showToast(`操作失败：${e.message}`, 'err');
   }
 }
 

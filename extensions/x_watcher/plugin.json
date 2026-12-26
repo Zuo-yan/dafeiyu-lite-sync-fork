@@ -1,0 +1,13 @@
+{
+  "plugin_id": "x_watcher",
+  "display_name": "X (Twitter) 账号盯梢与推文速读",
+  "version": "1.0.0",
+  "entry": "plugin.py",
+  "class_name": "XWatcherIntegration",
+  "region": "global",
+  "category": "social",
+  "auth_mode": "api_key",
+  "min_core_version": "0.42.0",
+  "author": "dafeiyu-lite",
+  "description": "免 Key 即可自动读懂聊天中发来的 x.com / twitter.com 推文链接与引用内容；配置官方 X API v2 Bearer Token 后，支持在主人私聊中直接派任务盯着 1~5 个 X 账号（基于 since_id 增量轮询，无新帖 0 费用），有新动态时在聊天中自然顺带提一嘴或随时回顾。"
+}

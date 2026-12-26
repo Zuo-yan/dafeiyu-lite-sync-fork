@@ -58,6 +58,7 @@ class IntegrationHost:
     get_bot_coords: Callable[[], tuple[float, float, str] | None] = lambda: None
     is_bot_weather_enabled: Callable[[], bool] = lambda: False
     get_self_updater: Callable[[], Any] = lambda: None
+    get_watch_hub: Callable[[], Any] = lambda: None
 
 
 class BaseIntegration(ABC):
@@ -148,6 +149,15 @@ class BaseIntegration(ABC):
         except Exception:
             return None
 
+    def host_watch_hub(self) -> Any:
+        host = getattr(self, "_host", None)
+        if host is None:
+            return None
+        try:
+            return host.get_watch_hub()
+        except Exception:
+            return None
+
     def default_config(self) -> dict[str, Any]:
         return {
             "enabled": False,
@@ -195,6 +205,15 @@ class BaseIntegration(ABC):
     ) -> str | None:
         """检测到消息包含特定平台链接或 ID（如 BV号/歌单链接）时，推理前自动预解析。"""
         return None
+
+    async def poll_watch_task(
+        self,
+        task: dict[str, Any],
+        config: dict[str, Any],
+        secrets: dict[str, str],
+    ) -> dict[str, Any]:
+        """可选：后台增量巡检一条由聊天派发的盯梢/监控任务，返回 `{events, cursor, pause_task, error}`。"""
+        raise NotImplementedError("该插件不支持后台盯梢巡检")
 
     @abstractmethod
     async def execute_action(

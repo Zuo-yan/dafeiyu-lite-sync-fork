@@ -185,6 +185,12 @@ class DafeiyuLiteClient(botpy.Client):
                     raise
                 except Exception as err:
                     print(f"Proactive life watcher error: {type(err).__name__}: {err}", flush=True)
+                try:
+                    await self._check_and_send_proactive_watch_events()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as err:
+                    print(f"Proactive watch events error: {type(err).__name__}: {err}", flush=True)
                 await asyncio.sleep(float(self.FESTIVAL_POLL_INTERVAL_SEC))
         except asyncio.CancelledError:
             return
@@ -323,6 +329,36 @@ class DafeiyuLiteClient(botpy.Client):
             )
             print(f"QQ private proactive life share fallback ({cand['slot_id']}: {reason})", flush=True)
             return {"status": "fallback", "reason": reason}
+
+    async def _check_and_send_proactive_watch_events(self) -> dict | None:
+        """若具备 QQ 主动推送能力，则尝试私聊转达未读盯梢新动态；无权限或失败则静默留待下次聊天顺口提及。"""
+        if not qq_push_authorized() or not self.hub.qq_ready or not self.owner_private_openid:
+            return None
+        if self.hub.limiter.lock.locked():
+            return None
+        unread = self.hub.watch_hub.list_events(unread_only=True, limit=3)
+        if not unread:
+            return None
+        lines = [f"- {ev.get('author') or '关注账号'}：{sanitize_qq_outbound_urls(str(ev.get('summary') or ''))[:140]}" for ev in reversed(unread)]
+        text = "主人，刚才帮你盯着的账号有新动态啦：\n" + "\n".join(lines)
+        try:
+            resp = await self.api.post_c2c_message(openid=self.owner_private_openid, msg_type=0, content=text)
+            if isinstance(resp, dict) and (resp.get("id") or resp.get("timestamp")):
+                ids = [int(ev["id"]) for ev in unread]
+                self.hub.watch_hub.mark_delivered(ids, via="qq_proactive")
+                self.hub.store.append_turn(
+                    f"private:{self.owner_private_openid}",
+                    role="assistant",
+                    sender_id="dafeiyu",
+                    sender_label="大肥鱼",
+                    msg_id=str(resp.get("id") or ""),
+                    content=text,
+                )
+                print(f"QQ private proactive watch update delivered (count={len(ids)})", flush=True)
+                return {"status": "ok", "count": len(ids)}
+        except Exception as err:
+            print(f"QQ private proactive watch update fallback to chat mention: {type(err).__name__}", flush=True)
+        return None
 
     async def _bot_login(self, token) -> None:
         await super()._bot_login(token)
