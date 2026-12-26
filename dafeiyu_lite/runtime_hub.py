@@ -21,7 +21,7 @@ from .api_secrets import ApiSecretStore, VALID_GEMINI_PROVIDERS
 from .backends import AgyAcpBackend, CodexAppServerBackend, LLMBackend, ReplyRequest
 from .backends.agy_acp import filter_and_sort_models, is_excluded_model, pool_key_for_model
 from .cognition import OwnerCognitionManager
-from .config import AppConfig
+from .config import AppConfig, clamp_setting
 from .decision_client import GeminiDecisionClient, PreflightDecision
 from .embedding_client import GeminiEmbeddingClient, content_sha1
 from .guardrails import QuotaSnapshot, RateLimiter
@@ -838,22 +838,22 @@ class RuntimeHub:
         if "strict_tos_mode" in payload:
             self.config.strict_tos_mode = bool(payload["strict_tos_mode"])
         if "max_requests_per_hour" in payload:
-            val = max(1, min(300, int(payload["max_requests_per_hour"])))
+            val = clamp_setting("max_requests_per_hour", int(payload["max_requests_per_hour"]))
             self.config.max_requests_per_hour = val
             self.limiter.max_per_hour = val
         if "max_turns" in payload:
-            self.config.max_turns = max(1, min(30, int(payload["max_turns"])))
+            self.config.max_turns = clamp_setting("max_turns", int(payload["max_turns"]))
         if "top_k_memories" in payload:
-            self.config.top_k_memories = max(1, min(25, int(payload["top_k_memories"])))
+            self.config.top_k_memories = clamp_setting("top_k_memories", int(payload["top_k_memories"]))
         if "media_link_window_sec" in payload:
-            self.config.media_link_window_sec = max(5, min(120, int(payload["media_link_window_sec"])))
+            self.config.media_link_window_sec = clamp_setting("media_link_window_sec", int(payload["media_link_window_sec"]))
             self.store.media_window_sec = self.config.media_link_window_sec
         if "max_sticker_candidates" in payload:
-            self.config.max_sticker_candidates = max(3, min(30, int(payload["max_sticker_candidates"])))
+            self.config.max_sticker_candidates = clamp_setting("max_sticker_candidates", int(payload["max_sticker_candidates"]))
         if "sticker_min_gap_turns" in payload:
-            self.config.sticker_min_gap_turns = max(0, min(10, int(payload["sticker_min_gap_turns"])))
+            self.config.sticker_min_gap_turns = clamp_setting("sticker_min_gap_turns", int(payload["sticker_min_gap_turns"]))
         if "model_cooldown_sec" in payload:
-            self.config.model_cooldown_sec = max(0, min(600, int(payload["model_cooldown_sec"])))
+            self.config.model_cooldown_sec = clamp_setting("model_cooldown_sec", int(payload["model_cooldown_sec"]))
         if "bot_location_label" in payload:
             val = str(payload.get("bot_location_label") or "").strip()
             if not val:
@@ -883,7 +883,7 @@ class RuntimeHub:
             self.config.decision_memory_rerank = bool(payload["decision_memory_rerank"])
         for field_name in ("decision_rewrite_threshold", "web_search_threshold"):
             if field_name in payload:
-                setattr(self.config, field_name, round(max(0.1, min(0.99, float(payload[field_name]))), 3))
+                setattr(self.config, field_name, round(clamp_setting(field_name, float(payload[field_name])), 3))
         if "web_search_enabled" in payload:
             self.config.web_search_enabled = bool(payload["web_search_enabled"])
         if "embedding_enabled" in payload:
@@ -893,7 +893,7 @@ class RuntimeHub:
             if val:
                 self.config.embedding_model = val[:80]
         if "embedding_dim" in payload:
-            self.config.embedding_dim = max(128, min(3072, int(payload["embedding_dim"])))
+            self.config.embedding_dim = clamp_setting("embedding_dim", int(payload["embedding_dim"]))
         if "episode_recall_enabled" in payload:
             self.config.episode_recall_enabled = bool(payload["episode_recall_enabled"])
         if "sticker_vector_enabled" in payload:
@@ -902,33 +902,33 @@ class RuntimeHub:
             self.config.api_failover_enabled = bool(payload["api_failover_enabled"])
         for field_name in ("episode_min_score", "memory_dedup_threshold"):
             if field_name in payload:
-                setattr(self.config, field_name, round(max(0.1, min(0.99, float(payload[field_name]))), 3))
+                setattr(self.config, field_name, round(clamp_setting(field_name, float(payload[field_name])), 3))
         if "incremental_window_enabled" in payload:
             self.config.incremental_window_enabled = bool(payload["incremental_window_enabled"])
         if "window_max_tokens" in payload:
-            self.config.window_max_tokens = max(5000, min(60000, int(payload["window_max_tokens"])))
+            self.config.window_max_tokens = clamp_setting("window_max_tokens", int(payload["window_max_tokens"]))
         if "window_max_turns" in payload:
-            self.config.window_max_turns = max(4, min(100, int(payload["window_max_turns"])))
+            self.config.window_max_turns = clamp_setting("window_max_turns", int(payload["window_max_turns"]))
         if "window_max_age_hours" in payload:
-            self.config.window_max_age_hours = max(1, min(168, int(payload["window_max_age_hours"])))
+            self.config.window_max_age_hours = clamp_setting("window_max_age_hours", int(payload["window_max_age_hours"]))
         if "compact_idle_minutes" in payload:
-            self.config.compact_idle_minutes = max(5, min(360, int(payload["compact_idle_minutes"])))
+            self.config.compact_idle_minutes = clamp_setting("compact_idle_minutes", int(payload["compact_idle_minutes"]))
         if "compact_min_new_turns" in payload:
-            self.config.compact_min_new_turns = max(2, min(40, int(payload["compact_min_new_turns"])))
+            self.config.compact_min_new_turns = clamp_setting("compact_min_new_turns", int(payload["compact_min_new_turns"]))
         if "consolidation_enabled" in payload:
             self.config.consolidation_enabled = bool(payload["consolidation_enabled"])
         if "consolidate_min_memories" in payload:
-            self.config.consolidate_min_memories = max(20, min(2000, int(payload["consolidate_min_memories"])))
+            self.config.consolidate_min_memories = clamp_setting("consolidate_min_memories", int(payload["consolidate_min_memories"]))
         if "consolidate_min_chars" in payload:
-            self.config.consolidate_min_chars = max(1000, min(100000, int(payload["consolidate_min_chars"])))
+            self.config.consolidate_min_chars = clamp_setting("consolidate_min_chars", int(payload["consolidate_min_chars"]))
         if "consolidate_min_delta" in payload:
-            self.config.consolidate_min_delta = max(5, min(200, int(payload["consolidate_min_delta"])))
+            self.config.consolidate_min_delta = clamp_setting("consolidate_min_delta", int(payload["consolidate_min_delta"]))
         if "consolidation_model" in payload:
             self.config.consolidation_model = str(payload.get("consolidation_model") or "").strip()[:80]
         if "proactive_festival_enabled" in payload:
             self.config.proactive_festival_enabled = bool(payload["proactive_festival_enabled"])
         if "proactive_festival_hour" in payload:
-            self.config.proactive_festival_hour = max(0, min(23, int(payload["proactive_festival_hour"])))
+            self.config.proactive_festival_hour = clamp_setting("proactive_festival_hour", int(payload["proactive_festival_hour"]))
         self.config.save_persisted_settings()
         self.cognition.sync_from_config(
             user_location=self.config.user_location_label,
@@ -1527,7 +1527,7 @@ class RuntimeHub:
                 raise ValueError(f"当前账号未提供备选模型 {val}")
             setattr(self.config, field_name, val)
         if "cooldown_sec" in payload:
-            self.config.model_cooldown_sec = max(0, min(600, int(payload["cooldown_sec"])))
+            self.config.model_cooldown_sec = clamp_setting("model_cooldown_sec", int(payload["cooldown_sec"]))
         self._model_cooldowns.clear()
         self.config.save_persisted_settings()
         return self.get_routing_config()

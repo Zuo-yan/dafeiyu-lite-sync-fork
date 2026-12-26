@@ -60,7 +60,7 @@
     {
       "plugin_id": "bilibili",
       "display_name": "Bilibili（B站）",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "region": "cn",
       "category": "media",
       "auth_mode": "qr_cookie",
@@ -69,20 +69,20 @@
       "files": [
         {
           "path": "plugin.json",
-          "sha256": "779478cdbea352590689d1bb7476e51438a3c0de23ba2f454fe8295832447d42",
+          "sha256": "0563fa68c51157b11c890cbcefb9ef2d299e3402b46290df6a0e06fc9d639a15",
           "size": 608
         },
         {
           "path": "plugin.py",
-          "sha256": "1703084a1e60099673006a59666259249d8a7c9bc48fc5e8d089ae92fef20604",
-          "size": 30292
+          "sha256": "9a77bd66113a5387bc7dfb4528a08d8d95a65a9d79a319866281756287c4909d",
+          "size": 37267
         }
       ]
     },
     {
       "plugin_id": "steam",
       "display_name": "Steam 游戏状态与商店",
-      "version": "1.0.0",
+      "version": "1.0.2",
       "region": "global",
       "category": "media",
       "auth_mode": "api_key",
@@ -91,13 +91,13 @@
       "files": [
         {
           "path": "plugin.json",
-          "sha256": "44c6322c0ff2652ab057887233df8e381e4cfdc0e4bcf6b995d7055f4e63995f",
+          "sha256": "218a22a0715b4744d9acfb27d9c4c3b7430261a4aab3cdbb03ecdb4a598b3504",
           "size": 650
         },
         {
           "path": "plugin.py",
-          "sha256": "78d87d211fe5ceff6c29a9f16369d2c986b31beeab9648412022e9c098d5a10d",
-          "size": 41628
+          "sha256": "f38ead67ddbea241ff73353da1c76883eca2e77c9b885e15c923b394ac70506c",
+          "size": 48729
         }
       ]
     },

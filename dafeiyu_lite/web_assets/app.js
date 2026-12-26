@@ -54,7 +54,8 @@ const state = {
   cascaderCache: {},
   intItems: [],
   activeIntDrawerId: null,
-  qrPollTimers: {},
+  activeIntDrawerTab: 'config',
+  qrSessions: new Map(),
   cognitionSnap: null,
 };
 
@@ -3100,7 +3101,9 @@ function bindEvents() {
   $('int-np-allow-group')?.addEventListener('change', (e) => saveNowPlayingPrivacy(e.target.checked));
   $('integrations-list')?.addEventListener('click', (e) => {
     const openBtn = e.target.closest('[data-int-open]');
-    if (openBtn) { openIntegrationDrawer(openBtn.dataset.intOpen); return; }
+    if (openBtn) { openIntegrationDrawer(openBtn.dataset.intOpen, 'config'); return; }
+    const guideBtn = e.target.closest('[data-int-guide]');
+    if (guideBtn) { openIntegrationDrawer(guideBtn.dataset.intGuide, 'guide'); return; }
     const updBtn = e.target.closest('[data-int-install]');
     if (updBtn) { installCatalogPlugin(updBtn.dataset.intInstall); return; }
     const rmBtn = e.target.closest('[data-int-uninstall]');
@@ -3124,6 +3127,10 @@ function bindEvents() {
     if (state.activeIntDrawerId) uninstallIntegrationPlugin(state.activeIntDrawerId);
   });
   $('int-drawer-body')?.addEventListener('click', (e) => {
+    const switchBtn = e.target.closest('[data-int-switch-tab]');
+    if (switchBtn) { switchIntegrationDrawerTab(switchBtn.dataset.intSwitchTab, true); return; }
+    const copyBtn = e.target.closest('[data-int-copy]');
+    if (copyBtn) { copyIntegrationGuideText(copyBtn.dataset.intCopy || ''); return; }
     const clearBtn = e.target.closest('[data-int-clear]');
     if (clearBtn) { clearIntegrationSecrets(clearBtn.dataset.intClear); return; }
     const qrStartBtn = e.target.closest('[data-int-qr-start]');
@@ -3483,6 +3490,7 @@ function renderIntegrations(data) {
             <div class="int-summary-line ${summaryInfo.cls}">${esc(summaryInfo.text)}</div>
             <div class="int-card-foot">
               <button type="button" class="btn btn-primary btn-sm" data-int-open="${sid}">详细设置</button>
+              ${it.setup_guide ? `<button type="button" class="btn btn-secondary btn-sm" data-int-guide="${sid}">接入教程</button>` : ''}
               ${updateBtn}
               <button type="button" class="btn btn-ghost btn-sm" data-int-uninstall="${sid}" style="margin-left:auto;">卸载</button>
             </div>
@@ -3554,6 +3562,186 @@ function updateIntegrationDrawerMeta(it) {
   }
 }
 
+function copyIntegrationGuideText(text) {
+  const val = String(text || '').trim();
+  if (!val) return;
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    navigator.clipboard.writeText(val).then(
+      () => toast('已复制到剪贴板', 'ok'),
+      () => fallbackCopyGuideText(val)
+    );
+    return;
+  }
+  fallbackCopyGuideText(val);
+}
+
+function fallbackCopyGuideText(val) {
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = val;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    toast('已复制到剪贴板', 'ok');
+  } catch {
+    toast(`请手动复制：${val}`, 'warn');
+  }
+}
+
+function switchIntegrationDrawerTab(tab, focusInput = false) {
+  const body = $('int-drawer-body');
+  if (!body) return;
+  const target = tab === 'guide' ? 'guide' : 'config';
+  const cfgPanel = body.querySelector('[data-int-tab-panel="config"]');
+  const guidePanel = body.querySelector('[data-int-tab-panel="guide"]');
+  if (target === 'guide' && !guidePanel) return;
+  state.activeIntDrawerTab = target;
+  body.querySelectorAll('[data-int-tab-btn]').forEach((btn) => {
+    const active = btn.dataset.intTabBtn === target;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  if (cfgPanel) cfgPanel.hidden = target !== 'config';
+  if (guidePanel) guidePanel.hidden = target !== 'guide';
+  if (focusInput && target === 'config' && cfgPanel) {
+    body.scrollTo({ top: 0, behavior: 'smooth' });
+    const targetEl = cfgPanel.querySelector('[data-int-qr-start]') || cfgPanel.querySelector('input[data-int-sec-key]');
+    if (targetEl) setTimeout(() => targetEl.focus(), 80);
+  } else if (focusInput && target === 'guide') {
+    body.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+}
+
+function renderIntegrationSetupGuide(it) {
+  const guide = it?.setup_guide;
+  if (!guide || typeof guide !== 'object') return '';
+  const modes = Array.isArray(guide.modes) ? guide.modes : [];
+  const quickLinks = Array.isArray(guide.quick_links) ? guide.quick_links : [];
+  const steps = Array.isArray(guide.steps) ? guide.steps : [];
+  const faq = Array.isArray(guide.faq) ? guide.faq : [];
+  const examples = Array.isArray(guide.examples) ? guide.examples : [];
+  if (!modes.length && !quickLinks.length && !steps.length && !faq.length && !examples.length && !guide.summary) {
+    return '';
+  }
+
+  const modesHtml = modes.map((m, idx) => `
+    <div class="int-guide-mode-card ${idx === 1 ? 'is-bound' : ''}">
+      <div class="row" style="gap:6px; align-items:center; flex-wrap:wrap;">
+        <span class="badge ${idx === 1 ? 'gemini' : 'ok'}">${esc(m.badge || '')}</span>
+        <strong class="int-guide-mode-title">${esc(m.title || '')}</strong>
+      </div>
+      <ul class="int-guide-mode-list">
+        ${(Array.isArray(m.items) ? m.items : []).map((x) => `<li>${esc(x)}</li>`).join('')}
+      </ul>
+    </div>
+  `).join('');
+
+  const linksHtml = quickLinks.map((lk) => {
+    const rawUrl = String(lk.url || '').trim();
+    if (!rawUrl.startsWith('https://')) return '';
+    return `
+      <a class="int-quick-link-card" href="${esc(rawUrl)}" target="_blank" rel="noopener noreferrer">
+        <div class="int-quick-link-top">
+          <span class="int-quick-link-label">${esc(lk.label || '官方页面')}</span>
+          <span class="int-quick-link-arrow">↗</span>
+        </div>
+        ${lk.desc ? `<div class="int-quick-link-desc">${esc(lk.desc)}</div>` : ''}
+      </a>
+    `;
+  }).join('');
+
+  const stepsHtml = steps.map((s, idx) => {
+    const rawUrl = String(s.link_url || '').trim();
+    const safeUrl = rawUrl.startsWith('https://') ? rawUrl : '';
+    const linkHtml = safeUrl
+      ? `<a class="int-guide-link" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">${esc(s.link_label || '前往官方页面 ↗')}</a>`
+      : '';
+    const copyHtml = s.copy_text
+      ? `<button type="button" class="btn btn-secondary btn-sm int-guide-copy-btn" data-int-copy="${esc(s.copy_text)}">${esc(s.copy_label || '复制')}</button>`
+      : '';
+    return `
+      <li class="int-guide-step">
+        <span class="int-guide-num">${idx + 1}</span>
+        <div class="int-guide-step-content">
+          <div class="int-guide-step-title">${esc(s.title || `第 ${idx + 1} 步`)}</div>
+          ${s.detail ? `<div class="int-guide-step-detail">${esc(s.detail)}</div>` : ''}
+          ${(linkHtml || copyHtml) ? `<div class="int-guide-step-actions">${linkHtml}${copyHtml}</div>` : ''}
+        </div>
+      </li>
+    `;
+  }).join('');
+
+  const faqHtml = faq.map((item) => `
+    <details class="int-faq-item">
+      <summary class="int-faq-q">${esc(item.q || '')}</summary>
+      <div class="int-faq-a">${esc(item.a || '')}</div>
+    </details>
+  `).join('');
+
+  const examplesHtml = examples.map((ex) => `
+    <div class="int-example-item">
+      <span class="int-example-text">「${esc(ex)}」</span>
+      <button type="button" class="btn btn-ghost btn-sm int-guide-copy-btn" data-int-copy="${esc(ex)}">复制</button>
+    </div>
+  `).join('');
+
+  const ctaLabel = it.auth_mode === 'qr_cookie'
+    ? '我已准备好，切回配置页扫码绑定 →'
+    : '我已准备好，切回配置页填写并保存 →';
+
+  return `
+    <div class="int-guide-panel">
+      <div class="int-guide-hero">
+        <div class="int-guide-hero-title">${esc(guide.title || `${it.display_name} 接入教程与直达`)}</div>
+        ${guide.summary ? `<div class="int-guide-intro">${esc(guide.summary)}</div>` : ''}
+      </div>
+
+      ${modesHtml ? `
+        <div class="int-drawer-section">
+          <h4 class="int-drawer-section-title">能力对比：免绑 vs 绑定后</h4>
+          <div class="int-guide-modes">${modesHtml}</div>
+        </div>
+      ` : ''}
+
+      ${linksHtml ? `
+        <div class="int-drawer-section">
+          <h4 class="int-drawer-section-title">官方快捷直达</h4>
+          <div class="int-quick-links">${linksHtml}</div>
+        </div>
+      ` : ''}
+
+      ${stepsHtml ? `
+        <div class="int-drawer-section">
+          <h4 class="int-drawer-section-title">手把手分步教程</h4>
+          <ol class="int-guide-steps">${stepsHtml}</ol>
+        </div>
+      ` : ''}
+
+      ${faqHtml ? `
+        <div class="int-drawer-section">
+          <h4 class="int-drawer-section-title">常见问题与排障</h4>
+          <div class="int-faq-list">${faqHtml}</div>
+        </div>
+      ` : ''}
+
+      ${examplesHtml ? `
+        <div class="int-drawer-section">
+          <h4 class="int-drawer-section-title">绑定后可以直接这样问大肥鱼</h4>
+          <div class="int-example-list">${examplesHtml}</div>
+        </div>
+      ` : ''}
+
+      ${guide.tip ? `<div class="int-guide-tip">${esc(guide.tip)}</div>` : ''}
+
+      <button type="button" class="btn btn-primary" style="width:100%;" data-int-switch-tab="config">${esc(ctaLabel)}</button>
+    </div>
+  `;
+}
+
 function renderIntegrationDrawer(it) {
   const body = $('int-drawer-body');
   if (!body || !it) return;
@@ -3573,79 +3761,112 @@ function renderIntegrationDrawer(it) {
     `;
   }).join('');
   const hasSecrets = Object.keys(it.secrets_masked || {}).length > 0;
+  const isQrAuth = it.auth_mode === 'qr_cookie';
+  const guideHtml = renderIntegrationSetupGuide(it);
+  const hasGuide = Boolean(guideHtml);
+  const activeTab = (hasGuide && state.activeIntDrawerTab === 'guide') ? 'guide' : 'config';
+  state.activeIntDrawerTab = activeTab;
+
   const actsHtml = (it.actions || []).map((a) => {
     const pLabel = a.permission === 'owner_write' ? '主人写' : (a.permission === 'personal_read' ? '个人读' : '公共查');
     const pCls = a.permission === 'owner_write' ? 'warn' : (a.permission === 'personal_read' ? 'gemini' : 'ok');
     return `<span class="badge ${pCls}" title="${esc(a.description)}">${esc(a.name)} · ${pLabel}</span>`;
   }).join('');
   const cacheLine = it.cached_ambient || (it.last_error ? `最近错误：${it.last_error}` : '保存并启用后将自动刷新缓存（也可点左下角「测试连通」立即查看）');
-  const showAuthSection = it.auth_mode === 'qr_cookie' || (it.secret_fields || []).length > 0;
+  const showAuthSection = isQrAuth || (it.secret_fields || []).length > 0;
 
   body.innerHTML = `
-    <div class="int-drawer-section">
-      <div class="row-between" style="gap:10px;">
-        <h4 class="int-drawer-section-title">基础状态与隐私</h4>
-        <label class="toggle-switch" title="启用或停用 ${esc(it.display_name)}">
-          <input id="int-enabled-${sid}" type="checkbox" ${it.enabled ? 'checked' : ''} />
-          <span class="toggle-slider"></span>
-        </label>
-      </div>
-      <div class="integration-desc" style="margin-top:0;">${esc(it.description)}</div>
-      ${it.is_personal_ambient ? `
-        <label class="mem-pin-check" style="align-self:flex-start;">
-          <input id="int-group-${sid}" type="checkbox" ${it.allow_in_group ? 'checked' : ''} />
-          <span>允许群聊感知状态（关闭时仅主人私聊可见）</span>
-        </label>
-      ` : ''}
-    </div>
-
-    ${cfgInputs ? `
-      <div class="int-drawer-section">
-        <h4 class="int-drawer-section-title">参数配置</h4>
-        <div class="integration-form-body">${cfgInputs}</div>
+    ${hasGuide ? `
+      <div class="int-drawer-tabs" role="tablist" aria-label="${esc(it.display_name)} 设置与教程">
+        <button type="button" class="int-drawer-tab ${activeTab === 'config' ? 'active' : ''}" role="tab" aria-selected="${activeTab === 'config' ? 'true' : 'false'}" data-int-tab-btn="config" data-int-switch-tab="config">配置与状态</button>
+        <button type="button" class="int-drawer-tab ${activeTab === 'guide' ? 'active' : ''}" role="tab" aria-selected="${activeTab === 'guide' ? 'true' : 'false'}" data-int-tab-btn="guide" data-int-switch-tab="guide">接入教程与直达</button>
       </div>
     ` : ''}
 
-    ${showAuthSection ? `
+    <div data-int-tab-panel="config" ${activeTab === 'config' ? '' : 'hidden'} style="display:flex; flex-direction:column; gap:12px;">
       <div class="int-drawer-section">
-        <div class="row-between" style="gap:8px; flex-wrap:wrap;">
-          <h4 class="int-drawer-section-title">账号授权与凭据</h4>
-          <div class="row" style="gap:6px;">
-            ${it.auth_mode === 'qr_cookie' ? `<button type="button" class="btn btn-secondary btn-sm" data-int-qr-start="${sid}">扫码登录</button>` : ''}
-            ${hasSecrets ? `<button type="button" class="btn btn-danger btn-sm" data-int-clear="${sid}">清除凭据</button>` : ''}
-          </div>
+        <div class="row-between" style="gap:10px;">
+          <h4 class="int-drawer-section-title">基础状态与隐私</h4>
+          <label class="toggle-switch" title="启用或停用 ${esc(it.display_name)}">
+            <input id="int-enabled-${sid}" type="checkbox" ${it.enabled ? 'checked' : ''} />
+            <span class="toggle-slider"></span>
+          </label>
         </div>
-        ${it.auth_mode === 'qr_cookie' ? `<div id="int-qr-box-${sid}" class="int-qr-box" hidden></div>` : ''}
-        ${secInputs ? `
-          <details class="advanced-fold">
-            <summary class="advanced-fold-summary">
-              <span>手动录入凭据 / 查看脱敏状态</span>
-              <span class="badge ${hasSecrets ? 'ok' : ''}">${hasSecrets ? '已保存' : '未录入'}</span>
-            </summary>
-            <div class="advanced-fold-body" style="display:flex; flex-direction:column; gap:10px;">
-              ${secInputs}
-            </div>
-          </details>
+        <div class="integration-desc" style="margin-top:0;">${esc(it.description)}</div>
+        ${it.is_personal_ambient ? `
+          <label class="mem-pin-check" style="align-self:flex-start;">
+            <input id="int-group-${sid}" type="checkbox" ${it.allow_in_group ? 'checked' : ''} />
+            <span>允许群聊感知状态（关闭时仅主人私聊可见）</span>
+          </label>
         ` : ''}
       </div>
-    ` : ''}
 
-    <div class="int-drawer-section">
-      <h4 class="int-drawer-section-title">实时状态与开放能力</h4>
-      <div id="int-drawer-usage" class="int-usage-box tabular">${esc(formatIntegrationUsageText(it.usage))}</div>
-      <div id="int-drawer-cache-preview" class="int-cache-preview">${esc(cacheLine)}</div>
-      ${actsHtml ? `<div class="row" style="gap:6px; flex-wrap:wrap;">${actsHtml}</div>` : ''}
-      <div id="int-test-result-${sid}" class="cred-test-result" hidden></div>
+      ${showAuthSection ? `
+        <div class="int-drawer-section">
+          <div class="row-between" style="gap:8px; flex-wrap:wrap;">
+            <div class="row" style="gap:8px; align-items:center;">
+              <h4 class="int-drawer-section-title">账号授权与凭据</h4>
+              ${!isQrAuth ? `<span class="badge ${hasSecrets ? 'ok' : ''}">${hasSecrets ? '已保存' : '未录入'}</span>` : ''}
+            </div>
+            <div class="row" style="gap:6px;">
+              ${isQrAuth ? `<button type="button" class="btn btn-secondary btn-sm" data-int-qr-start="${sid}">扫码登录</button>` : ''}
+              ${hasSecrets ? `<button type="button" class="btn btn-danger btn-sm" data-int-clear="${sid}">清除凭据</button>` : ''}
+            </div>
+          </div>
+          ${(!hasSecrets && hasGuide) ? `
+            <div class="int-auth-guide-banner">
+              <span>${isQrAuth ? '第一次绑定？扫码流程、备用 Cookie 提取与安全管理入口都在这里：' : '不知道去哪领 Key 或找 ID？已备好官方直达链接与手把手教程：'}</span>
+              <button type="button" class="btn btn-secondary btn-sm" data-int-switch-tab="guide">查看完整接入教程 →</button>
+            </div>
+          ` : ''}
+          ${isQrAuth ? `<div id="int-qr-box-${sid}" class="int-qr-box" hidden></div>` : ''}
+          ${secInputs ? (isQrAuth ? `
+            <details class="advanced-fold">
+              <summary class="advanced-fold-summary">
+                <span>手动录入凭据 / 查看脱敏状态</span>
+                <span class="badge ${hasSecrets ? 'ok' : ''}">${hasSecrets ? '已保存' : '未录入'}</span>
+              </summary>
+              <div class="advanced-fold-body" style="display:flex; flex-direction:column; gap:10px;">
+                ${secInputs}
+              </div>
+            </details>
+          ` : `
+            <div class="integration-form-body">${secInputs}</div>
+          `) : ''}
+        </div>
+      ` : ''}
+
+      ${cfgInputs ? `
+        <div class="int-drawer-section">
+          <h4 class="int-drawer-section-title">参数配置</h4>
+          <div class="integration-form-body">${cfgInputs}</div>
+        </div>
+      ` : ''}
+
+      <div class="int-drawer-section">
+        <h4 class="int-drawer-section-title">实时状态与开放能力</h4>
+        <div id="int-drawer-usage" class="int-usage-box tabular">${esc(formatIntegrationUsageText(it.usage))}</div>
+        <div id="int-drawer-cache-preview" class="int-cache-preview">${esc(cacheLine)}</div>
+        ${actsHtml ? `<div class="row" style="gap:6px; flex-wrap:wrap;">${actsHtml}</div>` : ''}
+        <div id="int-test-result-${sid}" class="cred-test-result" hidden></div>
+      </div>
     </div>
+
+    ${hasGuide ? `
+      <div data-int-tab-panel="guide" ${activeTab === 'guide' ? '' : 'hidden'}>
+        ${guideHtml}
+      </div>
+    ` : ''}
   `;
   hydrateWorldCascaders();
 }
 
-function openIntegrationDrawer(serviceId) {
+function openIntegrationDrawer(serviceId, initialTab = 'config') {
   const it = (state.intItems || []).find((x) => x.service_id === serviceId);
   if (!it) return;
   stopAllQrPolls();
   state.activeIntDrawerId = serviceId;
+  state.activeIntDrawerTab = (initialTab === 'guide' && it.setup_guide) ? 'guide' : 'config';
   renderIntegrationDrawer(it);
   const drawer = $('integration-drawer');
   if (drawer) {
@@ -4105,10 +4326,11 @@ async function testIntegrationCard(serviceId) {
 }
 
 function stopIntegrationQrPoll(serviceId, hideBox = false) {
-  const timer = state.qrPollTimers?.[serviceId];
-  if (timer) {
-    clearInterval(timer);
-    delete state.qrPollTimers[serviceId];
+  const session = state.qrSessions.get(serviceId);
+  if (session) {
+    state.qrSessions.delete(serviceId);
+    clearInterval(session.timer);
+    session.controller.abort();
   }
   if (hideBox) {
     const box = $(`int-qr-box-${serviceId}`);
@@ -4120,19 +4342,22 @@ function stopIntegrationQrPoll(serviceId, hideBox = false) {
 }
 
 function stopAllQrPolls() {
-  Object.keys(state.qrPollTimers || {}).forEach((sid) => stopIntegrationQrPoll(sid, false));
+  for (const sid of state.qrSessions.keys()) stopIntegrationQrPoll(sid);
 }
 
 async function startIntegrationQrLogin(serviceId) {
   stopIntegrationQrPoll(serviceId, false);
   const box = $(`int-qr-box-${serviceId}`);
-  if (box) {
-    box.hidden = false;
-    box.innerHTML = '<div class="muted" style="font-size:12.5px;">正在生成登录二维码…</div>';
-  }
+  if (!box) return;
+  const session = { controller: new AbortController(), timer: null };
+  state.qrSessions.set(serviceId, session);
+  const { signal } = session.controller;
+  box.hidden = false;
+  box.innerHTML = '<div class="muted" style="font-size:12.5px;">正在生成登录二维码…</div>';
   try {
-    const res = await api(`/api/integrations/${encodeURIComponent(serviceId)}/qr/start`, { method: 'POST' });
-    if (!box) return;
+    const res = await api(`/api/integrations/${encodeURIComponent(serviceId)}/qr/start`, { method: 'POST', signal });
+    if (signal.aborted) return;
+    if (!res.qr_key) throw new Error('二维码缺少轮询标识');
     box.hidden = false;
     box.innerHTML = `
       <img class="int-qr-img" src="${esc(res.qr_svg_data_uri || '')}" alt="扫码登录二维码" />
@@ -4146,17 +4371,17 @@ async function startIntegrationQrLogin(serviceId) {
       </div>
     `;
     const qrKey = String(res.qr_key || '');
-    if (!qrKey) return;
     let polling = false;
-    state.qrPollTimers[serviceId] = setInterval(async () => {
-      if (polling) return;
+    session.timer = setInterval(async () => {
+      if (signal.aborted || polling) return;
       polling = true;
       try {
         const pr = await api(`/api/integrations/${encodeURIComponent(serviceId)}/qr/poll`, {
-          method: 'POST',
+          method: 'POST', signal,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ qr_key: qrKey }),
         });
+        if (signal.aborted) return;
         const stEl = $(`int-qr-status-${serviceId}`);
         if (stEl && pr.message) stEl.textContent = pr.message;
         if (pr.status === 'confirmed') {
@@ -4168,6 +4393,7 @@ async function startIntegrationQrLogin(serviceId) {
           if (stEl) stEl.textContent = pr.message || '二维码已失效，请点击刷新二维码重试';
         }
       } catch (err) {
+        if (signal.aborted) return;
         stopIntegrationQrPoll(serviceId, false);
         const stEl = $(`int-qr-status-${serviceId}`);
         if (stEl) stEl.textContent = `轮询异常：${err.message}`;
@@ -4176,6 +4402,8 @@ async function startIntegrationQrLogin(serviceId) {
       }
     }, 2500);
   } catch (e) {
+    if (signal.aborted) return;
+    stopIntegrationQrPoll(serviceId);
     if (box) {
       box.hidden = false;
       box.innerHTML = `<div class="muted" style="font-size:12.5px;">获取二维码失败：${esc(e.message)}</div>`;

@@ -723,6 +723,7 @@ class IntegrationManager:
             "config": cfg,
             "config_schema": svc.config_schema(),
             "secret_fields": svc.secret_fields(),
+            "setup_guide": svc.setup_guide(),
             "secrets_masked": self.secret_store.masked_summary(service_id),
             "cached_ambient": svc.get_cached_ambient(cfg) or "",
             "last_error": self._last_error.get(service_id, ""),

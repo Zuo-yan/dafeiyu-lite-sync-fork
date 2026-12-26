@@ -86,7 +86,7 @@ class BilibiliIntegration(BaseIntegration):
 
     service_id = "bilibili"
     display_name = "Bilibili（B站）"
-    plugin_version = "1.0.1"
+    plugin_version = "1.0.2"
     region = "cn"
     auth_mode = "qr_cookie"
     category = "media"
@@ -155,6 +155,124 @@ class BilibiliIntegration(BaseIntegration):
             {"key": "bili_jct", "label": "bili_jct / CSRF（点赞与稍后再看必需）", "placeholder": "扫码登录自动写入"},
             {"key": "DedeUserID", "label": "DedeUserID / UID（可选）", "placeholder": "扫码登录自动写入"},
         ]
+
+    def setup_guide(self) -> dict[str, Any]:
+        return {
+            "title": "Bilibili（B站）完整接入教程与官方直达",
+            "summary": (
+                "B站支持「免登录看视频/查热门」与「扫码绑定个人账号」两档用法：直接开启就能自动读懂群友发来的 BV/b23.tv 链接；"
+                "用手机 B站 App 扫一次码即可解锁观看历史、稍后再看与聊天一句话点赞。"
+            ),
+            "modes": [
+                {
+                    "badge": "免登录即用",
+                    "title": "零配置直接开聊",
+                    "items": [
+                        "聊天发来 B站链接、b23.tv 短链或 BV/av 号自动读懂标题、UP主、播放三连与简介",
+                        "随时查询当前 B站全站热门视频榜",
+                        "按需通过 QQ 富媒体直发视频高清封面图",
+                    ],
+                },
+                {
+                    "badge": "扫码登录解锁",
+                    "title": "绑定个人 B站账号",
+                    "items": [
+                        "定期感知你最近在 B站看过什么视频（默认仅主人私聊可见）",
+                        "随时查看最近观看历史与「稍后再看」列表",
+                        "聊天一句话遥控给指定视频点赞或加入「稍后再看」（仅主人可触发）",
+                    ],
+                },
+            ],
+            "quick_links": [
+                {
+                    "label": "B站网页首页",
+                    "desc": "检查账号登录态或手动取 Cookie",
+                    "url": "https://www.bilibili.com/",
+                },
+                {
+                    "label": "我的观看历史",
+                    "desc": "核对已同步的最近观看记录",
+                    "url": "https://www.bilibili.com/account/history",
+                },
+                {
+                    "label": "我的稍后再看",
+                    "desc": "查看大肥鱼帮你收藏的视频",
+                    "url": "https://www.bilibili.com/watchlater/",
+                },
+                {
+                    "label": "账号安全与设备管理",
+                    "desc": "随时查看或一键下线已登录设备",
+                    "url": "https://passport.bilibili.com/account/security",
+                },
+                {
+                    "label": "下载手机 B站 App",
+                    "desc": "用于扫描控制台登录二维码",
+                    "url": "https://app.bilibili.com/",
+                },
+            ],
+            "steps": [
+                {
+                    "title": "确认是否需要绑定个人账号",
+                    "detail": (
+                        "如果只是想让大肥鱼看懂群里的 B站链接/短链或查全站热门，安装开启即可直接使用，不需要扫码。"
+                        "如需「最近观看感知」「稍后再看」或聊天遥控点赞，继续第 2 步。"
+                    ),
+                },
+                {
+                    "title": "推荐：控制台一键扫码登录",
+                    "detail": (
+                        "切回「配置与状态」标签，点击「账号授权与凭据」右侧的「扫码登录」按钮；"
+                        "打开手机 B站 App → 右上角扫一扫 → 在手机上点击「确认登录」。成功后系统会自动脱敏保存 SESSDATA / bili_jct / DedeUserID。"
+                    ),
+                    "link_label": "没有手机 App？前往官方下载页 ↗",
+                    "link_url": "https://app.bilibili.com/",
+                },
+                {
+                    "title": "备用：手动提取浏览器 Cookie（扫码受限时用）",
+                    "detail": (
+                        "在电脑浏览器登录 bilibili.com，按 F12 打开开发者工具 → Application（应用/存储）→ Cookies → https://www.bilibili.com，"
+                        "依次复制 SESSDATA、bili_jct、DedeUserID 的值，填入「配置与状态」的「手动录入凭据」折叠区并保存。"
+                    ),
+                    "link_label": "打开 B站网页首页 ↗",
+                    "link_url": "https://www.bilibili.com/",
+                },
+                {
+                    "title": "保存隐私偏好并验证连通",
+                    "detail": (
+                        "按需调整「视频封面发送策略」与「是否允许群聊感知状态」，先点右下角「保存配置」，"
+                        "再点左下角「测试连通」；看到「已登录：你的昵称（UID: ...）」即绑定成功！"
+                    ),
+                },
+            ],
+            "faq": [
+                {
+                    "q": "扫码登录后我的账号凭据存在哪里？安全吗？",
+                    "a": "凭据仅加密/受限权限（chmod 0600）保存在你自己的服务器本地文件中，不上传任何第三方；控制台接口仅回显脱敏尾号，你也可以随时在 B站「账号安全中心」一键下线该登录设备。",
+                },
+                {
+                    "q": "二维码提示已过期，或者扫完一直停在等待确认？",
+                    "a": "B站二维码有效期约 3 分钟。过期后直接点「扫码登录」重新生成即可；手机扫码后请留意屏幕底部的「确认登录」按钮并点击。",
+                },
+                {
+                    "q": "聊天遥控点赞或加入稍后再看时提示缺少 bili_jct 或登录失效？",
+                    "a": "点赞/稍后再看这类写操作必须依赖 CSRF 校验值（bili_jct）。如果是手动填入的 Cookie，请确认同时填了 SESSDATA 与 bili_jct；若是登录过期，重新点一次「扫码登录」刷新即可。",
+                },
+                {
+                    "q": "群聊里的群友能让我大肥鱼偷看我的观看历史或乱点赞吗？",
+                    "a": "绝对不行！点赞和加入稍后再看硬性锁定仅限主人本人（is_owner）触发；观看历史默认仅主人私聊可见，群友在任何情况下都无法遥控你的账号。",
+                },
+            ],
+            "examples": [
+                "帮我看看这个视频讲了啥 https://b23.tv/xxxxxxx",
+                "大肥鱼，今天 B站全站热门有啥好看的？",
+                "顺便帮我把刚才那个视频点赞并加进稍后再看",
+                "查一下我最近在 B站看过什么视频",
+            ],
+            "tip": (
+                "B站网页登录态（SESSDATA）一般可稳定保持数月；"
+                "若在测试连通时看到「登录态已失效」，只需再扫一次码即可无缝续期，不会丢失其他设置。"
+            ),
+        }
 
     def is_configured(self, config: dict[str, Any], secrets: dict[str, str]) -> bool:
         # 免登录即可使用视频预解析与热门查询

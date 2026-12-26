@@ -1,7 +1,7 @@
 {
   "plugin_id": "steam",
   "display_name": "Steam 游戏状态与商店",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "entry": "plugin.py",
   "class_name": "SteamIntegration",
   "region": "global",

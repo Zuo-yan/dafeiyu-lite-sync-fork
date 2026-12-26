@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import logging
+import math
 import os
 import shutil
 from dataclasses import dataclass, field
@@ -84,6 +86,67 @@ PERSISTED_FIELDS = (
     "proactive_festival_enabled",
     "proactive_festival_hour",
 )
+
+
+logger = logging.getLogger(__name__)
+
+# 控制台写入和启动时读取共用同一组边界。
+_SETTING_BOUNDS = {
+    "max_requests_per_hour": (1, 300),
+    "max_turns": (1, 30),
+    "top_k_memories": (1, 25),
+    "media_link_window_sec": (5, 120),
+    "max_sticker_candidates": (3, 30),
+    "sticker_min_gap_turns": (0, 10),
+    "model_cooldown_sec": (0, 600),
+    "embedding_dim": (128, 3072),
+    "window_max_tokens": (5000, 60000),
+    "window_max_turns": (4, 100),
+    "window_max_age_hours": (1, 168),
+    "compact_idle_minutes": (5, 360),
+    "compact_min_new_turns": (2, 40),
+    "consolidate_min_memories": (20, 2000),
+    "consolidate_min_chars": (1000, 100000),
+    "consolidate_min_delta": (5, 200),
+    "proactive_festival_hour": (0, 23),
+    "decision_rewrite_threshold": (0.1, 0.99),
+    "web_search_threshold": (0.1, 0.99),
+    "episode_min_score": (0.1, 0.99),
+    "memory_dedup_threshold": (0.1, 0.99),
+}
+
+
+def clamp_setting(key: str, value: int | float) -> int | float:
+    low, high = _SETTING_BOUNDS[key]
+    return max(low, min(high, value))
+
+
+def _parse_setting(key: str, value: object, current: object) -> object:
+    if isinstance(current, bool):
+        if isinstance(value, (str, bool, int)):
+            token = str(value).strip().lower()
+            if token in ("true", "1", "false", "0"):
+                return token in ("true", "1")
+        raise ValueError
+    if isinstance(current, str) and isinstance(value, str):
+        return value.strip()
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        raise ValueError
+    if isinstance(current, int):
+        if isinstance(value, float) and not value.is_integer():
+            raise ValueError
+        number = int(value)
+    elif isinstance(current, float):
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError
+    else:
+        raise ValueError
+    if key in _SETTING_BOUNDS:
+        return clamp_setting(key, number)
+    if number < (1 if key == "tier_classify_interval_hours" else 0) or number > 2**63 - 1:
+        raise ValueError
+    return number
 
 
 def resolve_codex_bin() -> str | None:
@@ -297,31 +360,25 @@ class AppConfig:
 
     def load_persisted_settings(self) -> None:
         """从 runtime/settings.json 加载用户通过 WebUI 定制的非敏感配置。"""
-        if not self.settings_path.is_file():
-            if self.backend not in ("agy_acp", "codex_app_server"):
-                self.backend = "agy_acp"
-            return
         try:
             raw = json.loads(self.settings_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            if self.backend not in ("agy_acp", "codex_app_server"):
-                self.backend = "agy_acp"
-            return
+        except FileNotFoundError:
+            raw = {}
+        except (OSError, ValueError, RecursionError):
+            logger.warning("无法读取运行设置，保留当前配置")
+            raw = {}
         if not isinstance(raw, dict):
-            return
+            logger.warning("运行设置应为 JSON 对象，保留当前配置")
+            raw = {}
         for key in PERSISTED_FIELDS:
             if key not in raw:
                 continue
-            val = raw[key]
-            cur = getattr(self, key)
-            if isinstance(cur, bool):
-                setattr(self, key, bool(val))
-            elif isinstance(cur, int):
-                setattr(self, key, int(val))
-            elif isinstance(cur, float):
-                setattr(self, key, float(val))
-            elif isinstance(cur, str) and isinstance(val, str):
-                setattr(self, key, val.strip())
+            try:
+                parsed = _parse_setting(key, raw[key], getattr(self, key))
+            except (ValueError, OverflowError):
+                logger.warning("运行设置 %s 格式无效，保留原值", key)
+                continue
+            setattr(self, key, parsed)
         # 兼容清理已下线的历史后端配置（如 gemini_cli_acp），安全回退默认主后端
         if self.backend not in ("agy_acp", "codex_app_server"):
             self.backend = "agy_acp"

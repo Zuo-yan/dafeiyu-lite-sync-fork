@@ -1,7 +1,7 @@
 {
   "plugin_id": "bilibili",
   "display_name": "Bilibili（B站）",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "entry": "plugin.py",
   "class_name": "BilibiliIntegration",
   "region": "cn",

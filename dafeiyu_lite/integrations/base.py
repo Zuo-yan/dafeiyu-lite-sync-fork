@@ -158,6 +158,10 @@ class BaseIntegration(ABC):
         """返回供控制台脱敏录入的密钥字段定义（保存在 integration_secrets.json）。"""
         return []
 
+    def setup_guide(self) -> dict[str, Any] | None:
+        """可选：返回供控制台抽屉渲染的分步接入向导（title / summary / steps / tip）。"""
+        return None
+
     def is_configured(self, config: dict[str, Any], secrets: dict[str, str]) -> bool:
         return True
 
